@@ -13,6 +13,15 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 step "Tests, and the rules of the architecture"
 # One failure must not hide the others.
 cargo test --workspace --locked --no-fail-fast
+step "Tests with real databases"
+if docker info >/dev/null 2>&1; then
+  cargo test --workspace --locked --no-fail-fast -- --ignored with_docker
+elif [ -n "${NEEDS_DOCKER:-}" ]; then
+  echo "Docker isn't running, and here it has to" >&2
+  exit 1
+else
+  echo "Left out, because Docker isn't running. GitHub runs them on Linux."
+fi
 step "Limits"
 cargo test --release --locked -p rowcomb --test limits -- --ignored --nocapture
 printf '\nEverything passed.\n'

@@ -28,6 +28,9 @@ jobs:
           persist-credentials: false
       - run: scripts/check.sh
         shell: bash
+        env:
+          # GitHub's Macs and Windows machines can't run Linux containers.
+          NEEDS_DOCKER: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
 
   scripts:
     name: Scripts

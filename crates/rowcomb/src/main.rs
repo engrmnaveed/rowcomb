@@ -4,19 +4,25 @@
 //! where the page and the commands share it.
 use rowcomb_app::{Answer, App, Result, labels::Person};
 use std::{
-    io::{BufRead as _, IsTerminal as _, Write as _},
+    io::{BufRead as _, IsTerminal as _, Read as _, Write as _},
     process::ExitCode,
 };
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
 
-This is an early version. It finds databases, and can't open them yet.
+This is an early version. It finds and guards databases, and can't open them yet.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
 Usage: rowcomb <command>
 
   list                        The databases that this project's settings lead to
   label <database> <label>    Say what a database is: development, staging, production or none
+
+  guard <command>             Whether a command may run, or would destroy data in the wrong place
+
+For the hooks of coding agents:
+
+  guard --event [--can-ask]   Answers an event from the standard input. With --can-ask, the agent can ask its user
 
   -h, --help                  Show this help
   -V, --version               Show the version
@@ -46,6 +52,10 @@ fn main() -> ExitCode {
         ["-V" | "--version"] => return say(concat!("rowcomb ", env!("CARGO_PKG_VERSION"))),
         ["list"] => app().and_then(|a| a.list()),
         ["label", database, label] => app().and_then(|a| a.label(database, label, &mut Terminal)),
+        ["guard", "--event"] => return event(false),
+        ["guard", "--event", "--can-ask"] => return event(true),
+        ["guard", command] if !command.starts_with('-') => app().map(|a| a.guard(command)),
+        ["guard", ..] => return unknown("Give the whole command as one text: rowcomb guard \"psql orchard -c 'drop table trees'\""),
         ["label", ..] => {
             return unknown("Say which database, and what it is: rowcomb label <database> <development, staging, production or none>");
         }
@@ -57,6 +67,27 @@ fn main() -> ExitCode {
         Err(why) => {
             eprintln!("{why}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Whoever asks here takes everything but a clear no for a yes. So whatever goes wrong is a no, with exit code 2 and a reason.
+fn event(can_ask: bool) -> ExitCode {
+    let judged = std::panic::catch_unwind(|| {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text).map_err(|e| format!("Rowcomb's guard can't read its input: {e}"))?;
+        app()?.guard_event(&text, can_ask)
+    });
+    match judged {
+        Ok(Ok(None)) => ExitCode::SUCCESS,
+        Ok(Ok(Some(answer))) => say(&answer.to_string()),
+        Ok(Err(why)) => {
+            eprintln!("{why}");
+            ExitCode::from(2)
+        }
+        Err(_) => {
+            eprintln!("Rowcomb's guard has a fault and can't judge this. Nothing was run. The user can switch the plugin off.");
+            ExitCode::from(2)
         }
     }
 }

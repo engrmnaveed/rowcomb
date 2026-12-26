@@ -165,12 +165,23 @@ name = "rowcomb"
 version = "0.0.0"
 dependencies = [
  "rowcomb-app",
+ "rowcomb-testing",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
 name = "rowcomb-app"
+version = "0.0.0"
+dependencies = [
+ "rowcomb-guard",
+ "rowcomb-reach",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "rowcomb-guard"
 version = "0.0.0"
 dependencies = [
  "rowcomb-reach",
@@ -187,6 +198,10 @@ dependencies = [
  "tempfile",
  "yaml-rust2",
 ]
+
+[[package]]
+name = "rowcomb-testing"
+version = "0.0.0"
 
 [[package]]
 name = "rustix"

@@ -152,7 +152,8 @@ fn answers(port: u16) -> bool {
 /// Asks the container programs which image is behind a port. Only they know it.
 fn container(port: u16) -> Option<Listener> {
     ["docker", "podman"].iter().find_map(|program| {
-        let args = ["ps", "--filter", &format!("publish={port}"), "--format", "{{.Image}}"].map(String::from);
+        // Docker can filter by port itself, but then it misses the ports that it has picked on its own.
+        let args = ["ps", "--format", "{{.Image}}\t{{.Ports}}"];
         let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let start = Instant::now();
         loop {
@@ -167,8 +168,17 @@ fn container(port: u16) -> Option<Listener> {
             }
         }
         let out = child.wait_with_output().ok()?;
-        let images = String::from_utf8_lossy(&out.stdout);
-        images.lines().map(str::trim).find(|l| !l.is_empty()).map(judge_image)
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines().filter_map(|l| l.split_once('\t')).find(|(_, ports)| publishes(ports, port)).map(|(image, _)| judge_image(image))
+    })
+}
+
+/// Reads `127.0.0.1:5433->5432/tcp, [::]:8000-8010->8000-8010/tcp`.
+fn publishes(ports: &str, port: u16) -> bool {
+    ports.split(", ").filter_map(|p| p.split_once("->")).any(|(outside, _)| {
+        let range = outside.rsplit(':').next().unwrap_or("");
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        matches!((first.parse::<u16>(), last.parse::<u16>()), (Ok(a), Ok(b)) if (a..=b).contains(&port))
     })
 }
 
@@ -222,6 +232,8 @@ mod tests {
             assert!(matches!(judge_image(proxy), Listener::Tunnel(_)), "{proxy}");
         }
         assert!(matches!(judge_image("orchard/app"), Listener::Unknown(_)));
+        let ports = "127.0.0.1:5433->5432/tcp, [::]:8000-8010->8000-8010/tcp, 9000/tcp";
+        assert_eq!([5433, 8005, 5432, 9000, 543].map(|p| publishes(ports, p)), [true, true, false, false, false]);
     }
 
     /// This test's own program is no database, so it must never be taken for one.
