@@ -132,3 +132,24 @@ fn an_agents_hook_gets_a_clear_answer() {
     fs::write(dir.path().join("home/settings/labels.json"), "{").unwrap();
     assert_eq!(ask("Bash", json!({"command": "psql -h db.orchard.example orchard -c 'drop table trees'"})), "deny");
 }
+
+/// The page's server goes on in the background, and whoever asked for the link must not have to wait for it.
+#[test]
+fn the_page_gives_a_link_and_lets_go() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let start = std::time::Instant::now();
+    let ask = || {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_rowcomb"));
+        c.args(["page", "--link"]).current_dir(dir.path()).env("ROWCOMB_HOME", dir.path().join("home")).env("ROWCOMB_IDLE", "60");
+        // This reads until everybody has closed the other end.
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["url"].as_str().unwrap().to_string()
+    };
+    let (one, two) = (ask(), ask());
+    assert!(start.elapsed().as_secs() < 40, "it took {:?}", start.elapsed());
+    // The second one comes from the same server, and every link works only once.
+    let base = |u: &str| u.split("/open/").next().unwrap().to_string();
+    assert!(one != two && base(&one) == base(&two) && one.starts_with("http://127.0.0.1:"), "{one} {two}");
+}

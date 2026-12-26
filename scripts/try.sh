@@ -5,7 +5,8 @@ rowcomb=$1
 work=$(mktemp -d)
 export ROWCOMB_HOME="$work/home"
 # The page's server would go on for ten minutes.
-trap 'pkill -f "$rowcomb serve" 2>/dev/null || true; rm -rf "$work"' EXIT
+export ROWCOMB_IDLE=5
+trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/orchard/.git"
 cd "$work/orchard"
 expect() {
@@ -24,8 +25,10 @@ if [[ $list == *s3cret* ]]; then echo "The password is in the answer" >&2; exit 
 said=$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":".","tool_input":{"command":"psql -h db.orchard.example orchard -c \"drop table trees\""}}' | "$rowcomb" guard --event)
 expect "$said" '"permissionDecision":"deny"'
 # The page starts, and lets nobody in without its link.
+before=$SECONDS
 link=$("$rowcomb" page --link | sed 's/.*"url":"\([^"]*\)".*/\1/')
 expect "$link" "http://127.0.0.1:"
+if ((SECONDS - before > 40)); then echo "The link came only after $((SECONDS - before)) seconds" >&2; exit 1; fi
 base=${link%/open/*}
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/")" = 403 ]
 expect "$(curl -s -L -c "$work/jar" "$link")" 'src="/app.js"'
