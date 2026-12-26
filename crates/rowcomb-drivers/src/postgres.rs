@@ -1,14 +1,14 @@
 //! PostgreSQL, and what speaks its language.
+mod memory;
 mod structure;
 
-use crate::{Result, Rows, Table, Window};
+use crate::{Object, Result, Rows, Table, Window};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
     text::Vars,
 };
 use std::{path::Path, time::Duration};
-pub use structure::Object;
 
 pub struct Postgres {
     pub(crate) client: Client,

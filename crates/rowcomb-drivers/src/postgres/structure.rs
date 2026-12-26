@@ -1,19 +1,6 @@
 //! What there is in a PostgreSQL database, for looking at it and for making it again.
 use super::{Postgres, said};
-use crate::{Column, Link, Result, Table};
-
-/// Something that can be made again: a table, an index, a view and so on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Object {
-    /// What it is, in words.
-    pub kind: String,
-    /// Its full name in SQL. With its kind, it names one object.
-    pub name: String,
-    /// The table it belongs to, if it goes with one.
-    pub of: Option<String>,
-    /// Makes it.
-    pub sql: String,
-}
+use crate::{Column, Link, Object, Result, Table};
 
 /// Schemas that belong to people and not to PostgreSQL.
 const OWN: &str = "n.nspname !~ '^pg_' and n.nspname <> 'information_schema'";
@@ -198,6 +185,27 @@ pub fn objects(p: &mut Postgres) -> Result<Vec<Object>> {
                 own("c")
             ),
         ),
+        (
+            "owner",
+            format!(
+                "select 'schema ' || quote_ident(n.nspname), null::text, format('alter schema %I owner to %I', n.nspname, pg_get_userbyid(n.nspowner)) from pg_namespace n where {}
+                 union all select c.oid::regclass::text, case when c.relkind in ('r', 'p') then c.oid::regclass::text end, format('alter %s %s owner to %I', case c.relkind when 'S' then 'sequence' when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, c.oid::regclass, pg_get_userbyid(c.relowner))
+                    from pg_class c join pg_namespace n on n.oid = c.relnamespace where (c.relkind in ('r', 'p', 'v', 'm') or c.relkind = 'S' and not exists (select from pg_depend d where d.objid = c.oid and d.deptype in ('i', 'a'))) and {}
+                 union all select f.oid::regprocedure::text, null, format('alter routine %s owner to %I', f.oid::regprocedure, pg_get_userbyid(f.proowner)) from pg_proc f join pg_namespace n on n.oid = f.pronamespace where f.prokind <> 'a' and {}
+                 union all select 'type ' || t.oid::regtype::text, null, format('alter type %s owner to %I', t.oid::regtype, pg_get_userbyid(t.typowner)) from pg_type t join pg_namespace n on n.oid = t.typnamespace where t.typtype in ('e', 'd') and {} order by 1",
+                own("n"), own("c"), own("f"), own("t")
+            ),
+        ),
+        (
+            "rights",
+            format!(
+                "select 'schema ' || quote_ident(n.nspname) || ' ' || r.who, null::text, format('grant %s on schema %I to %s', r.what, n.nspname, r.who) from pg_namespace n
+                 cross join lateral (select case when grantee = 0 then 'public' else quote_ident(pg_get_userbyid(grantee)) end who, string_agg(privilege_type, ', ' order by privilege_type) what from aclexplode(n.nspacl) where grantee <> n.nspowner group by grantee) r
+                 where {} order by 1",
+                own("n")
+            ),
+        ),
+        ("comment", format!("select 'schema ' || quote_ident(n.nspname), null::text, format('comment on schema %I is %L', n.nspname, obj_description(n.oid, 'pg_namespace')) from pg_namespace n where obj_description(n.oid, 'pg_namespace') is not null and {} order by 1", own("n"))),
         (
             "rights",
             format!(

@@ -2,12 +2,15 @@
 //!
 //! A driver never decides what may be done. It also never puts a password into an error, and whatever only reads is kept from writing by
 //! the database itself, not by a look at the text.
+pub mod lines;
 pub mod postgres;
+
+use serde::{Deserialize, Serialize};
 
 /// What went wrong, as a sentence for people. It never holds a password.
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {
     pub name: String,
     /// The type as the database writes it, such as `numeric(8,1)`.
@@ -19,14 +22,14 @@ pub struct Column {
 }
 
 /// A link from one table to another.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     pub columns: Vec<String>,
     pub to: String,
     pub to_columns: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     pub schema: String,
     pub name: String,
@@ -63,4 +66,88 @@ pub struct Window {
     pub sort: Option<(String, bool)>,
     /// Only rows in which some value contains this text.
     pub find: Option<String>,
+}
+
+impl Table {
+    /// The columns whose values are kept: all but those that the database works out itself.
+    pub fn kept(&self) -> Vec<&Column> {
+        self.columns.iter().filter(|c| !c.generated).collect()
+    }
+    /// Its name for people: without the schema that everybody uses.
+    pub fn shown(&self) -> String {
+        if ["public", "main", ""].contains(&self.schema.as_str()) { self.name.clone() } else { format!("{}.{}", self.schema, self.name) }
+    }
+}
+
+/// Something that can be made again: a table, an index, a view and so on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Object {
+    /// What it is, in words.
+    pub kind: String,
+    /// Its full name in SQL. With its kind, it names one object.
+    pub name: String,
+    /// The table it belongs to, if it goes with one.
+    pub of: Option<String>,
+    /// Makes it.
+    pub sql: String,
+}
+
+/// The state of something that counts up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counter {
+    pub name: String,
+    pub last: i64,
+    pub used: bool,
+}
+
+/// What must be done to put a table back.
+#[derive(Debug)]
+pub struct Back {
+    /// The table as it was.
+    pub table: Table,
+    pub how: How,
+}
+#[derive(Debug)]
+pub enum How {
+    /// Only some rows. `remove` are lines with keys, the others are whole rows in lines.
+    Rows { remove: Vec<Vec<u8>>, change: Vec<Vec<u8>>, add: Vec<Vec<u8>> },
+    /// All of them. `again` means that the table itself has to be made again, because it is gone or has other columns.
+    Whole { again: bool },
+}
+
+/// Takes one line, which holds one row.
+pub type Take<'a> = &'a mut dyn FnMut(&[u8]) -> Result<()>;
+
+/// Sends the rows of a whole table, as they were.
+pub type Feed<'a> = &'a mut dyn FnMut(&Table, Take) -> Result<()>;
+
+/// What the memory needs from a database. Rows travel as [lines].
+pub trait Keep {
+    /// Names the server and the database, so that a checkpoint is never compared with something else. `None` if the database can't say it.
+    fn identity(&mut self) -> Result<Option<String>>;
+    fn tables(&mut self) -> Result<Vec<Table>>;
+    fn objects(&mut self) -> Result<Vec<Object>>;
+    fn counters(&mut self) -> Result<Vec<Counter>>;
+    /// From here to `rest`, everything is seen as it was at one moment, if the database can do that.
+    fn hold_still(&mut self) -> Result<()>;
+    /// Ends what `hold_still` or `begin` have begun, and takes back what isn't final.
+    fn rest(&mut self) -> Result<()>;
+    /// A mark in the history of the database. Whatever is written later can be told from it. `None` if the database has no such thing.
+    fn mark(&mut self) -> Result<Option<String>>;
+    /// Names this very table. Another one with the same name has another sign.
+    fn sign(&mut self, t: &Table) -> Result<String>;
+    /// How many rows there are, and how many of them were written since the mark.
+    fn count(&mut self, t: &Table, since: Option<&str>) -> Result<(u64, u64)>;
+    /// Sends rows, sorted by key, with the given columns. With a mark, only those written since.
+    fn lines(&mut self, t: &Table, columns: &[&str], since: Option<&str>, take: Take) -> Result<()>;
+
+    /// Begins to write. The tables are locked against others who write.
+    fn begin(&mut self, tables: &[Table]) -> Result<()>;
+    /// Puts tables back. `feed` sends the lines of a whole table. `was` is everything that there was, and `all` means that whatever came
+    /// later has to go. That can take more tables along than the plan holds, for example when a type has to be made again. `tables` are all
+    /// that can be asked for. Returns those that were filled again without being in the plan.
+    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], all: bool, feed: Feed) -> Result<Vec<Table>>;
+    fn set_counters(&mut self, counters: &[Counter]) -> Result<()>;
+    /// Makes final what was written since `begin`.
+    fn finish(&mut self) -> Result<()>;
 }

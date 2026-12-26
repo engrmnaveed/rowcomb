@@ -1,0 +1,190 @@
+//! Rolling back.
+use crate::{
+    Changes, Checkpoint, Kept, Print, Result, Store,
+    compare::{difference, same_columns},
+    short,
+    store::is_later,
+};
+use rowcomb_drivers::{Back, How, Keep, Object, Table, lines};
+use std::collections::HashSet;
+
+/// What shall be rolled back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    Everything,
+    Table(String),
+    /// Only the rows with these keys.
+    Rows(String, Vec<Vec<Option<String>>>),
+}
+
+/// What a roll back did.
+#[derive(Debug)]
+pub struct Done {
+    pub changes: Changes,
+    /// The checkpoint that was taken before, with which the roll back can be rolled back.
+    pub before: Checkpoint,
+}
+
+/// So many rows are put back one by one. Above that, the whole table is filled again, which is quicker then.
+const SINGLE: usize = 200_000;
+
+impl Store {
+    /// Rolls back to a checkpoint. `seen` names the changes that the user has looked at. If something else changed meanwhile, nothing is done.
+    pub fn roll_back(&self, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>, large: bool) -> Result<Done> {
+        let before = self.take_beside(db, "Before rolling back", large, Some(&c.id), &mut |_, _, _| {})?;
+        let identity = db.identity()?;
+        let is = db.objects()?;
+        let now: Vec<Table> = db.tables()?.into_iter().filter(|t| t.kind == "table").collect();
+        let only = match what {
+            What::Everything => None,
+            What::Table(t) | What::Rows(t, _) => Some(t.as_str()),
+        };
+        if let Some(t) = only
+            && !c.tables.iter().any(|k| k.table.shown() == t)
+        {
+            return Err(format!("{t} wasn't there at the checkpoint, so there is nothing to put back"));
+        }
+        let locked: Vec<Table> = now.iter().filter(|t| only.is_none_or(|o| t.shown() == o)).cloned().collect();
+        if let Err(why) = db.begin(&locked) {
+            db.rest()?;
+            return Err(why);
+        }
+        let done = self.roll(db, c, what, seen, &identity, &is, &now, only);
+        match done {
+            Ok(changes) => db.finish().map(|_| Done { changes, before }),
+            Err(why) => {
+                db.rest()?;
+                Err(why)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn roll(
+        &self,
+        db: &mut dyn Keep,
+        c: &Checkpoint,
+        what: &What,
+        seen: Option<&str>,
+        identity: &Option<String>,
+        is: &[Object],
+        now: &[Table],
+        only: Option<&str>,
+    ) -> Result<Changes> {
+        let changes = self.changes_now(db, c, identity, is, only, 0)?;
+        if seen.is_some_and(|s| s != changes.seen) {
+            return Err("Somebody changed something since you looked, so nothing was rolled back. Look at the changes again".into());
+        }
+        let mark = db.mark()?;
+        let known = c.identity.is_some() && c.identity == *identity && c.mark.as_deref().is_some_and(|m| is_later(mark.as_deref(), m));
+        let touched: Vec<&Kept> = c.tables.iter().filter(|k| changes.tables.iter().any(|t| t.table == k.table.shown())).collect();
+        let mut plan = vec![];
+        for k in &touched {
+            let name = k.table.shown();
+            if k.file.is_none() {
+                return Err(format!("{name} was too large to copy, so it can't be rolled back"));
+            }
+            let there = now.iter().find(|n| n.schema == k.table.schema && n.name == k.table.name);
+            let how = match there {
+                Some(n) if same_columns(&k.table, n) => {
+                    let trusted = known && db.sign(n)? == k.sign;
+                    let mut d = difference(db, self, c, k, n, trusted, SINGLE)?;
+                    if let What::Rows(_, keys) = what {
+                        if n.key.is_empty() {
+                            return Err(format!("{name} has no key, so it can only be rolled back as a whole"));
+                        }
+                        if d.cut {
+                            return Err(format!("{name} has too many changes to pick single rows. Roll the whole table back"));
+                        }
+                        let wanted: HashSet<u64> =
+                            keys.iter().map(|k| short(&lines::join(k.iter().map(|v| v.as_ref().map(String::as_bytes))))).collect();
+                        let by: Vec<usize> = n.key.iter().filter_map(|x| k.table.kept().iter().position(|c| c.name == *x)).collect();
+                        d.new.retain(|l| wanted.contains(&short(l)));
+                        d.changed.retain(|l| wanted.contains(&short(&lines::pick(l, &by))));
+                        d.gone.retain(|l| wanted.contains(&short(&lines::pick(l, &by))));
+                        if d.new.len() + d.changed.len() + d.gone.len() != wanted.len() {
+                            return Err("Some of these rows aren't different any more. Look at the changes again".into());
+                        }
+                    }
+                    if d.counts == (0, 0, 0) {
+                        continue;
+                    }
+                    if d.cut || n.key.is_empty() {
+                        How::Whole { again: false }
+                    } else {
+                        How::Rows { remove: d.new, change: d.changed, add: d.gone }
+                    }
+                }
+                _ if matches!(what, What::Rows(..)) => {
+                    return Err(format!("The columns of {name} changed, so single rows don't fit any more. Roll the whole table back"));
+                }
+                _ => How::Whole { again: true },
+            };
+            plan.push(Back { table: k.table.clone(), how });
+        }
+        let all = *what == What::Everything;
+        let mut feed = |t: &Table, take: &mut dyn FnMut(&[u8]) -> Result<()>| {
+            let k = c
+                .tables
+                .iter()
+                .find(|k| k.table.schema == t.schema && k.table.name == t.name)
+                .ok_or("This table isn't in the checkpoint")?;
+            self.read(c, k, take)
+        };
+        let tables: Vec<Table> = c.tables.iter().map(|k| k.table.clone()).collect();
+        let extra = db.put_back(&plan, &tables, &c.objects, all, &mut feed)?;
+        plan.extend(extra.into_iter().map(|table| Back { table, how: How::Whole { again: true } }));
+        // A table that is made again has counters of its own.
+        let made: Vec<&str> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.name.as_str()).collect();
+        let counters: Vec<_> = c.counters.iter().filter(|n| all || made.iter().any(|m| n.name.contains(m))).cloned().collect();
+        db.set_counters(&counters)?;
+
+        // Read again and compare, before it is final.
+        if all {
+            let is = db.objects()?;
+            let differs = c.objects.iter().find(|o| !is.contains(o));
+            if let Some(o) = differs {
+                return Err(format!("The {} {} didn't come back as it was, so nothing was rolled back", o.kind, o.name));
+            }
+        }
+        for b in &plan {
+            let k = c.tables.iter().find(|k| k.table == b.table).unwrap();
+            let columns: Vec<&str> = b.table.kept().iter().map(|c| c.name.as_str()).collect();
+            if let What::Rows(..) = what {
+                self.check_rows(db, b, &columns)?;
+                continue;
+            }
+            let mut print = Print::default();
+            db.lines(&b.table, &columns, None, &mut |line| {
+                print.add(line);
+                Ok(())
+            })?;
+            if print.text() != k.print {
+                return Err(format!(
+                    "{} didn't come back as it was, so nothing was rolled back. A trigger may have changed what was written",
+                    b.table.shown()
+                ));
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Single rows: each one has to be there as it was, and the new ones have to be gone.
+    fn check_rows(&self, db: &mut dyn Keep, b: &Back, columns: &[&str]) -> Result<()> {
+        let How::Rows { remove, change, add } = &b.how else { return Ok(()) };
+        let by: Vec<usize> = b.table.key.iter().filter_map(|k| columns.iter().position(|c| c == k)).collect();
+        let mut wanted: HashSet<u64> = change.iter().chain(add).map(|l| short(l)).collect();
+        let gone: HashSet<u64> = remove.iter().map(|l| short(l)).collect();
+        let mut left = false;
+        db.lines(&b.table, columns, None, &mut |line| {
+            wanted.remove(&short(line));
+            left |= !gone.is_empty() && gone.contains(&short(&lines::pick(line, &by)));
+            Ok(())
+        })?;
+        if wanted.is_empty() && !left {
+            Ok(())
+        } else {
+            Err(format!("Some rows of {} didn't come back as they were, so nothing was rolled back", b.table.shown()))
+        }
+    }
+}

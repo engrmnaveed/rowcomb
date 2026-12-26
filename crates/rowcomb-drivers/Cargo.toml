@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 postgres = "0.19.15"
+serde = { version = "1.0.230", features = ["derive"] }
 rowcomb-reach = { version = "0.0.0", path = "../rowcomb-reach" }
 
 [dev-dependencies]

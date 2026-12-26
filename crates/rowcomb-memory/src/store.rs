@@ -1,0 +1,230 @@
+//! Where checkpoints are kept, and how one is taken.
+use crate::{Print, Result};
+use rowcomb_drivers::{Counter, Keep, Object, Table};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{BufRead as _, BufReader, BufWriter, Write as _},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Everything about a checkpoint but the rows.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub version: u32,
+    /// Its folder. Later ones sort after earlier ones.
+    pub id: String,
+    /// Seconds since 1970.
+    pub taken: u64,
+    /// Why it was taken, for people.
+    pub why: String,
+    /// The checkpoint that this one was taken for, before rolling back to it.
+    pub beside: Option<String>,
+    pub identity: Option<String>,
+    pub mark: Option<String>,
+    pub tables: Vec<Kept>,
+    pub objects: Vec<Object>,
+    pub counters: Vec<Counter>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Kept {
+    pub table: Table,
+    /// Names this very table in its database.
+    pub sign: String,
+    pub rows: u64,
+    pub print: String,
+    /// The file with the rows. `None` if the table was too large to copy.
+    pub file: Option<String>,
+}
+
+/// Hears about every table before it is copied: the table, its number, and how many there are.
+pub type News<'a> = &'a mut dyn FnMut(&Table, usize, usize);
+
+/// The checkpoints of one database.
+pub struct Store {
+    dir: PathBuf,
+}
+
+/// Larger tables are only copied if the user has said yes.
+const LARGE: i64 = 1 << 30;
+/// So many checkpoints are kept for each database.
+const MOST: usize = 5;
+
+fn failed(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("{what}: {e}")
+}
+
+/// Makes a folder that only the user can look into. Checkpoints hold data as plainly as the database does.
+fn private(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+impl Store {
+    /// `name` is the database's identity in the user's settings.
+    pub fn new(state: &Path, name: &str) -> Store {
+        let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(60).collect();
+        Store { dir: state.join("checkpoints").join(format!("{plain}-{}", &blake3::hash(name.as_bytes()).to_hex()[..8])) }
+    }
+
+    /// All checkpoints, the newest first. One that can't be read is left out.
+    pub fn all(&self) -> Vec<Checkpoint> {
+        let mut names: Vec<_> =
+            fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names.reverse();
+        let read = |n: &String| serde_json::from_slice::<Checkpoint>(&fs::read(self.dir.join(n).join("about.json")).ok()?).ok();
+        names.iter().filter_map(read).filter(|c| c.version == 1).collect()
+    }
+
+    /// The space that all of them take, in bytes. What several share is counted once for each.
+    pub fn space(&self) -> u64 {
+        let size =
+            |d: PathBuf| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>();
+        fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| size(e.path())).sum()
+    }
+
+    /// Takes a checkpoint. `large` allows tables above 1 GB. `news` hears about every table before it is copied.
+    pub fn take(&self, db: &mut dyn Keep, why: &str, large: bool, news: News) -> Result<Checkpoint> {
+        self.take_beside(db, why, large, None, news)
+    }
+
+    /// The same before rolling back to the checkpoint `beside`, which must not be cleaned up meanwhile.
+    pub(crate) fn take_beside(&self, db: &mut dyn Keep, why: &str, large: bool, beside: Option<&str>, news: News) -> Result<Checkpoint> {
+        let before = self.all().into_iter().next();
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let id = format!("{:012}-{:03}", time.as_secs(), time.subsec_millis());
+        private(self.dir.parent().unwrap_or(&self.dir))
+            .and_then(|_| private(&self.dir))
+            .map_err(failed("The folder for checkpoints can't be made"))?;
+        // Under another name until it is complete, so that half of one is never taken for a whole.
+        let open = self.dir.join(format!(".{id}"));
+        private(&open).map_err(failed("The folder for a checkpoint can't be made"))?;
+        let done = self.fill(db, &open, before, large, news).and_then(|c| {
+            let c = Checkpoint { id: id.clone(), taken: time.as_secs(), why: why.to_string(), beside: beside.map(String::from), ..c };
+            let text = serde_json::to_vec(&c).map_err(|e| e.to_string())?;
+            fs::write(open.join("about.json"), text).map_err(failed("The checkpoint can't be written"))?;
+            fs::rename(&open, self.dir.join(&id)).map_err(failed("The checkpoint can't be finished"))?;
+            Ok(c)
+        });
+        if done.is_err() {
+            let _ = fs::remove_dir_all(&open);
+        } else {
+            self.tidy();
+        }
+        done
+    }
+
+    fn fill(&self, db: &mut dyn Keep, open: &Path, before: Option<Checkpoint>, large: bool, news: News) -> Result<Checkpoint> {
+        let identity = db.identity()?;
+        db.hold_still()?;
+        let done = (|| -> Result<_> {
+            let mark = db.mark()?;
+            let all = db.tables()?;
+            let tables: Vec<&Table> = all.iter().filter(|t| t.kind == "table").collect();
+            let mut kept = vec![];
+            for (i, t) in tables.iter().enumerate() {
+                news(t, i, tables.len());
+                let file = format!("{i}.rows");
+                let sign = db.sign(t)?;
+                // A table in which nothing was written since the last checkpoint isn't copied again. Both share the file.
+                let same = before.as_ref().filter(|b| b.identity.is_some() && b.identity == identity).and_then(|b| {
+                    let old = b.tables.iter().find(|k| k.sign == sign && k.table.columns == t.columns && k.table.key == t.key)?;
+                    let (from, mark) =
+                        (self.dir.join(&b.id).join(old.file.as_ref()?), b.mark.as_ref().filter(|m| is_later(mark.as_deref(), m))?);
+                    let (rows, written) = db.count(t, Some(mark)).ok()?;
+                    (written == 0 && rows == old.rows && fs::hard_link(from, open.join(&file)).is_ok()).then(|| old.clone())
+                });
+                if let Some(old) = same {
+                    kept.push(Kept { table: (*t).clone(), file: Some(file), ..old });
+                    continue;
+                }
+                if t.bytes > LARGE && !large {
+                    let (rows, _) = db.count(t, None)?;
+                    kept.push(Kept { table: (*t).clone(), sign, rows, print: String::new(), file: None });
+                    continue;
+                }
+                let out = fs::File::create(open.join(&file)).map_err(failed("The checkpoint can't be written"))?;
+                let mut out = zstd::Encoder::new(BufWriter::new(out), 1).map_err(failed("The checkpoint can't be written"))?;
+                let mut print = Print::default();
+                let columns: Vec<&str> = t.kept().iter().map(|c| c.name.as_str()).collect();
+                db.lines(t, &columns, None, &mut |line| {
+                    print.add(line);
+                    out.write_all(line).and_then(|_| out.write_all(b"\n")).map_err(failed("The checkpoint can't be written"))
+                })?;
+                out.finish().and_then(|mut w| w.flush()).map_err(failed("The checkpoint can't be written"))?;
+                kept.push(Kept { table: (*t).clone(), sign, rows: print.rows, print: print.text(), file: Some(file) });
+            }
+            Ok((mark, kept, db.counters()?, db.objects()?))
+        })();
+        db.rest()?;
+        let (mark, tables, counters, objects) = done?;
+        Ok(Checkpoint {
+            version: 1,
+            id: String::new(),
+            taken: 0,
+            why: String::new(),
+            beside: None,
+            identity,
+            mark,
+            tables,
+            objects,
+            counters,
+        })
+    }
+
+    /// Sends every row of a table in a checkpoint.
+    pub fn read(&self, c: &Checkpoint, k: &Kept, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let file =
+            k.file.as_ref().ok_or_else(|| format!("{} was too large to copy, so its rows aren't in the checkpoint", k.table.shown()))?;
+        let from = fs::File::open(self.dir.join(&c.id).join(file)).map_err(failed("The checkpoint can't be read"))?;
+        let mut from = BufReader::with_capacity(1 << 20, zstd::Decoder::new(from).map_err(failed("The checkpoint can't be read"))?);
+        let mut line = vec![];
+        while from.read_until(b'\n', &mut line).map_err(failed("The checkpoint is damaged"))? > 0 {
+            line.pop();
+            take(&line)?;
+            line.clear();
+        }
+        Ok(())
+    }
+
+    pub fn forget(&self, id: &str) -> Result<()> {
+        // Only folders that are checkpoints, whatever the name says.
+        match self.all().iter().find(|c| c.id == id) {
+            Some(c) => fs::remove_dir_all(self.dir.join(&c.id)).map_err(failed("The checkpoint can't be deleted")),
+            None => Err(format!("There is no checkpoint {id}")),
+        }
+    }
+
+    fn tidy(&self) {
+        let all = self.all();
+        let (beside, own): (Vec<_>, Vec<_>) = all.iter().partition(|c| c.beside.is_some());
+        // The last roll back must stay possible, in both directions, so what it went back to stays as well.
+        let needed = beside.first().and_then(|b| b.beside.clone());
+        for old in beside.iter().skip(2).chain(own.iter().skip(MOST)).filter(|c| Some(&c.id) != needed.as_ref()) {
+            let _ = fs::remove_dir_all(self.dir.join(&old.id));
+        }
+        // What was left behind by a program that ended in the middle of a checkpoint, a day ago or more.
+        for e in fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')) {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400);
+            if old {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+/// Whether the history went on from `then` to `now`. If it didn't, it is another history, and a mark in it means nothing.
+pub(crate) fn is_later(now: Option<&str>, then: &str) -> bool {
+    match (now.and_then(|n| n.parse::<u64>().ok()), then.parse::<u64>()) {
+        (Some(now), Ok(then)) => now >= then && now - then < 1 << 31,
+        _ => false,
+    }
+}
