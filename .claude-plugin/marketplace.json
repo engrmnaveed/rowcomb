@@ -1,0 +1,12 @@
+{
+  "name": "rowcomb",
+  "description": "Rowcomb beside your coding agent",
+  "owner": { "name": "Rowcomb" },
+  "plugins": [
+    {
+      "name": "rowcomb",
+      "source": "./plugins/claude-code",
+      "description": "Stops commands that would destroy data in the wrong database, and tells Claude which databases a project has"
+    }
+  ]
+}

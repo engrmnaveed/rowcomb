@@ -1,0 +1,12 @@
+{
+  "name": "rowcomb",
+  "interface": { "displayName": "Rowcomb" },
+  "plugins": [
+    {
+      "name": "rowcomb",
+      "source": { "source": "local", "path": "./plugins/codex" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

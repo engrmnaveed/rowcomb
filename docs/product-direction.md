@@ -1,6 +1,6 @@
 # Rowcomb product direction
 
-*December 26, 2026. Nothing described here is built yet. [The architecture](architecture.md) says how it will work, and [the interface](interface.md) how it will look.*
+*December 26, 2026. [The roadmap](roadmap.md) says what of this exists. [The architecture](architecture.md) says how it will work, and [the interface](interface.md) how it will look.*
 
 ## The direction in short
 

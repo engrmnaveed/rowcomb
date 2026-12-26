@@ -1,0 +1,11 @@
+{
+  "description": "Asks Rowcomb before every command, and tells Codex at the start which databases this project has",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$HOME/.local/bin:$PATH\" rowcomb guard --event", "commandWindows": "rowcomb guard --event", "timeout": 10 }] }
+    ],
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$HOME/.local/bin:$PATH\" rowcomb guard --event", "commandWindows": "rowcomb guard --event", "timeout": 10 }] }
+    ]
+  }
+}
