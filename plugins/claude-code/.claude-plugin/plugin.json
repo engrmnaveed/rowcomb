@@ -1,6 +1,6 @@
 {
   "name": "rowcomb",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Stops commands that would destroy data in the wrong database, and tells Claude which databases a project has",
   "author": { "name": "Rowcomb" },
   "homepage": "https://github.com/engrmnaveed/rowcomb",

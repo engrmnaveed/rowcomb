@@ -15,7 +15,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **Step 1** | Know which databases a project can reach, and guard them | Done, with one proof still open: [how often the right database is found](measurements.md#finding-a-projects-databases) |
 | **Step 3** | Look, see what changed, roll back, for PostgreSQL | Done |
 | **Step 4** | Servers on other computers | Done |
-| **First release** | People outside the project can try it | Prepared, and needs the owner |
+| **First release** | People outside the project can try it | 0.1.0 is prepared. The owner makes the tag and publishes it |
 | **Step 5** | MySQL, SQLite and Redis | Done |
 | **Step 6** | Changing data by hand | Done |
 | **Steps 7 to 9** | Better questions, more families, moving and comparing | After people have used the first release |

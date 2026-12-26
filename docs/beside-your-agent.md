@@ -1,6 +1,6 @@
 # Rowcomb beside your coding agent
 
-*December 27, 2026. This works, but Rowcomb has no release yet. [The README](../README.md#try-it) says how to build it yourself.*
+*December 27, 2026. For version 0.1.0. The plugin needs Rowcomb itself, and [the README](../README.md#try-it) says how to install it.*
 
 A plugin asks Rowcomb before every command that your agent wants to run. Rowcomb finds out which database the command would reach, and says no if it would destroy data in the wrong one.
 
