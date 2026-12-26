@@ -76,3 +76,13 @@ A table of ten million rows, 712 MB with its key:
 | The first 200, sorted by a column without an index | 267 ms |
 
 The page's server took 7 MB of memory before and 9 MB afterwards. What the browser needs wasn't measured. The page keeps at most 5,000 rows and draws only those in view.
+
+## SQLite with a million rows
+
+*December 27, 2026, on the same Mac, while it was busy with other things. A file of 46 MB with one table of a million rows and an index. The whole command, taken once or twice*
+
+| What | Time |
+|---|---|
+| A checkpoint | 0.3 s |
+| Seeing that nothing changed | 0.02 s |
+| Finding a few changed rows | 1.0 to 1.4 s |

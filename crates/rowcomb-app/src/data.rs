@@ -1,6 +1,6 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
 use crate::{Answer, App, Line, Open, Result, VERSION, columns, list::describe, record::ago, tunnel::Tunnel, vault};
-use rowcomb_drivers::{Refused, Rows, Table, Way, Window, postgres::Postgres};
+use rowcomb_drivers::{Refused, Rows, Table, Way, Window, postgres::Postgres, sqlite::Sqlite};
 use rowcomb_reach::{
     Database,
     address::{At, Kind},
@@ -62,8 +62,13 @@ impl App {
     }
 
     fn new_line(&self, d: &Database, way: &mut Way) -> Result<Line> {
+        if let (Kind::Sqlite, At::File(file)) = (d.address.kind, &d.address.at) {
+            // An agent may have deleted the file. With a checkpoint it can be put back.
+            let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
+            return Ok(Line { db: Box::new(db), _tunnel: None });
+        }
         if d.address.kind != Kind::Postgres {
-            return Err(format!("Rowcomb can't open {} yet, only PostgreSQL", d.address.kind.word()));
+            return Err(format!("Rowcomb can't open {} yet", d.address.kind.word()));
         }
         // A password that the address holds counts more, and then the keychain isn't asked at all.
         if d.added && d.address.login().1.is_none() {
@@ -83,7 +88,7 @@ impl App {
             _ => {}
         }
         match Postgres::connect(&d.address, way) {
-            Ok(db) => Ok(Line { db, _tunnel: tunnel.map(|t| t.0) }),
+            Ok(db) => Ok(Line { db: Box::new(db), _tunnel: tunnel.map(|t| t.0) }),
             // What went wrong in the tunnel says more than that the connection broke.
             Err(why) => Err(tunnel.and_then(|(t, ssh)| t.complaint(ssh)).unwrap_or(why)),
         }

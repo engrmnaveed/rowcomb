@@ -12,7 +12,7 @@ pub mod record;
 mod tunnel;
 mod vault;
 
-use rowcomb_drivers::postgres::Postgres;
+use rowcomb_drivers::Driver;
 pub use rowcomb_drivers::{Table, Window};
 pub use rowcomb_reach::project::top_of;
 use rowcomb_reach::{Database, Reach, address::Address, labels::Labels, listening::Listening, text::Vars};
@@ -92,7 +92,7 @@ pub fn short_name(text: &str) -> String {
 
 /// A connection, and the tunnel that it goes through.
 pub(crate) struct Line {
-    db: Postgres,
+    db: Box<dyn Driver>,
     _tunnel: Option<tunnel::Tunnel>,
 }
 
@@ -103,14 +103,14 @@ pub struct Open<'a> {
     line: Option<Line>,
 }
 impl std::ops::Deref for Open<'_> {
-    type Target = Postgres;
-    fn deref(&self) -> &Postgres {
-        &self.line.as_ref().unwrap().db
+    type Target = dyn Driver;
+    fn deref(&self) -> &(dyn Driver + 'static) {
+        &*self.line.as_ref().unwrap().db
     }
 }
 impl std::ops::DerefMut for Open<'_> {
-    fn deref_mut(&mut self) -> &mut Postgres {
-        &mut self.line.as_mut().unwrap().db
+    fn deref_mut(&mut self) -> &mut (dyn Driver + 'static) {
+        &mut *self.line.as_mut().unwrap().db
     }
 }
 impl Drop for Open<'_> {

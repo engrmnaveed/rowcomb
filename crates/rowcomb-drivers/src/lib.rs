@@ -4,6 +4,7 @@
 //! the database itself, not by a look at the text.
 pub mod lines;
 pub mod postgres;
+pub mod sqlite;
 pub mod tls;
 
 use serde::{Deserialize, Serialize};
@@ -187,4 +188,18 @@ pub trait Keep {
     fn set_counters(&mut self, counters: &[Counter]) -> Result<()>;
     /// Makes final what was written since `begin`.
     fn finish(&mut self) -> Result<()>;
+}
+
+/// One family of databases: what the memory needs, and what people and agents look at.
+pub trait Driver: Keep + Send {
+    /// One window of a table's rows.
+    fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows>;
+    /// One question by somebody else. The database itself has to keep it from writing.
+    fn ask(&mut self, question: &str, limit: usize) -> Result<Rows>;
+    /// Something that is different when rows may have changed. Asking for it must cost almost nothing.
+    fn pulse(&mut self) -> Result<String>;
+    /// Whether this connection is of no use any more.
+    fn is_closed(&self) -> bool;
+    /// Lets go of what others may need, until the next use.
+    fn let_go(&mut self) {}
 }

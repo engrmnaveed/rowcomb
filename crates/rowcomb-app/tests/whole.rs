@@ -143,3 +143,62 @@ fn with_docker_production_shows_agents_no_rows() {
     let stopped = o.agent(&format!("psql -h localhost -p {} -U postgres orchard -c 'truncate people'", o.c.port)).unwrap();
     assert_eq!(stopped["hookSpecificOutput"]["permissionDecision"], "deny");
 }
+
+/// The classic: an agent deletes the database, because a fresh one is the simplest way out of an error. No server is needed for this one.
+#[test]
+fn a_deleted_sqlite_file_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::create_dir(dir.path().join("prisma")).unwrap();
+    fs::write(dir.path().join(".env"), "DATABASE_URL=file:./prisma/dev.db\n").unwrap();
+    let file = dir.path().join("prisma/dev.db");
+    let sql = |sql: &str| rusqlite::Connection::open(&file).unwrap().execute_batch(sql).unwrap();
+    sql("create table trees (id integer primary key, kind text); insert into trees values (1, 'Apple'), (2, 'Pear')");
+    let shell = [("ROWCOMB_HOME".to_string(), dir.path().join("home").to_string_lossy().into_owned())];
+    let app = App::new(dir.path().to_path_buf(), shell.into_iter().collect()).unwrap();
+    let before = fs::read(&file).unwrap();
+    for command in ["rm prisma/dev.db", "sqlite3 prisma/dev.db 'drop table trees'", "npx prisma migrate reset --force"] {
+        let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": dir.path(), "tool_input": {"command": command}});
+        let said = app.guard_event(&event.to_string(), true).unwrap().unwrap_or_default();
+        let said = said["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("nothing");
+        assert!(said.contains("took a checkpoint of \"dev.db\""), "{command}: {said}");
+    }
+    assert_eq!(fs::read(&file).unwrap(), before, "a checkpoint changes nothing");
+    fs::remove_file(&file).unwrap();
+    let changes = app.changes(None, None, None).unwrap();
+    assert!(changes.text.contains("the table is gone"), "{}", changes.text);
+    app.rollback("dev.db", None, None, &mut Types("dev.db", String::new())).unwrap();
+    let rows = app.rows("dev.db", "trees", &Window { limit: 5, ..Window::default() }, Who::Somebody).unwrap();
+    assert_eq!(rows.json["rows"], json!([["1", "Apple"], ["2", "Pear"]]));
+}
+
+#[test]
+fn two_projects_never_share_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home").to_string_lossy().into_owned();
+    let project = |name: &str| {
+        let folder = dir.path().join(name);
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        fs::write(folder.join(".env"), "DATABASE_URL=file:./dev.db\n").unwrap();
+        rusqlite::Connection::open(folder.join("dev.db"))
+            .unwrap()
+            .execute_batch(&format!("create table t (a); insert into t values ('{name}')"))
+            .unwrap();
+        App::new(folder, [("ROWCOMB_HOME".to_string(), home.clone())].into_iter().collect()).unwrap()
+    };
+    let (one, two) = (project("one"), project("two"));
+    one.checkpoint("dev.db", false, &mut Nobody, &mut |_, _, _| {}).unwrap();
+    assert!(two.changes(Some("dev.db"), None, None).unwrap_err().contains("There is no checkpoint"));
+    one.label("dev.db", "production", &mut Nobody).unwrap();
+    assert!(one.database("dev.db").unwrap().is_production() && !two.database("dev.db").unwrap().is_production());
+
+    // The same address on the same computer, which another project uses today.
+    for app in [&one, &two] {
+        fs::write(app.folder.join(".env"), "DATABASE_URL=postgres://localhost:5432/dev\n").unwrap();
+    }
+    let (a, b) = (one.database("dev").unwrap(), two.database("dev").unwrap());
+    assert_eq!(a.identity, b.identity);
+    let state = dir.path().join("home/state/checkpoints");
+    let place = |app: &App, d| format!("{:?}", app.store(d).folder().strip_prefix(&state));
+    assert_ne!(place(&one, &a), place(&two, &b));
+}

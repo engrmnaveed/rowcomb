@@ -85,6 +85,9 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     let size = || std::fs::metadata(app.places.state.join("record.jsonl")).map(|m| (m.len(), m.modified().ok())).ok();
     let mut db = database.and_then(|n| app.database(n).ok()).filter(|d| !d.is_production()).and_then(|d| app.open(&d).ok());
     let (mut record, mut pulse, mut round) = (size(), db.as_mut().and_then(|d| d.pulse().ok()), 0u32);
+    if let Some(d) = db.as_mut() {
+        d.let_go();
+    }
     while going {
         std::thread::sleep(Duration::from_millis(500));
         round += 1;

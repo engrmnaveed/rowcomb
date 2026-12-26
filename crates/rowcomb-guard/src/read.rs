@@ -9,7 +9,7 @@ use rowcomb_reach::{
     Reach,
     address::{Address, At, Kind},
     listening::Listening,
-    project::{Tool, databases_in, top_of},
+    project::{Tool, databases_in, is_sqlite, is_worth_a_look, top_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -27,6 +27,8 @@ pub enum Aim {
     Parts { kind: Kind, host: Option<String>, port: Option<String>, database: String },
     /// The settings that a tool reads. The file is named by the command, if at all.
     Tool { tool: &'static str, file: Option<String>, stage: Option<String> },
+    /// Files and folders that go away or are overwritten. They can hold `*` and `?`.
+    Files(Vec<PathBuf>),
     /// The volumes of the project's own containers.
     Volumes,
     /// Nothing at all.
@@ -220,9 +222,38 @@ impl Walk<'_> {
         self.found.hits.push(Hit { what: what.into(), aim, around: around.clone() });
     }
 
+    /// The files that a program deletes or overwrites. A database can be a file, and then that is enough.
+    fn files(&mut self, name: &str, rest: &[String], around: &Around) {
+        let named: Vec<&str> = rest.iter().map(String::as_str).filter(|w| !w.starts_with('-')).collect();
+        let short = |c: char| rest.iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w.to_lowercase().contains(c));
+        match name {
+            "rm" | "unlink" | "shred" | "trash" | "rimraf" | "truncate" | "mv" => self.gone(&named, around),
+            "cp" => self.gone(&named[named.len().saturating_sub(1)..], around),
+            // With an x it also takes what Git ignores, and that is where databases are.
+            "git" if named.first() == Some(&"clean") && short('x') && !short('n') => {
+                self.gone(if named.len() > 1 { &named[1..] } else { &["."] }, around)
+            }
+            _ => {}
+        }
+    }
+
+    fn gone(&mut self, gone: &[&str], around: &Around) {
+        let all: Vec<PathBuf> = gone.iter().map(|w| self.path(&self.word(w, around), around)).collect();
+        // Most of what is deleted has nothing to do with a database, and then nobody has to wait for a look at the project.
+        let may_matter = |p: &PathBuf| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            name.contains(['*', '?']) || p.is_dir() && is_worth_a_look(&name) || is_sqlite(p)
+        };
+        let all: Vec<PathBuf> = all.into_iter().filter(may_matter).collect();
+        if !all.is_empty() {
+            self.hit("delete or overwrite the file of a database", Aim::Files(all), around);
+        }
+    }
+
     /// Looks at one command. Returns the text that it prints, if that can be known.
     fn one(&mut self, c: &Plain, input: Option<String>, around: &mut Around, deep: usize) -> Option<String> {
         self.guard_own(c, around);
+        self.gone(&c.output_files.iter().map(String::as_str).collect::<Vec<_>>(), around);
         let set: Vars = c.set.iter().map(|(k, v)| (k.clone(), self.word(v, around))).collect();
         if c.words.is_empty() {
             around.set.extend(set);
@@ -295,6 +326,7 @@ impl Walk<'_> {
         let first = rest.iter().find(|w| !w.starts_with('-')).cloned().unwrap_or_default();
         // What follows the first word that stands alone.
         let after = |word: &str| rest.iter().position(|w| w == word).map_or(vec![], |i| rest[i + 1..].to_vec());
+        self.files(&name, &rest, around);
         let go = |s: &mut Self, words: Vec<String>, around: &mut Around| s.program(words, input.clone(), around, deep + 1);
         match name.as_str() {
             "sudo" | "doas" => return go(self, skip_options(&rest, &["-u", "-g", "-h", "-p", "-C", "-T"]), around),
@@ -871,6 +903,38 @@ impl Walk<'_> {
     }
 }
 
+/// A path without `.` and `..`, and with its links followed as far as it exists.
+fn plain_path(p: &Path) -> PathBuf {
+    if let Ok(real) = p.canonicalize() {
+        return real;
+    }
+    match (p.parent(), p.file_name()) {
+        (Some(up), Some(name)) if !up.as_os_str().is_empty() => plain_path(up).join(name),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// A database that is a file, named as the project's settings would name it. One folder can have several names, also on one system.
+fn file_of(path: &Path, reach: &Reach) -> Address {
+    let path = plain_path(&reach.project.top.join(path));
+    let top = plain_path(&reach.project.top);
+    Address::file(&path.strip_prefix(&top).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
+}
+
+/// Whether a path that is deleted takes this file along: it is the file, a folder above it, or a pattern for one of them.
+fn covers(gone: &Path, file: &Path) -> bool {
+    fn fits(pattern: &[char], name: &[char]) -> bool {
+        match pattern.first() {
+            None => name.is_empty(),
+            Some('*') => (0..=name.len()).any(|i| fits(&pattern[1..], &name[i..])),
+            Some(p) => name.first().is_some_and(|n| *p == '?' || p == n) && fits(&pattern[1..], &name[1..]),
+        }
+    }
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().chars().collect::<Vec<_>>()).collect::<Vec<_>>();
+    let (gone, file) = (parts(gone), parts(file));
+    gone.len() <= file.len() && gone.iter().zip(&file).all(|(g, f)| fits(g, f))
+}
+
 /// Every `package.json` in a project, for commands that name a workspace.
 fn workspaces(top: &Path) -> Vec<PathBuf> {
     let (mut open, mut found) = (vec![(top.to_path_buf(), 0)], vec![]);
@@ -907,9 +971,21 @@ impl Hit {
         }
         if let Aim::Parts { kind, host, port, database } = &self.aim {
             if *kind == Kind::Sqlite {
-                return on(&Address::file(database));
+                return on(&file_of(Path::new(database), reach));
             }
             return self.client(*kind, host.clone(), port.clone(), &self.shell(database, reach), reach, here);
+        }
+        if let Aim::Files(gone) = &self.aim {
+            let top = &reach.project.top;
+            let known = reach
+                .databases
+                .iter()
+                .filter_map(|d| if let At::File(f) = &d.address.at { Some((d, plain_path(&top.join(f)))) } else { None });
+            let known: Vec<_> = known.filter(|(_, f)| gone.iter().any(|g| covers(&plain_path(g), f))).collect();
+            // One that no setting names is a database all the same.
+            let others = gone.iter().filter(|g| is_sqlite(g) && !known.iter().any(|(_, f)| *f == plain_path(g)));
+            let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here))));
+            return known.iter().map(|(d, _)| Landing::On(Box::new((*d).clone()))).chain(others).collect();
         }
         if let Some(why) = &a.elsewhere {
             return vec![Landing::Hidden(format!("{why}."))];

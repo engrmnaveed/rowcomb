@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL. The other databases come next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL and SQLite. The other databases come next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -63,7 +63,7 @@ These hold as well, and get their test with the part they belong to:
 | **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
 | **no label** | As production | As production | As production | No |
 
-**A checkpoint before a destructive command** is only possible for PostgreSQL so far. On another local database the command simply runs, and the agent isn't told that a copy exists.
+**A checkpoint before a destructive command** is only possible for PostgreSQL and SQLite so far. On another local database the command simply runs, and the agent isn't told that a copy exists.
 
 - **A label is made stricter on the page** with one key, and **loosened only in the user's own terminal** with `rowcomb label <database> <label>`. The guard refuses that command when an agent runs it
 - A name such as `.env.production`, or "staging" in an address, is shown as a hint. It never loosens anything
@@ -117,6 +117,7 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Putting everything back** makes the indexes and links again afterwards, which is more than four times faster than keeping them
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
 - **Before every roll back** a checkpoint is taken, so that it can be taken back too
+- **Checkpoints belong to a project.** Two projects can have a database with the same name on the same port, one after the other, and the rows of one must never get into the other
 - **A checkpoint holds the structure as well:** schemas, extensions, types, sequences, functions, tables with their constraints, indexes and links, views, triggers, policies, owners, rights and comments. What isn't there any more is made again
 - **What isn't covered:** aggregates, publications, foreign servers, statistics objects, and rights on single columns. A roll back of everything compares what it knows, so these can be missing without a warning
 - **What changed is shown since the last start,** which is a checkpoint by hand or at the beginning of an agent's session, and not since the last single command. Five starts, four from before a command and two from before a roll back are kept for each database
@@ -124,6 +125,15 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 **It is fast enough:** 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](measurements.md) say on which machine, and what they don't show.
 
 **Who changed a row can't be read from the database.** Rowcomb shows which commands ran in that time, and says plainly that this is all it knows.
+
+### SQLite
+
+- **The file belongs to the project.** It is only open while it is needed, and looking at it leaves nothing behind. Every program can go on writing
+- **Reading only:** the file is opened for reading, no other file can be attached, and SQLite's own authorizer refuses every action but reading before a statement runs. A database in write-ahead mode can't be opened for reading without leaving files behind, so there the authorizer and `query_only` stand alone. [A test](../crates/rowcomb-drivers/tests/sqlite.rs) tries 41 ways past them in both modes
+- **Every value keeps its type.** In SQLite `5`, `5.0`, `'5'` and `x'35'` are four values, and one column can hold all of them. Where the text alone wouldn't say which one it is, it begins with `\i`, `\r`, `\t` or `\x`
+- **A deleted file can be put back,** because the guard knows that `rm dev.db`, `git clean -fdx` and an overwritten file destroy a database
+- **What changed** is found by reading everything, unless the file is the same as before
+- **Structure is rolled back in the same single step as rows.** Not covered are full-text indexes and other virtual tables. A full-text index that belongs to a table is built again from it
 
 ## The page, and how its port is protected
 

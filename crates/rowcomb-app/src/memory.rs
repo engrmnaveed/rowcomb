@@ -12,14 +12,19 @@ use serde_json::{Value, json};
 use std::time::Instant;
 
 impl App {
+    /// Checkpoints belong to a project. Tomorrow, another one can have a database with the same name on the same port, and putting this
+    /// one's rows into that one would be the worst that Rowcomb could do.
+    fn here(&self, d: &Database) -> String {
+        format!("{}\n{}", crate::top_of(&self.folder).display(), d.identity)
+    }
     pub fn store(&self, d: &Database) -> Store {
-        Store::new(&self.places.state, &d.identity)
+        Store::new(&self.places.state, &self.here(d))
     }
 
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        if d.address.kind != address::Kind::Postgres {
-            return Err(format!("Rowcomb can't remember {} yet, only PostgreSQL", d.address.kind.word()));
+        if ![address::Kind::Postgres, address::Kind::Sqlite].contains(&d.address.kind) {
+            return Err(format!("Rowcomb can't remember {} yet", d.address.kind.word()));
         }
         match d.label {
             Some(Label::Local | Label::Development) if d.is_elsewhere() && !d.copies => Err(format!(
@@ -127,7 +132,7 @@ impl App {
     }
 
     fn review_file(&self, d: &Database) -> std::path::PathBuf {
-        self.places.state.join("reviewed").join(format!("{}.json", crate::short_name(&d.identity)))
+        self.places.state.join("reviewed").join(format!("{}.json", crate::short_name(&self.here(d))))
     }
     fn reviewed(&self, d: &Database) -> Vec<String> {
         std::fs::read(self.review_file(d)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
