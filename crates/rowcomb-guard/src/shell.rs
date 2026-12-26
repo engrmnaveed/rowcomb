@@ -1,0 +1,413 @@
+//! Takes a line for a shell apart into the plain commands in it, without running anything.
+//!
+//! It doesn't know everything a shell can do. What it can't work out stays visible as `$NAME` or `$(…)`, so that nobody takes it for a value.
+
+/// One plain command: a program, its words, and what surrounds it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plain {
+    /// `NAME=value` in front of the program.
+    pub set: Vec<(String, String)>,
+    pub words: Vec<String>,
+    /// Text that is given on the standard input, by `<<` or `<<<`.
+    pub input: Option<String>,
+    /// A file that is read from by `<`.
+    pub input_file: Option<String>,
+    /// Files that are written to by `>`.
+    pub output_files: Vec<String>,
+    /// The output of the command before it goes into this one.
+    pub piped: bool,
+    /// How many brackets or `$(…)` it stands in. What a command changes for later ones stays inside of them.
+    pub deep: usize,
+    /// Its place in the line, to give it the text of a `<<` that comes later.
+    number: usize,
+}
+
+struct Reader<'a> {
+    text: &'a [char],
+    at: usize,
+    /// Commands found inside of `$(…)` and backticks.
+    inner: Vec<Plain>,
+    deep: usize,
+}
+
+const MOST_DEEP: usize = 8;
+
+/// All plain commands, in the order in which they stand there. Those inside of `$(…)` come before the one that uses them.
+pub fn split(text: &str) -> Vec<Plain> {
+    split_in(text, 0)
+}
+
+fn split_in(text: &str, deep: usize) -> Vec<Plain> {
+    if deep > MOST_DEEP {
+        return vec![];
+    }
+    let text: Vec<char> = text.replace("\\\n", " ").replace("\r\n", "\n").chars().collect();
+    Reader { text: &text, at: 0, inner: vec![], deep }.all()
+}
+
+impl Reader<'_> {
+    fn peek(&self, more: usize) -> Option<char> {
+        self.text.get(self.at + more).copied()
+    }
+    fn starts(&self, what: &str) -> bool {
+        what.chars().enumerate().all(|(i, c)| self.peek(i) == Some(c))
+    }
+
+    fn all(&mut self) -> Vec<Plain> {
+        let mut done: Vec<Plain> = vec![];
+        let mut now = Plain { deep: self.deep, ..Plain::default() };
+        let mut brackets = 0;
+        // Where the text of a `<<` begins is only known at the end of the line.
+        // It belongs to the command that asked for it, which may have ended before the line did: `psql <<EOF | tee log`.
+        let mut waiting: Vec<(String, bool, bool, usize)> = vec![];
+        let end = |now: &mut Plain, done: &mut Vec<Plain>, inner: &mut Vec<Plain>, piped: bool, deep: usize| {
+            done.extend(inner.drain(..).map(|p| Plain { number: usize::MAX, ..p }));
+            let next = Plain { piped, deep, number: now.number + 1, ..Plain::default() };
+            let one = std::mem::replace(now, next);
+            if !one.words.is_empty() || !one.set.is_empty() || !one.output_files.is_empty() {
+                done.push(one);
+            }
+        };
+        while let Some(c) = self.peek(0) {
+            match c {
+                ' ' | '\t' => self.at += 1,
+                '\n' => {
+                    self.at += 1;
+                    for (mark, tabs, plain, asked) in waiting.drain(..) {
+                        let text = self.until_line(&mark, tabs);
+                        if !plain {
+                            let nested = inside(&text, self.deep);
+                            self.inner.extend(nested);
+                        }
+                        match done.iter_mut().find(|p| p.number == asked) {
+                            Some(p) => p.input = Some(text),
+                            None => now.input = Some(text),
+                        }
+                    }
+                    end(&mut now, &mut done, &mut self.inner, false, self.deep + brackets);
+                }
+                '#' => {
+                    while self.peek(0).is_some_and(|c| c != '\n') {
+                        self.at += 1;
+                    }
+                }
+                ';' | '&' | '|' => {
+                    let pipe = c == '|' && self.peek(1) != Some('|');
+                    if c == '&' && self.peek(1) == Some('>') {
+                        self.at += 2;
+                        self.redirect_to(&mut now);
+                        continue;
+                    }
+                    while self.peek(0).is_some_and(|c| ";&|".contains(c)) {
+                        self.at += 1;
+                    }
+                    end(&mut now, &mut done, &mut self.inner, pipe, self.deep + brackets);
+                }
+                '(' => {
+                    self.at += 1;
+                    end(&mut now, &mut done, &mut self.inner, false, self.deep + brackets + 1);
+                    brackets += 1;
+                    now.deep = self.deep + brackets;
+                }
+                ')' => {
+                    self.at += 1;
+                    brackets = brackets.saturating_sub(1);
+                    end(&mut now, &mut done, &mut self.inner, false, self.deep + brackets);
+                }
+                '<' if self.starts("<<<") => {
+                    self.at += 3;
+                    self.blanks();
+                    now.input = Some(self.word().0);
+                }
+                '<' if self.starts("<<") => {
+                    self.at += 2;
+                    let tabs = self.peek(0) == Some('-');
+                    self.at += usize::from(tabs);
+                    self.blanks();
+                    let (mark, quoted) = self.word();
+                    waiting.push((mark, tabs, quoted, now.number));
+                }
+                '<' if self.starts("<(") => {
+                    self.at += 1;
+                    let text = self.bracket();
+                    self.inner.extend(split_in(&text, self.deep + 1));
+                    now.words.push("$(…)".into());
+                }
+                '<' => {
+                    self.at += 1;
+                    self.blanks();
+                    now.input_file = Some(self.word().0);
+                }
+                '>' => {
+                    self.at += 1;
+                    self.redirect_to(&mut now);
+                }
+                c if c.is_ascii_digit() && self.number_before_redirect() => {
+                    while self.peek(0).is_some_and(|c| c.is_ascii_digit()) {
+                        self.at += 1;
+                    }
+                    self.at += 1;
+                    self.redirect_to(&mut now);
+                }
+                _ => {
+                    let (word, quoted) = self.word();
+                    let assigns = word.split_once('=').filter(|(n, _)| {
+                        !n.is_empty()
+                            && !n.starts_with(|c: char| c.is_ascii_digit())
+                            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    });
+                    match assigns {
+                        Some((name, value)) if now.words.is_empty() => now.set.push((name.into(), value.into())),
+                        // Words that only give structure to a script.
+                        _ if now.words.is_empty() && !quoted && KEYWORDS.contains(&word.as_str()) => {}
+                        _ => now.words.push(word),
+                    }
+                }
+            }
+        }
+        // A `<<` whose text never came.
+        end(&mut now, &mut done, &mut self.inner, false, self.deep);
+        done
+    }
+
+    fn number_before_redirect(&self) -> bool {
+        let mut i = 0;
+        while self.peek(i).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+        }
+        matches!(self.peek(i), Some('>' | '<')) && (self.at == 0 || " \t".contains(self.text[self.at - 1]))
+    }
+
+    fn blanks(&mut self) {
+        while self.peek(0).is_some_and(|c| c == ' ' || c == '\t') {
+            self.at += 1;
+        }
+    }
+
+    fn redirect_to(&mut self, now: &mut Plain) {
+        while self.peek(0).is_some_and(|c| ">|".contains(c)) {
+            self.at += 1;
+        }
+        if self.peek(0) == Some('&') {
+            self.at += 1;
+            self.word();
+            return;
+        }
+        self.blanks();
+        now.output_files.push(self.word().0);
+    }
+
+    fn until_line(&mut self, mark: &str, tabs: bool) -> String {
+        let mut text = String::new();
+        while self.at < self.text.len() {
+            let start = self.at;
+            while self.peek(0).is_some_and(|c| c != '\n') {
+                self.at += 1;
+            }
+            let line: String = self.text[start..self.at].iter().collect();
+            self.at += 1;
+            let line = if tabs { line.trim_start_matches('\t') } else { &line };
+            if line == mark {
+                break;
+            }
+            text.push_str(line);
+            text.push('\n');
+        }
+        self.at = self.at.min(self.text.len());
+        text
+    }
+
+    /// What stands between brackets, with the place after them.
+    fn bracket(&mut self) -> String {
+        let (mut deep, mut quote, start) = (0, None, self.at + 1);
+        while let Some(c) = self.peek(0) {
+            match (quote, c) {
+                (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+                (Some('\''), _) => {}
+                (_, '\\') => self.at += 1,
+                (Some(_), _) => {}
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '(') => deep += 1,
+                (None, ')') => deep -= 1,
+                _ => {}
+            }
+            self.at += 1;
+            if deep == 0 {
+                break;
+            }
+        }
+        self.at = self.at.min(self.text.len());
+        let end = self.at.saturating_sub(1).max(start.min(self.text.len()));
+        self.text[start.min(self.text.len())..end].iter().collect()
+    }
+
+    /// One word without its quotes, and whether it had any. Variables stay as they are.
+    fn word(&mut self) -> (String, bool) {
+        let (mut word, mut quoted) = (String::new(), false);
+        while let Some(c) = self.peek(0) {
+            match c {
+                '\'' => {
+                    quoted = true;
+                    self.at += 1;
+                    while let Some(c) = self.peek(0) {
+                        self.at += 1;
+                        if c == '\'' {
+                            break;
+                        }
+                        // A dollar in single quotes is just a dollar, but here it must not look like a variable that is known.
+                        word.push(c);
+                    }
+                }
+                '"' => {
+                    quoted = true;
+                    self.at += 1;
+                    while let Some(c) = self.peek(0) {
+                        match c {
+                            '"' => {
+                                self.at += 1;
+                                break;
+                            }
+                            '\\' if self.peek(1).is_some_and(|c| "\"\\$`\n".contains(c)) => {
+                                word.push(self.peek(1).unwrap());
+                                self.at += 2;
+                            }
+                            '$' | '`' => self.dollar(&mut word),
+                            c => {
+                                word.push(c);
+                                self.at += 1;
+                            }
+                        }
+                    }
+                }
+                '\\' => {
+                    if let Some(c) = self.peek(1) {
+                        word.push(c);
+                    }
+                    self.at += 2;
+                }
+                '$' if self.peek(1) == Some('\'') => self.at += 1,
+                '$' | '`' => self.dollar(&mut word),
+                c if " \t\n;&|()<>".contains(c) => break,
+                c => {
+                    word.push(c);
+                    self.at += 1;
+                }
+            }
+        }
+        self.at = self.at.min(self.text.len());
+        (word, quoted)
+    }
+
+    fn dollar(&mut self, word: &mut String) {
+        if self.peek(0) == Some('`') {
+            self.at += 1;
+            let start = self.at;
+            while self.peek(0).is_some_and(|c| c != '`') {
+                self.at += 1;
+            }
+            let text: String = self.text[start..self.at].iter().collect();
+            self.at = (self.at + 1).min(self.text.len());
+            self.inner.extend(split_in(&text, self.deep + 1));
+            word.push_str("$(…)");
+        } else if self.peek(1) == Some('(') {
+            self.at += 1;
+            let text = self.bracket();
+            // `$(cat <<'EOF' … EOF)` and `$(cat file)` are ways to write a text. The first can be known.
+            let commands = split_in(&text, self.deep + 1);
+            match commands.as_slice() {
+                [one] if one.words == ["cat"] && one.input.is_some() => word.push_str(one.input.as_deref().unwrap().trim_end()),
+                [one] if one.words.len() == 2 && one.words[0] == "cat" => word.push_str(&format!("$(cat {})", one.words[1])),
+                _ => word.push_str("$(…)"),
+            }
+            self.inner.extend(commands);
+        } else {
+            word.push('$');
+            self.at += 1;
+            if self.peek(0) == Some('{') {
+                while let Some(c) = self.peek(0) {
+                    word.push(c);
+                    self.at += 1;
+                    if c == '}' {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The commands inside of `$(…)` in a text that a shell fills in.
+fn inside(text: &str, deep: usize) -> Vec<Plain> {
+    let text: Vec<char> = text.chars().collect();
+    let mut r = Reader { text: &text, at: 0, inner: vec![], deep };
+    let mut word = String::new();
+    while let Some(c) = r.peek(0) {
+        if c == '$' || c == '`' { r.dollar(&mut word) } else { r.at += 1 }
+    }
+    r.inner
+}
+
+const KEYWORDS: [&str; 17] =
+    ["if", "then", "else", "elif", "fi", "while", "until", "do", "done", "{", "}", "!", "time", "case", "esac", "in", "function"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(text: &str) -> Vec<Vec<String>> {
+        split(text).into_iter().map(|p| p.words).collect()
+    }
+    fn want(all: &[&[&str]]) -> Vec<Vec<String>> {
+        all.iter().map(|w| w.iter().map(|s| s.to_string()).collect()).collect()
+    }
+
+    #[test]
+    fn plain_commands_are_found() {
+        assert_eq!(
+            words("a b && c 'd e' | f \"g h\"; i & j || k"),
+            want(&[&["a", "b"], &["c", "d e"], &["f", "g h"], &["i"], &["j"], &["k"]])
+        );
+        assert_eq!(words("(cd x; a) # not this; b\nc"), want(&[&["cd", "x"], &["a"], &["c"]]));
+        assert_eq!(words("if true; then a; fi"), want(&[&["true"], &["a"]]));
+        assert_eq!(words("echo $(a b) `c`"), want(&[&["a", "b"], &["c"], &["echo", "$(…)", "$(…)"]]));
+        assert_eq!(words("a \"$(b \"c d\")\""), want(&[&["b", "c d"], &["a", "$(…)"]]));
+        assert_eq!(words("a \\\n b"), want(&[&["a", "b"]]));
+        assert_eq!(words("a 2>&1 >out 2>/dev/null b"), want(&[&["a", "b"]]));
+        assert_eq!(words("a b\\ c d\\;e"), want(&[&["a", "b c", "d;e"]]));
+    }
+
+    #[test]
+    fn what_surrounds_a_command_is_kept() {
+        let one = |t: &str| split(t).pop().unwrap();
+        assert_eq!(one("A=1 B='x y' run").set, [("A".into(), "1".into()), ("B".into(), "x y".to_string())]);
+        assert_eq!(one("psql <<EOF\nDROP TABLE x;\nEOF\n").input.as_deref(), Some("DROP TABLE x;\n"));
+        assert_eq!(one("psql <<'EOF' -d a\nDROP TABLE x;\nEOF").words, ["psql", "-d", "a"]);
+        let both = split("psql <<EOF | tee log\nDROP TABLE x;\nEOF\nls");
+        assert_eq!((both[0].input.as_deref(), both[1].input.as_deref(), both.len()), (Some("DROP TABLE x;\n"), None, 3));
+        assert_eq!(one("psql <<< \"DROP TABLE x\"").input.as_deref(), Some("DROP TABLE x"));
+        assert_eq!(one("psql < x.sql").input_file.as_deref(), Some("x.sql"));
+        assert_eq!(one("echo a > b.txt").output_files, ["b.txt"]);
+        assert!(one("echo a | psql").piped && !one("echo a; psql").piped);
+        assert_eq!(one("psql -c \"$(cat <<'EOF'\nDROP TABLE x\nEOF\n)\"").words[2], "DROP TABLE x");
+        assert_eq!(one("psql \"$DATABASE_URL\"").words[1], "$DATABASE_URL");
+    }
+
+    /// Whatever an agent types, the guard has to answer.
+    #[test]
+    fn strange_text_never_crashes_or_hangs() {
+        let odd = [
+            "'", "\"", "$(", "`", "<<", "<<EOF", "<<<", "\\", "${", ")", "((", "&>", ">|", "2>", "\n", "é", "$", "#", "<(", "$'", "{",
+            "A=", "|&", ";;", "\u{0}",
+        ];
+        for a in odd {
+            for b in odd {
+                for c in odd {
+                    split(&format!("{a}{b}{c}"));
+                    split(&format!("x {a} y{b} z{c}\nw"));
+                }
+            }
+        }
+        split(&"$(".repeat(5000));
+        split(&"(".repeat(5000));
+    }
+}

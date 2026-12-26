@@ -17,7 +17,7 @@ It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-c
 
 ## Where it stands
 
-Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. The guard is next, and then PostgreSQL. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
+Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. The guard for coding agents works and [can be tried](docs/beside-your-agent.md) by those who build it themselves. PostgreSQL is next. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
 
 [The product direction](docs/product-direction.md) has all the steps, what each must prove, and when we would stop.
 
@@ -26,6 +26,7 @@ Checkpoints were measured first, and they are fast enough: 1 GB is copied in abo
 - [Product direction](docs/product-direction.md): what we build, for whom, in which order, and what we leave out
 - [Roadmap](docs/roadmap.md): the pieces of each step, and where they stand
 - [Architecture](docs/architecture.md): the parts, the rules that protect them, safety and limits
+- [Beside your agent](docs/beside-your-agent.md): what the guard stops, and what it can't
 - [Interface](docs/interface.md): the page, the keys, and the commands for agents
 - [Decisions](docs/decisions.md): what was decided, when and why
 - [Contributing](CONTRIBUTING.md): how work gets done here

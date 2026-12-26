@@ -1,0 +1,19 @@
+[package]
+name = "rowcomb-guard"
+description = "Recognises commands that destroy data, and finds the database they would reach"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rowcomb-reach = { version = "0.0.0", path = "../rowcomb-reach" }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+tempfile = "3.27.0"

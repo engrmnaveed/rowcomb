@@ -1,10 +1,10 @@
 # Rowcomb interface
 
-*December 26, 2026. A design, not a description: none of this is built. [The architecture](architecture.md) says how it works behind the screen.*
+*December 26, 2026. Mostly a design. What is built says so. [The architecture](architecture.md) says how it works behind the screen.*
 
 ## The commands
 
-Agents, scripts and people use the same commands, and the answers are JSON.
+Agents, scripts and people use the same commands. In a terminal the answers are for people, and everywhere else they are JSON. **`list`, `label` and `guard` exist,** the others don't yet.
 
 | Command | What it does | On production |
 |---|---|---|
@@ -16,7 +16,7 @@ Agents, scripts and people use the same commands, and the answers are JSON.
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
-| `rowcomb guard` | For plugins: gets a command, and answers allow, ask or refuse | |
+| `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
 **Only for the user, in their own terminal:** `rowcomb label`, `rowcomb allow-rows`, `rowcomb rollback` and `rowcomb forget`.
 

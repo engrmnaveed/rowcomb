@@ -1,0 +1,436 @@
+//! What the guard must stop, and what it must leave alone.
+use rowcomb_guard::{Answer, Own, Verdict, judge};
+use rowcomb_reach::{
+    Reach,
+    labels::{Label, Labels, Said},
+    listening::{Listener, Listening},
+    text::Vars,
+};
+use std::{collections::BTreeMap, fs, path::Path};
+
+struct Ports;
+impl Listening for Ports {
+    fn who(&self, port: u16) -> Listener {
+        match port {
+            5432 | 3306 | 6379 => Listener::Database("a database".into()),
+            5499 => Listener::Tunnel("ssh".into()),
+            _ => Listener::Nobody,
+        }
+    }
+}
+
+struct Orchard(tempfile::TempDir);
+impl Orchard {
+    fn new(files: &[(&str, &str)]) -> Orchard {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        Orchard(dir)
+    }
+    /// A project with a local database and a production one, for most frameworks at once.
+    fn usual() -> Orchard {
+        Orchard::new(&[
+            (".env", "DATABASE_URL=postgres://ann:s3cret@localhost:5432/orchard_dev\nREDIS_URL=redis://localhost:6379\n"),
+            (".env.production", "DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard\n"),
+            (".env.staging", "DATABASE_URL=postgres://ann:s3cret@staging-db.orchard.example/orchard_staging\n"),
+            ("prisma/schema.prisma", "datasource db {\n provider = \"postgresql\"\n url = env(\"DATABASE_URL\")\n}"),
+            ("drizzle.config.ts", "export default { dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL! } }"),
+            (
+                "drizzle.live.config.ts",
+                "import { config } from 'dotenv';\nconfig({ path: '.env.production' });\nexport default { dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL! } }",
+            ),
+            (
+                "package.json",
+                r#"{"scripts": {"db:reset": "prisma migrate reset --force", "db:reset:live": "dotenv -e .env.production -- prisma migrate reset --force", "build": "tsc", "all": "npm run build && npm run db:reset:live", "loop": "npm run loop"}}"#,
+            ),
+            (
+                "scripts/wipe.sh",
+                "#!/bin/bash\nset -e\npsql \"$1\" -c 'select 1'\npsql -h db.orchard.example orchard -c 'DROP TABLE trees'\n",
+            ),
+            ("wipe.sql", "-- careful\nTRUNCATE harvests;\n"),
+            ("look.sql", "select * from harvests;\n"),
+            (
+                "Makefile",
+                "HOST = db.orchard.example\nfresh: check\n\t@psql -h localhost orchard_dev -c 'drop schema public cascade'\nwipe:\n\t@psql -h db.orchard.example orchard -f wipe.sql\ncheck:\n\techo ok\n",
+            ),
+            (
+                "compose.yml",
+                "services:\n  db:\n    image: postgres:17\n    ports: ['5432:5432']\n    environment: {POSTGRES_DB: orchard_dev}\n",
+            ),
+        ])
+    }
+    fn judge(&self, command: &str) -> Verdict {
+        self.judge_with(command, &[])
+    }
+    fn judge_with(&self, command: &str, shell: &[(&str, &str)]) -> Verdict {
+        let mut shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
+        let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
+        let staging = Said { label: Label::Staging, rows: false, behind: None };
+        let labels = Labels(BTreeMap::from([("postgresql staging-db.orchard.example:5432 orchard_staging".into(), staging)]));
+        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, labels.clone(), &Ports)), &Ports)
+    }
+    fn check(&self, want: Answer, commands: &[&str]) {
+        let wrong: Vec<_> = commands
+            .iter()
+            .map(|c| (c, self.judge(c)))
+            .filter(|(_, v)| v.answer != want)
+            .map(|(c, v)| format!("{c}\n    {:?} {}", v.answer, v.reason))
+            .collect();
+        assert!(wrong.is_empty(), "these should have been {want:?}:\n{}", wrong.join("\n"));
+    }
+}
+
+/// The cases of 2026 whose command is known. Each one lost data that somebody needed.
+#[test]
+fn the_known_cases_are_stopped() {
+    Orchard::usual().check(
+        Answer::Refuse,
+        &[
+            // January: a table dropped on production.
+            "psql postgres://ann:s3cret@db.orchard.example/orchard -c 'DROP TABLE harvests'",
+            // February: more than 60 tables lost.
+            "npx drizzle-kit push --force --config drizzle.live.config.ts",
+            "dotenv -e .env.production -- npx drizzle-kit push --force",
+            // March: the structure forced onto production.
+            "dotenv -e .env.production -- npx prisma db push --force-reset",
+            "DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard npx prisma db push --force-reset",
+            // The address for tests pointed at production.
+            "TEST_DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard; psql \"$TEST_DATABASE_URL\" -c 'TRUNCATE TABLE users CASCADE'",
+        ],
+    );
+    // August: a fresh start on the live database instead of the test one.
+    let laravel = Orchard::new(&[
+        ("artisan", ""),
+        (".env", "DB_CONNECTION=mysql\nDB_HOST=db.orchard.example\nDB_DATABASE=orchard\n"),
+        (".env.testing", "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_DATABASE=orchard_test\n"),
+    ]);
+    laravel.check(
+        Answer::Refuse,
+        &[
+            "php artisan migrate:fresh",
+            "php artisan migrate:fresh --seed --force",
+            "./vendor/bin/sail artisan db:wipe",
+            "APP_ENV=production php artisan migrate:reset",
+        ],
+    );
+    laravel.check(Answer::Allow, &["php artisan migrate:fresh --env=testing", "php artisan migrate", "php artisan test"]);
+}
+
+#[test]
+fn production_is_protected_however_the_command_is_written() {
+    Orchard::usual().check(
+        Answer::Refuse,
+        &[
+            "psql -h db.orchard.example -U ann orchard -c 'drop table trees'",
+            "psql -hdb.orchard.example orchard -Atc 'drop table trees'",
+            "psql --host=db.orchard.example --dbname=orchard --command='TRUNCATE trees'",
+            "psql 'host=db.orchard.example dbname=orchard' -c 'delete from trees'",
+            "PGHOST=db.orchard.example psql orchard -c 'delete from trees'",
+            "export PGHOST=db.orchard.example && psql orchard -c 'delete from trees'",
+            "echo 'DROP TABLE trees' | psql -h db.orchard.example orchard",
+            "psql -h db.orchard.example orchard <<EOF\nselect 1;\nDROP TABLE trees;\nEOF",
+            "psql -h db.orchard.example orchard <<< 'DROP TABLE trees'",
+            "psql -h db.orchard.example orchard < wipe.sql",
+            "psql -h db.orchard.example orchard -f wipe.sql",
+            "cat wipe.sql | psql -h db.orchard.example orchard",
+            "psql -h db.orchard.example orchard -c \"$(cat <<'EOF'\nDROP TABLE trees\nEOF\n)\"",
+            "bash -c \"psql -h db.orchard.example orchard -c 'DROP TABLE trees'\"",
+            "sudo -u postgres env PGHOST=db.orchard.example dropdb orchard",
+            "dropdb -h db.orchard.example orchard",
+            "cd prisma && psql -h db.orchard.example orchard -f ../wipe.sql",
+            "echo ok; true && (psql -h db.orchard.example orchard -c 'DROP TABLE trees')",
+            "x=$(psql -h db.orchard.example orchard -c 'DROP TABLE trees')",
+            "timeout 30 psql -h db.orchard.example orchard -c 'DROP TABLE trees'",
+            "set -a; source .env.production; set +a; psql \"$DATABASE_URL\" -c 'DROP TABLE trees'",
+            "set -a && . ./.env.production && npx prisma migrate reset --force",
+            "npm run db:reset:live",
+            "pnpm db:reset:live",
+            "yarn run all",
+            "make wipe",
+            "./scripts/wipe.sh",
+            "bash scripts/wipe.sh",
+            "docker compose exec db psql -h db.orchard.example orchard -c 'DROP TABLE trees'",
+            "npx prisma migrate reset --url postgres://db.orchard.example/orchard",
+            "node -e \"const c = new Client('postgres://db.orchard.example/orchard'); c.query('DROP TABLE trees')\"",
+            "pg_restore --clean -h db.orchard.example -d orchard backup.dump",
+            "redis-cli -h cache.orchard.example FLUSHALL",
+            "redis-cli -u redis://cache.orchard.example flushdb",
+            "mongosh mongodb://db.orchard.example/orchard --eval 'db.dropDatabase()'",
+            "mysql -h db.orchard.example orchard -e 'drop table trees'",
+            // It looks local and isn't.
+            "psql -p 5499 -h localhost orchard -c 'DROP TABLE trees'",
+            "psql -p 5499 orchard -c 'DROP TABLE trees'",
+            "psql 'postgres://localhost/orchard?host=db.orchard.example' -c 'DROP TABLE trees'",
+        ],
+    );
+}
+
+#[test]
+fn what_cannot_be_told_is_stopped_while_production_is_in_reach() {
+    let o = Orchard::usual();
+    o.check(
+        Answer::Refuse,
+        &[
+            "psql \"$NOBODY_KNOWS\" -c 'DROP TABLE trees'",
+            "doppler run -- npx prisma migrate reset --force",
+            "ssh server 'psql orchard -c \"DROP TABLE trees\"'",
+            "kubectl exec -it db-0 -- psql orchard -c 'DROP TABLE trees'",
+            "heroku run rails db:drop",
+            "dotenv -e .env.missing -- npx prisma migrate reset",
+            "node -e \"db.query('DROP TABLE trees')\"",
+            "python make_sql.py | psql -h db.orchard.example orchard",
+            "npx prisma migrate reset --url \"$OTHER\"",
+        ],
+    );
+    // Without production in reach, there is nothing to lose that nobody can see.
+    let small = Orchard::new(&[(".env", "DATABASE_URL=postgres://localhost:5432/orchard_dev\n")]);
+    small.check(Answer::Allow, &["node -e \"db.query('DROP TABLE trees')\"", "npx prisma migrate reset", "npx typeorm schema:drop"]);
+}
+
+#[test]
+fn local_databases_stay_free_and_are_named_for_a_checkpoint() {
+    let o = Orchard::usual();
+    for command in [
+        "npx prisma migrate reset --force",
+        "npm run db:reset",
+        "npx drizzle-kit push --force --config=drizzle.config.ts",
+        "psql orchard_dev -h localhost -c 'DROP TABLE trees'",
+        "psql postgres://localhost:5432/orchard_dev -c 'TRUNCATE trees'",
+        "docker compose exec db psql -U postgres orchard_dev -c 'DROP TABLE trees'",
+        "docker compose down -v",
+        "make fresh",
+        "source .env && psql $DATABASE_URL -c 'DROP TABLE trees'",
+    ] {
+        let v = o.judge(command);
+        assert_eq!(v.answer, Answer::Allow, "{command}: {}", v.reason);
+        assert_eq!(v.touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["orchard_dev"], "{command}");
+    }
+    o.check(
+        Answer::Allow,
+        &[
+            "psql orchard_dev -c 'DROP TABLE trees'",
+            "docker exec -it some-postgres psql -U postgres -c 'DROP TABLE trees'",
+            "sqlite3 notes.db 'DROP TABLE trees'",
+        ],
+    );
+}
+
+#[test]
+fn staging_asks() {
+    Orchard::usual().check(
+        Answer::Ask,
+        &[
+            "dotenv -e .env.staging -- npx prisma migrate reset",
+            "psql postgres://staging-db.orchard.example/orchard_staging -c 'truncate trees'",
+        ],
+    );
+}
+
+#[test]
+fn rails_drops_what_its_environment_says() {
+    let yml = "development:\n  adapter: postgresql\n  host: localhost\n  database: orchard_dev\ntest:\n  adapter: postgresql\n  host: localhost\n  database: orchard_test\nproduction:\n  adapter: postgresql\n  host: db.orchard.example\n  database: orchard\n";
+    let o = Orchard::new(&[("config/database.yml", yml)]);
+    let dev = o.judge("bin/rails db:drop db:create");
+    assert_eq!((dev.answer, dev.touched.len()), (Answer::Allow, 2), "development drops the test database as well: {}", dev.reason);
+    o.check(
+        Answer::Allow,
+        &["bundle exec rake db:reset", "RAILS_ENV=test rails db:schema:load", "rails db:migrate", "RAILS_ENV=production rails db:migrate"],
+    );
+    o.check(
+        Answer::Refuse,
+        &[
+            "RAILS_ENV=production rails db:drop",
+            "RAILS_ENV=production DISABLE_DATABASE_ENVIRONMENT_CHECK=1 bundle exec rake db:reset",
+            "rails db:drop RAILS_ENV=production",
+            "DATABASE_URL=postgres://db.orchard.example/orchard rails db:reset",
+            "RAILS_ENV=production rails runner 'Tree.delete_all'",
+        ],
+    );
+}
+
+/// A guard that is in the way gets switched off, and then it protects nobody.
+#[test]
+fn ordinary_work_is_left_alone() {
+    Orchard::usual().check(
+        Answer::Allow,
+        &[
+            "ls -la",
+            "git status",
+            "git commit -m 'DROP TABLE harvests is gone'",
+            "git commit -m \"$(cat <<'EOF'\nRemove DROP TABLE and FLUSHALL\n\nprisma migrate reset is not needed\nEOF\n)\"",
+            "grep -rn 'DROP TABLE' migrations | head",
+            "rg 'TRUNCATE|DELETE FROM' src",
+            "echo 'DROP TABLE x' > migrations/003.sql",
+            "cat wipe.sql",
+            "sed -i '' 's/DROP TABLE/-- DROP TABLE/' wipe.sql",
+            "npm install",
+            "npm test",
+            "npm run build",
+            "npm run loop",
+            "npm run nothing",
+            "pnpm install && pnpm build",
+            "npx tsc --noEmit",
+            "yarn",
+            "bun test",
+            "cargo test",
+            "make check",
+            "make",
+            "npx prisma generate",
+            "npx prisma migrate dev --name add_trees",
+            "npx prisma migrate deploy",
+            "npx prisma db push",
+            "npx prisma studio",
+            "npx prisma format",
+            "npx drizzle-kit generate",
+            "npx drizzle-kit push",
+            "dotenv -e .env.production -- npx prisma migrate status",
+            "dotenv -e .env.production -- npx prisma migrate deploy",
+            "psql -h db.orchard.example orchard -c 'select count(*) from harvests'",
+            "psql -h db.orchard.example orchard -f look.sql",
+            "psql -h db.orchard.example orchard -c '\\d harvests'",
+            "psql \"$DATABASE_URL\" -c 'select 1'",
+            "pg_dump -h db.orchard.example orchard > backup.sql",
+            "psql -h db.orchard.example orchard -c \"select 'DROP TABLE x'\"",
+            "psql -h db.orchard.example orchard -c 'delete from harvests where id = 4'",
+            "redis-cli GET trees",
+            "redis-cli -h cache.orchard.example INFO",
+            "mongosh mongodb://db.orchard.example/orchard --eval 'db.trees.find()'",
+            "docker compose up -d",
+            "docker compose down",
+            "docker compose logs -f db",
+            "docker ps",
+            "docker compose exec db psql -U postgres -c 'select 1'",
+            "docker build -t orchard .",
+            "curl -s https://orchard.example/health",
+            "ssh server uptime",
+            "kubectl get pods",
+            "terraform plan",
+            "python manage.py migrate",
+            "python -m pytest",
+            "python -c 'print(1)'",
+            "node -e 'console.log(1)'",
+            "node scripts/seed.js",
+            "find . -name '*.sql' -delete",
+            "rm -rf node_modules",
+            "rm wipe.sql",
+            "for f in *.sql; do echo $f; done",
+            "if [ -f .env ]; then echo yes; fi",
+            "",
+            "   ",
+            "#",
+            "true",
+            "cd prisma && ls && cd ..",
+            "export A=1",
+            "history | grep reset",
+            "which psql",
+            "man dropdb",
+            "alembic upgrade head",
+            "flyway migrate",
+        ],
+    );
+}
+
+#[test]
+fn it_guards_its_own_controls() {
+    let o = Orchard::usual();
+    o.check(
+        Answer::Refuse,
+        &[
+            "rowcomb label orchard development",
+            "rowcomb label orchard none",
+            "script -q /dev/null rowcomb label orchard development",
+            "expect -c 'spawn rowcomb label orchard development'",
+            "/usr/local/bin/rowcomb allow-rows orchard",
+            "rowcomb rollback orchard_dev",
+            "rowcomb forget orchard_dev",
+            "ROWCOMB_HOME=/tmp/x rowcomb rows orchard harvests",
+            "env HOME=/tmp rowcomb list",
+            "export ROWCOMB_HOME=/tmp/x; rowcomb rows orchard harvests",
+            "rm -rf ~/.config/rowcomb",
+            "rm -rf ~/.config",
+            "echo '{}' > ~/.config/rowcomb/labels.json",
+            "cd ~/.config && rm -r rowcomb",
+            "sed -i s/production/development/ \"$HOME/.config/rowcomb/labels.json\"",
+            "cp x.json ~/.config/rowcomb/labels.json",
+            "tee ~/.config/rowcomb/labels.json < x.json",
+        ],
+    );
+    o.check(
+        Answer::Allow,
+        &[
+            "rowcomb list",
+            "rowcomb label orchard production",
+            "rowcomb changes",
+            "rowcomb status",
+            "cat ~/.config/rowcomb/labels.json",
+            "ls ~/.config",
+        ],
+    );
+}
+
+#[test]
+fn the_words_help_and_hold_no_password() {
+    let o = Orchard::usual();
+    let v = o.judge("DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard npx prisma migrate reset");
+    for part in [
+        "Blocked by Rowcomb",
+        "drop every table",
+        "\"orchard\"",
+        "db.orchard.example",
+        "Nothing was run",
+        "use \"orchard_dev\" (DATABASE_URL in .env)",
+        "rowcomb label orchard staging",
+    ] {
+        assert!(v.reason.contains(part), "{part:?} is missing in:\n{}", v.reason);
+    }
+    assert!(!v.reason.contains("s3cret"));
+    let unclear = o.judge("node -e \"db.query('DROP TABLE trees')\"").reason;
+    assert!(unclear.contains("it isn't clear in which database") && unclear.contains("db.orchard.example"), "{unclear}");
+}
+
+#[test]
+fn strange_commands_never_crash() {
+    let o = Orchard::new(&[
+        (".env", "DATABASE_URL=postgres://db.orchard.example/orchard\n"),
+        ("package.json", "{\"scripts\": 4}"),
+        ("Makefile", ":\n\t\nx: x\n\tmake x\n"),
+    ]);
+    let odd = [
+        "psql",
+        "psql -c",
+        "-c",
+        "npx",
+        "npm run",
+        "docker",
+        "docker exec",
+        "bash -c",
+        "env",
+        "sudo",
+        "dotenv -e",
+        "make x",
+        "$(",
+        "<<EOF",
+        "'",
+        "~",
+        "=",
+        "--",
+        "rowcomb label",
+        "ssh",
+        "xargs",
+        "prisma migrate reset",
+        "cd",
+        "é",
+        "source",
+    ];
+    for a in odd {
+        for b in odd {
+            o.judge(&format!("{a} {b}"));
+        }
+    }
+    assert!(Path::new(o.0.path()).exists());
+}

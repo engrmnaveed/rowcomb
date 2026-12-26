@@ -1,0 +1,10 @@
+{
+  "name": "rowcomb",
+  "version": "0.0.1",
+  "description": "Stops commands that would destroy data in the wrong database, and tells Claude which databases a project has",
+  "author": { "name": "Rowcomb" },
+  "homepage": "https://github.com/engrmnaveed/rowcomb",
+  "repository": "https://github.com/engrmnaveed/rowcomb",
+  "license": "Apache-2.0",
+  "keywords": ["database", "safety", "postgresql", "sql"]
+}

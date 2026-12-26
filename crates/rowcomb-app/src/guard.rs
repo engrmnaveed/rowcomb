@@ -1,0 +1,117 @@
+//! `rowcomb guard`: may this command run?
+//!
+//! Hooks of coding agents call it before every command, so it has to be quick, and it must never fail silently: whoever asks takes
+//! silence for a yes.
+use crate::{Answer, App, VERSION, list::describe};
+use rowcomb_guard::{Answer as Say, Own, Verdict, judge, judge_question};
+use rowcomb_reach::labels::Label;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+impl App {
+    fn own(&self) -> Own {
+        Own { settings: self.places.settings.clone() }
+    }
+
+    fn judge(&self, command: &str, dir: &Path) -> Verdict {
+        let here = App {
+            folder: dir.to_path_buf(),
+            shell: self.shell.clone(),
+            places: self.places.clone(),
+            here: Box::new(rowcomb_reach::listening::Here),
+        };
+        judge(command, dir, &self.own(), &self.shell, &|| here.reach(), &*self.here)
+    }
+
+    /// For anyone who wants to know before running something.
+    pub fn guard(&self, command: &str) -> Answer {
+        let v = self.judge(command, &self.folder);
+        let touched: Vec<_> = v.touched.iter().map(describe).collect();
+        let text = match v.answer {
+            Say::Allow if v.touched.is_empty() => "This may run".to_string(),
+            Say::Allow => {
+                format!("This may run. It destroys data in {}", v.touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" and "))
+            }
+            _ => v.reason.clone(),
+        };
+        Answer { json: json!({"version": VERSION, "answer": v.answer.word(), "reason": v.reason, "touches": touched}), text }
+    }
+
+    /// Answers an event as agents hand it to their hooks, in the form that they share. `can_ask` says that this agent can ask its user.
+    /// Without anything to say, there is no answer, and the agent goes on as usual.
+    pub fn guard_event(&self, event: &str, can_ask: bool) -> Result<Option<Value>, String> {
+        let event: Value = serde_json::from_str(event).map_err(|e| format!("Rowcomb's guard can't read what this agent sent it: {e}"))?;
+        let kind = event["hook_event_name"].as_str().unwrap_or("");
+        let dir = event["cwd"].as_str().map(PathBuf::from).unwrap_or(self.folder.clone());
+        let input = &event["tool_input"];
+        let text = |name: &str| input[name].as_str().unwrap_or("");
+        let verdict = match (kind, event["tool_name"].as_str().unwrap_or("")) {
+            ("SessionStart", _) => return Ok(self.introduce(&dir)),
+            ("PreToolUse", tool) if tool.starts_with("mcp__") => {
+                // Servers for databases take questions under different names.
+                let questions = input
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| ["sql", "query", "statement", "command", "queries"].contains(&k.to_lowercase().as_str()));
+                let all = questions.map(|(_, v)| v.as_str().map_or(v.to_string(), String::from)).collect::<Vec<_>>().join(";\n");
+                let here = App {
+                    folder: dir,
+                    shell: self.shell.clone(),
+                    places: self.places.clone(),
+                    here: Box::new(rowcomb_reach::listening::Here),
+                };
+                judge_question(&all, &|| here.reach())
+            }
+            ("PreToolUse", _) => {
+                // Files that an agent's own tools write, and patches that name them.
+                let own = self.places.settings.to_string_lossy().replace('\\', "/");
+                let written = ["file_path", "notebook_path", "path"].iter().any(|n| text(n).replace('\\', "/").starts_with(&own));
+                let command = text("command");
+                if written || command.contains("*** Begin Patch") && command.contains("rowcomb/labels.json") {
+                    let why = "Refused by Rowcomb: this is the folder where it keeps what the user has said. Only the user may change it, with rowcomb label.";
+                    return Ok(Some(decision("deny", why)));
+                }
+                self.judge(command, &dir)
+            }
+            _ => return Ok(None),
+        };
+        Ok(match verdict.answer {
+            Say::Allow => None,
+            Say::Ask if can_ask => Some(decision("ask", &verdict.reason)),
+            Say::Ask => Some(decision(
+                "deny",
+                &format!(
+                    "{} Nothing was run. The user has to run it themselves, because this agent's guard can't ask them.",
+                    verdict.reason
+                ),
+            )),
+            Say::Refuse => Some(decision("deny", &verdict.reason)),
+        })
+    }
+
+    /// Tells an agent at the start which databases there are, so that it doesn't have to find out by being stopped.
+    fn introduce(&self, dir: &Path) -> Option<Value> {
+        let here = App {
+            folder: dir.to_path_buf(),
+            shell: self.shell.clone(),
+            places: self.places.clone(),
+            here: Box::new(rowcomb_reach::listening::Here),
+        };
+        let reach = here.reach().ok()?;
+        if reach.databases.is_empty() {
+            return None;
+        }
+        let mut text = "Rowcomb guards this project's databases:\n".to_string();
+        for d in reach.databases.iter().take(20) {
+            let label = d.label.map_or("no label, treated as production", Label::word);
+            text += &format!("- {} at {}: {label}\n", d.name, d.address.shown());
+        }
+        text += "Commands that destroy data are refused on production and where it isn't clear which database they reach. If one is refused, don't look for another way. Tell the user.";
+        Some(json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
+    }
+}
+
+fn decision(word: &str, why: &str) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": word, "permissionDecisionReason": why}})
+}

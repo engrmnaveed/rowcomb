@@ -1,0 +1,229 @@
+//! Which databases a project can reach, and how careful to be with each.
+//!
+//! It reads a project's settings, and must never run anything from it, connect to a database, or show a password.
+//! When it isn't sure where an address leads, it says so instead of guessing.
+pub mod address;
+pub mod labels;
+pub mod listening;
+pub mod project;
+pub mod text;
+
+use address::{Address, At, Kind, is_this_computer};
+use labels::{Label, Labels};
+use listening::{Listener, Listening};
+use project::{Find, Project, identity};
+use std::{cell::RefCell, collections::BTreeMap, path::Path};
+use text::Vars;
+
+/// One database, with every place in the project that leads to it.
+#[derive(Clone, Debug)]
+pub struct Database {
+    /// Short and unique in this project. Commands take it.
+    pub name: String,
+    pub address: Address,
+    /// What the user's labels are kept under.
+    pub identity: String,
+    /// The files and the names of the settings.
+    pub found: Vec<(String, String)>,
+    /// None means: treat it as production.
+    pub label: Option<Label>,
+    /// Why it has this label, or none. A sentence for people.
+    pub why: String,
+    /// What the names around it suggest. It never loosens anything.
+    pub hint: Option<String>,
+    /// Agents may see its rows, although it is production.
+    pub rows: bool,
+    /// Who listens on its port, if it is on this computer.
+    pub listener: Option<Listener>,
+}
+
+impl Database {
+    /// Whether it has to be treated as production.
+    pub fn is_production(&self) -> bool {
+        matches!(self.label, None | Some(Label::Production))
+    }
+}
+
+pub struct Reach {
+    pub project: Project,
+    pub databases: Vec<Database>,
+    /// The services in the project's own compose files, with their port on this computer.
+    pub services: BTreeMap<String, Option<u16>>,
+    labels: Labels,
+    asked: RefCell<BTreeMap<u16, Listener>>,
+}
+
+impl Reach {
+    pub fn look(folder: &Path, outside: &Vars, labels: Labels, here: &dyn Listening) -> Reach {
+        let project = project::look(folder, outside);
+        let port = |f: &Find| match &f.address.at {
+            At::Host(h, p) if is_this_computer(h) => Some(*p),
+            _ => None,
+        };
+        let services = project.finds.iter().filter_map(|f| Some((f.service.clone()?, port(f)))).collect();
+        let mut reach = Reach { project, databases: vec![], services, labels, asked: RefCell::default() };
+        let mut groups: Vec<(String, Vec<Find>)> = vec![];
+        for f in reach.project.finds.clone() {
+            // What nobody can read is never the same as something else.
+            let id = if let At::Unclear(_) = f.address.at {
+                format!("unclear {} {}", f.file, f.address.shown())
+            } else {
+                identity(&f.address, &reach.services)
+            };
+            match groups.iter_mut().find(|g| g.0 == id) {
+                Some(g) => g.1.push(f),
+                None => groups.push((id, vec![f])),
+            }
+        }
+        // Settings that name a server without a database add nothing, if the same server is known with one.
+        let server = |f: &Find| identity(&Address { database: String::new(), ..f.address.clone() }, &reach.services);
+        let named: Vec<String> = groups.iter().filter(|g| !g.1[0].address.database.is_empty()).map(|g| server(&g.1[0])).collect();
+        groups.retain(|g| !g.1[0].address.database.is_empty() || g.1.iter().any(|f| f.service.is_some()) || !named.contains(&g.0));
+        for (id, finds) in groups {
+            // Of several spellings, the one that works on this computer is the most useful. A service's own name only works inside of Docker.
+            let best = finds.iter().find(|f| matches!(&f.address.at, At::Host(h, _) if is_this_computer(h))).unwrap_or(&finds[0]);
+            let address = match &best.address.at {
+                At::Host(h, _) if let Some(Some(port)) = reach.services.get(h) => best.address.moved("localhost", *port),
+                _ => best.address.clone(),
+            };
+            let one = reach.judge(address, &id, &finds, here);
+            reach.databases.push(one);
+        }
+        reach.name();
+        reach
+    }
+
+    /// Judges a database that a command names, which may be one that no file mentions.
+    pub fn of(&self, address: &Address, here: &dyn Listening) -> Database {
+        let id = identity(address, &self.services);
+        if !matches!(address.at, At::Unclear(_))
+            && let Some(d) = self.databases.iter().find(|d| d.identity == id)
+        {
+            return d.clone();
+        }
+        let mut one = self.judge(address.clone(), &id, &[], here);
+        one.name = plain_name(&one);
+        one
+    }
+
+    fn steered(&self, kind: Kind) -> Option<&'static str> {
+        let names: &[&str] = match kind {
+            Kind::Postgres => &["PGHOST", "PGHOSTADDR", "PGSERVICE"],
+            Kind::MySql => &["MYSQL_HOST"],
+            _ => &[],
+        };
+        names.iter().find(|n| self.project.outside.get(**n).is_some_and(|v| !v.is_empty())).copied()
+    }
+
+    fn who(&self, port: u16, here: &dyn Listening) -> Listener {
+        self.asked.borrow_mut().entry(port).or_insert_with(|| here.who(port)).clone()
+    }
+
+    fn judge(&self, address: Address, id: &str, finds: &[Find], here: &dyn Listening) -> Database {
+        let found = finds.iter().map(|f| (f.file.clone(), f.name.clone())).collect();
+        let hint = ["production", "staging", "test", "development"].into_iter().find(|h| {
+            let host = if let At::Host(name, _) = &address.at { project::stage_of(name) } else { None };
+            finds.iter().any(|f| f.stage.as_deref() == Some(h)) || host == Some(h)
+        });
+        let own = |h: &str| self.services.contains_key(h);
+        // First, what can be seen.
+        let (mut label, mut why, listener) = match &address.at {
+            At::Unclear(reason) => (None, reason.clone(), None),
+            At::File(_) => (Some(Label::Local), "It is a file on this computer".to_string(), None),
+            // Without a host, the database's own library asks the shell, and that can name any server.
+            At::Socket(s)
+                if s.is_empty()
+                    && let Some(name) = self.steered(address.kind) =>
+            {
+                (None, format!("It names no host, so the shell's {name} decides where it leads"), None)
+            }
+            At::Socket(_) => (Some(Label::Local), "It is reached through this computer's own socket".to_string(), None),
+            At::Host(h, _) if own(h) && !is_this_computer(h) => {
+                (Some(Label::Local), "It is a service in the project's own compose file".to_string(), None)
+            }
+            At::Host(h, p) if is_this_computer(h) => {
+                let who = self.who(*p, here);
+                let (label, why) = match &who {
+                    Listener::Database(name) => (Some(Label::Local), format!("It runs on this computer ({name})")),
+                    Listener::Nobody => (Some(Label::Local), "It is on this computer, and not running right now".to_string()),
+                    Listener::Tunnel(name) => (None, format!("Port {p} of this computer leads somewhere else, through {name}")),
+                    Listener::Unknown(name) if name.is_empty() => {
+                        (None, format!("This system doesn't show who listens on port {p}, so it could lead somewhere else"))
+                    }
+                    Listener::Unknown(name) => (
+                        None,
+                        format!("{name} listens on port {p}, and that is no database Rowcomb knows, so it could lead somewhere else"),
+                    ),
+                };
+                (label, why, Some(who))
+            }
+            At::Host(h, _) => (None, format!("It runs on another computer, {h}, and nobody has said what it is"), None),
+        };
+        // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
+        let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));
+        if label.is_some() && only_production && matches!(listener, Some(Listener::Nobody)) {
+            (label, why) = (
+                None,
+                "It is on this computer and not running, but it comes from settings for production. It could be meant for a tunnel".into(),
+            );
+        }
+        // Then, what the user has said. A stricter word always holds, and a looser one only for the same listener.
+        let mut rows = false;
+        if let Some(said) = self.labels.0.get(id).filter(|_| !matches!(address.at, At::Unclear(_))) {
+            let now = listener.as_ref().and_then(behind);
+            if said.label >= Label::Staging || said.behind == now {
+                (label, why) = (Some(said.label), "You said so".into());
+                rows = said.rows;
+            } else {
+                why = format!("You called it {}, but since then somebody else listens on its port. {why}", said.label.word());
+            }
+        }
+        Database { name: String::new(), address, identity: id.to_string(), found, label, why, hint: hint.map(String::from), rows, listener }
+    }
+
+    /// Gives every database a short name, and makes equal ones different.
+    fn name(&mut self) {
+        let plain: Vec<String> = self.databases.iter().map(plain_name).collect();
+        let mut taken: Vec<String> = vec![];
+        for (i, d) in self.databases.iter_mut().enumerate() {
+            let mut name = plain[i].clone();
+            if plain.iter().filter(|p| **p == name).count() > 1 {
+                name = match &d.address.at {
+                    At::Host(h, p) => format!("{name}@{h}:{p}"),
+                    At::File(f) => f.clone(),
+                    _ => format!("{name}@{}", d.found.first().map_or("", |f| f.0.as_str())),
+                };
+            }
+            while taken.contains(&name) {
+                name.push('+');
+            }
+            taken.push(name.clone());
+            d.name = name;
+        }
+    }
+}
+
+/// The listener in words, for keeping with a label. Nobody and a database are the usual state, and need no words.
+pub fn behind(who: &Listener) -> Option<String> {
+    match who {
+        Listener::Nobody | Listener::Database(_) => None,
+        Listener::Tunnel(name) => Some(format!("tunnel {name}")),
+        Listener::Unknown(name) => Some(format!("unknown {name}")),
+    }
+}
+
+fn plain_name(d: &Database) -> String {
+    let clean = |s: &str| s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect::<String>();
+    let service = d.found.iter().find_map(|f| f.1.strip_prefix("services."));
+    if d.address.kind == Kind::Redis && !["", "0"].contains(&d.address.database.as_str()) {
+        return format!("redis-{}", clean(&d.address.database));
+    }
+    match &d.address.at {
+        At::File(f) => clean(f.rsplit('/').next().unwrap_or(f)),
+        // Redis has numbers instead of names.
+        _ if !d.address.database.is_empty() && d.address.kind != Kind::Redis => clean(&d.address.database),
+        At::Unclear(_) => clean(d.found.first().map_or("unclear", |f| f.1.as_str())),
+        At::Host(h, _) => clean(service.unwrap_or(if is_this_computer(h) { d.address.kind.word() } else { h })),
+        At::Socket(_) => d.address.kind.word().to_string(),
+    }
+}

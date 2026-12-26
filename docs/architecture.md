@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. Today only the empty command and the checks around it exist. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** `reach`, `guard`, and the commands `list`, `label` and `guard`. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -78,9 +78,11 @@ These hold as well, and get their test with the part they belong to:
 | `postgres://localhost/orchard?host=db.orchard.example` | PostgreSQL's own library follows the `host` after the question mark |
 | `postgres://${DB_HOST}/orchard` | Whatever the environment says when the command runs |
 
-So **local** needs more than the address: a service from the project's own compose file, a file or a socket on this computer, or a port where a database or a container is seen listening. A known tunnel gets no label. Anything that can't be read with certainty gets none either.
+So **local** needs more than the address: a service from the project's own compose file, a file or a socket on this computer, or a port where a database's own program, or a container made from a database's image, is seen listening. A known tunnel gets no label, and neither does a program that Rowcomb doesn't know or a system that doesn't tell. On Linux, a port that belongs to a user such as `postgres` counts as a database.
 
-What happens on a port where Rowcomb can't see who is listening, which is common when the database runs as another user, is open. **Step 1 tries it on all three systems and decides.** The label is worked out again when a decision needs it, because a tunnel can open after the session began.
+**When nobody listens,** the database is most likely just switched off, so it stays local. The exception is an address that only stands in settings for production, because that is probably waiting for a tunnel.
+
+**A label that the user has loosened holds as long as the same program listens.** If somebody else takes the port over, it is gone. A tunnel can be called staging or production, but not development, because tomorrow it can lead somewhere else.
 
 ## Reach: finding the databases
 
@@ -103,7 +105,7 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 3. **The label decides**
 4. **If it can't tell,** it refuses when production or a database without a label is within reach
 
-It answers within milliseconds, because what a project can reach is worked out when a session starts. **It also guards its own controls:** an agent's command or edit that would change Rowcomb's own settings is refused in the same way.
+It answers within milliseconds: most commands destroy nothing and are recognised at once, and only for the others the project's settings are read. That happens anew every time, so nothing can be out of date or tampered with. **It also guards its own controls:** an agent's command or edit that would change Rowcomb's own settings is refused in the same way.
 
 ## Memory: checkpoints and rolling back
 
@@ -152,7 +154,7 @@ These are targets, except where a measurement is named. Each gets a test with th
 | Memory with a table of 10 million rows open | 100 MB | Step 3 |
 | From Enter to the first rows of a local table | 1 second | Step 3 |
 | The next window of rows while scrolling, locally | 50 milliseconds | Step 3 |
-| The guard's answer | 50 milliseconds | Step 1 |
+| The guard's answer | 50 milliseconds | [Yes](../crates/rowcomb/tests/limits.rs): 2 on a Mac, or 8 when it reads a project |
 | A checkpoint of 1 GB, and its roll back, with 4 GB of memory | A minute each | [Measured](measurements.md): 3 and 10 seconds |
 | Seeing that nothing changed | 2 seconds per GB | [Measured](measurements.md): 0.3 seconds |
 | What changed in a table of a million rows | 2 seconds | [Measured](measurements.md): 1.5 seconds for 4.2 million |
@@ -178,7 +180,7 @@ It is a seat belt, not a wall:
 
 ## Open questions
 
-- How do we tell a tunnel from a local database when we can't see who is listening? Step 1
+- A local database that runs as another user gets no label on macOS. How often does that annoy people? The first release
 - How does the secret reach a page in an agent's pane, where the address may hold none? Step 3
 - Which keys does each place keep for itself? Step 3
 - Is there a check that only a person can pass, and that is kinder than a trip to the terminal?

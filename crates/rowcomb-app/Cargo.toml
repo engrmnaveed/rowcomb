@@ -1,0 +1,20 @@
+[package]
+name = "rowcomb-app"
+description = "What Rowcomb can do, for the commands and the page alike"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rowcomb-guard = { version = "0.0.0", path = "../rowcomb-guard" }
+rowcomb-reach = { version = "0.0.0", path = "../rowcomb-reach" }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+tempfile = "3.27.0"

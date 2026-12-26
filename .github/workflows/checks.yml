@@ -18,9 +18,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub often has no free machine for macos-latest, and cancels the job.
         os: [ubuntu-latest, macos-15, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # GitHub is short of Macs with Apple's processor and cancels jobs that wait for one. Those with Intel's are free, and run the same
+    # system. The maintainer runs the same checks on a Mac with Apple's.
+    runs-on: ${{ matrix.os == 'macos-15' && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,6 +29,9 @@ jobs:
           persist-credentials: false
       - run: scripts/check.sh
         shell: bash
+        env:
+          # GitHub's Macs and Windows machines can't run Linux containers.
+          NEEDS_DOCKER: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
 
   scripts:
     name: Scripts
@@ -38,3 +42,19 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck scripts/*.sh
+
+  plugins:
+    name: Plugins
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p rowcomb
+      # The newest ones are what people have. A small server stands in for the model, so there is no account and no cost.
+      - run: npm install --global @anthropic-ai/claude-code @openai/codex
+      - run: claude plugin validate plugins/claude-code && claude plugin validate .
+      - run: python3 plugins/tests/whole.py claude target/debug/rowcomb
+      - if: ${{ !cancelled() }}
+        run: python3 plugins/tests/whole.py codex target/debug/rowcomb

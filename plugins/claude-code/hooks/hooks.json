@@ -1,0 +1,12 @@
+{
+  "description": "Asks Rowcomb before every command, and tells Claude at the start which databases this project has",
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "rowcomb", "args": ["guard", "--event"], "timeout": 10 }] }],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
+        "hooks": [{ "type": "command", "command": "rowcomb", "args": ["guard", "--event", "--can-ask"], "timeout": 10 }]
+      }
+    ]
+  }
+}

@@ -1,0 +1,56 @@
+# Rowcomb beside your coding agent
+
+*December 26, 2026. This works, but Rowcomb has no release yet. To try it, build it yourself with `cargo build --release` and put `target/release/rowcomb` into a folder on your `PATH`.*
+
+A plugin asks Rowcomb before every command that your agent wants to run. Rowcomb finds out which database the command would reach, and says no if it would destroy data in the wrong one.
+
+## Add the plugin
+
+**Claude Code:**
+
+```bash
+claude plugin install rowcomb --marketplace engrmnaveed/rowcomb
+```
+
+**Codex:**
+
+```bash
+codex plugin marketplace add engrmnaveed/rowcomb
+```
+
+```bash
+codex plugin add rowcomb@rowcomb
+```
+
+Codex asks you once to trust the plugin's hooks. Without that, it guards nothing.
+
+**If `rowcomb` isn't installed,** the plugin guards nothing either. Claude Code then shows a notice that a hook has failed.
+
+## What happens
+
+| The command would destroy data in | Claude Code | Codex |
+|---|---|---|
+| A database on this computer, or one you called development | It runs | It runs |
+| Staging | You are asked | It is refused, because Codex can't ask from a hook |
+| Production, or a database without a label | It is refused | It is refused |
+| A database that Rowcomb can't make out, with production in reach of the project | It is refused | It is refused |
+
+Everything else runs as if Rowcomb weren't there. It answers within a few milliseconds.
+
+**Say what your databases are.** `rowcomb list` shows them, and `rowcomb label <database> staging` or `development` says that one isn't production. You have to do that yourself, in your own terminal. An agent can't.
+
+## What it recognises
+
+- `DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without a condition, through `psql`, `mysql`, `sqlite3`, `sqlcmd` and others, also from files, pipes and `<<EOF`
+- `FLUSHALL` and `FLUSHDB` for Redis, and `dropDatabase()` and its relatives for MongoDB
+- The commands of Prisma, Drizzle, Rails, Laravel, Django, Alembic, Sequelize, Knex, TypeORM, MikroORM, Entity Framework, Flyway, Liquibase, Supabase, Ecto, Diesel, SQLx, Doctrine and others that reset, drop or roll back
+- The same inside of `npm run`, `make`, `bash -c`, shell scripts, `docker exec` and `dotenv -e`
+
+## What it can't do
+
+It is a seat belt, not a wall.
+
+- **What a program does inside of itself can't be seen.** A test or a script that empties a table is an example
+- **It doesn't know hosting companies.** A command that deletes a server or a whole project at a provider passes
+- **It can be fooled** by someone who tries. It is made for mistakes, not for attacks
+- **There is no checkpoint yet.** On a local database, a destructive command simply runs

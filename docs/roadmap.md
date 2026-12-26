@@ -12,8 +12,8 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 |---|---|---|
 | **Foundation** | The plan in public, the rules as tests, one set of checks | Done |
 | **Step 2** | Know whether checkpoints are fast enough | Done: [they are](measurements.md) |
-| **Step 1** | Know which databases a project can reach, and guard them | In work |
-| **Step 3** | Look, see what changed, roll back, for PostgreSQL | Later |
+| **Step 1** | Know which databases a project can reach, and guard them | Done, with one proof still open: [how often the right database is found](measurements.md#finding-a-projects-databases) |
+| **Step 3** | Look, see what changed, roll back, for PostgreSQL | In work |
 | **Step 4** | Servers on other computers | Later |
 | **First release** | People outside the project can try it | Needs the owner |
 | **Step 5** | MySQL, SQLite and Redis | Later |
