@@ -1,7 +1,7 @@
 //! Random changes on a real PostgreSQL. What changed and what a roll back must bring back is known from the server's own programs,
 //! `psql` and `pg_dump`, and never from Rowcomb.
 use rowcomb_drivers::postgres::Postgres;
-use rowcomb_memory::{Changes, Store, What};
+use rowcomb_memory::{Changes, Kind, Store, What};
 use rowcomb_reach::{address::Address, text::Vars};
 use rowcomb_testing::Container;
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,7 +260,7 @@ fn with_docker_random_changes_are_seen_and_rolled_back() {
     let c = Container::postgres("postgres", &[]);
     rounds(&c, "orchard", 8, |o, d| {
         let mut db = o.open();
-        let point = o.store.take(&mut db, "Test", false, &mut |_, _, _| {}).unwrap();
+        let point = o.store.take(&mut db, Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
         let (before, structure) = (o.all(), o.structure());
         assert!(o.store.changes(&mut db, &point, None, 1000).unwrap().tables.is_empty(), "nothing has changed yet");
         for round in 0..4 {
@@ -300,7 +300,7 @@ fn with_docker_changes_of_structure_are_rolled_back() {
     let c = Container::postgres("postgres", &[]);
     rounds(&c, "structure", 8, |o, d| {
         let mut db = o.open();
-        let point = o.store.take(&mut db, "Test", false, &mut |_, _, _| {}).unwrap();
+        let point = o.store.take(&mut db, Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
         let (before, structure) = (o.all(), o.structure());
         for _ in 0..4 {
             let mut done = vec![];
@@ -330,7 +330,7 @@ fn with_docker_a_roll_back_is_careful() {
     let c = Container::postgres("postgres", &[]);
     let o = Orchard::new(&c, "careful");
     let mut db = o.open();
-    let point = o.store.take(&mut db, "Test", false, &mut |_, _, _| {}).unwrap();
+    let point = o.store.take(&mut db, Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
     let start = o.all();
 
     // Somebody changes something after the user has looked.
@@ -378,13 +378,13 @@ fn with_docker_another_server_is_noticed_and_unchanged_tables_are_shared() {
     // Many transactions, so that the second server's numbers all look old to the first one's mark.
     first.sql("do $$ begin for i in 1..3000 loop insert into visits values ('x', 1); commit; end loop; end $$");
     let mut db = first.open();
-    let one = first.store.take(&mut db, "Test", false, &mut |_, _, _| {}).unwrap();
+    let one = first.store.take(&mut db, Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
     let found = first.store.changes(&mut second.open(), &one, None, 10).unwrap();
     let visits = found.tables.iter().find(|t| t.table == "visits").expect("the second server has fewer visits");
     assert_eq!((visits.new, visits.gone), (0, 3000));
 
     first.sql("update harvests set kilos = 5 where tree = 1");
-    let two = first.store.take(&mut db, "Test", false, &mut |_, _, _| {}).unwrap();
+    let two = first.store.take(&mut db, Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
     assert_ne!(one.id, two.id);
     let prints = |c: &rowcomb_memory::Checkpoint| c.tables.iter().map(|t| (t.table.name.clone(), t.print.clone())).collect::<Vec<_>>();
     assert_eq!(prints(&one).iter().zip(prints(&two)).filter(|(a, b)| **a != *b).count(), 1, "only the harvests are different");

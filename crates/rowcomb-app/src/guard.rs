@@ -13,13 +13,18 @@ impl App {
         Own { settings: self.places.settings.clone() }
     }
 
-    fn judge(&self, command: &str, dir: &Path) -> Verdict {
-        let here = App {
+    /// The same Rowcomb in another folder.
+    fn in_folder(&self, dir: &Path) -> App {
+        App {
             folder: dir.to_path_buf(),
             shell: self.shell.clone(),
             places: self.places.clone(),
             here: Box::new(rowcomb_reach::listening::Here),
-        };
+        }
+    }
+
+    fn judge(&self, command: &str, dir: &Path) -> Verdict {
+        let here = self.in_folder(dir);
         judge(command, dir, &self.own(), &self.shell, &|| here.reach(), &*self.here)
     }
 
@@ -55,13 +60,7 @@ impl App {
                     .flatten()
                     .filter(|(k, _)| ["sql", "query", "statement", "command", "queries"].contains(&k.to_lowercase().as_str()));
                 let all = questions.map(|(_, v)| v.as_str().map_or(v.to_string(), String::from)).collect::<Vec<_>>().join(";\n");
-                let here = App {
-                    folder: dir,
-                    shell: self.shell.clone(),
-                    places: self.places.clone(),
-                    here: Box::new(rowcomb_reach::listening::Here),
-                };
-                judge_question(&all, &|| here.reach())
+                judge_question(&all, &|| self.in_folder(&dir).reach())
             }
             ("PreToolUse", _) => {
                 // Files that an agent's own tools write, and patches that name them.
@@ -76,7 +75,24 @@ impl App {
             }
             _ => return Ok(None),
         };
+        let here = self.in_folder(&dir);
+        let command = text("command");
+        if verdict.answer != Say::Allow {
+            here.note(
+                if verdict.answer == Say::Ask && can_ask { "asked" } else { "stopped" },
+                None,
+                Some(command),
+                verdict.reason.lines().next().unwrap_or(""),
+            );
+        }
         Ok(match verdict.answer {
+            // What is destroyed on purpose can be brought back. The agent goes on as usual and hears about it.
+            Say::Allow if !verdict.touched.is_empty() => {
+                let told: Vec<_> = verdict.touched.iter().filter_map(|d| here.before_command(d, command)).collect();
+                verdict.touched.iter().for_each(|d| here.note("let through", Some(&d.name), Some(command), ""));
+                (!told.is_empty())
+                    .then(|| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": told.join("\n")}}))
+            }
             Say::Allow => None,
             Say::Ask if can_ask => Some(decision("ask", &verdict.reason)),
             Say::Ask => Some(decision(
@@ -92,13 +108,7 @@ impl App {
 
     /// Tells an agent at the start which databases there are, so that it doesn't have to find out by being stopped.
     fn introduce(&self, dir: &Path) -> Option<Value> {
-        let here = App {
-            folder: dir.to_path_buf(),
-            shell: self.shell.clone(),
-            places: self.places.clone(),
-            here: Box::new(rowcomb_reach::listening::Here),
-        };
-        let reach = here.reach().ok()?;
+        let reach = self.in_folder(dir).reach().ok()?;
         if reach.databases.is_empty() {
             return None;
         }

@@ -8,7 +8,7 @@ mod store;
 
 pub use compare::{Changes, Row, TableChanges};
 pub use roll::{Done, What};
-pub use store::{Checkpoint, Kept, News, Store};
+pub use store::{Checkpoint, Kept, Kind, News, Store};
 
 /// What went wrong, as a sentence for people.
 pub type Result<T> = std::result::Result<T, String>;

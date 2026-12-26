@@ -1,0 +1,243 @@
+//! The memory for the commands and the page: `checkpoint`, `changes`, `rollback`, `forget`.
+use crate::{
+    Answer, App, Result, VERSION, columns,
+    data::size,
+    labels::{Person, confirm},
+    record::{ago, now},
+};
+use rowcomb_drivers::Table;
+use rowcomb_memory::{Changes, Checkpoint, Kind, Store, TableChanges, What};
+use rowcomb_reach::{Database, address, labels::Label};
+use serde_json::{Value, json};
+use std::time::Instant;
+
+impl App {
+    pub fn store(&self, d: &Database) -> Store {
+        Store::new(&self.places.state, &d.identity)
+    }
+
+    /// Whether this database may have checkpoints. Rolling back is for development.
+    pub fn remembers(&self, d: &Database) -> Result<()> {
+        if d.address.kind != address::Kind::Postgres {
+            return Err(format!("Rowcomb can't remember {} yet, only PostgreSQL", d.address.kind.word()));
+        }
+        match d.label {
+            Some(Label::Local | Label::Development) => Ok(()),
+            Some(l) => {
+                Err(format!("{} is labelled {}. Checkpoints and rolling back are for local and development databases", d.name, l.word()))
+            }
+            None => Err(format!(
+                "{} has no label, so it is treated as production. Checkpoints and rolling back are for local and development databases",
+                d.name
+            )),
+        }
+    }
+
+    pub fn take(&self, d: &Database, kind: Kind, why: &str, large: bool, news: rowcomb_memory::News) -> Result<Checkpoint> {
+        self.remembers(d)?;
+        let c = self.store(d).take(&mut self.open(d)?, kind, why, large, news)?;
+        self.note("checkpoint", Some(&d.name), None, why);
+        Ok(c)
+    }
+
+    pub fn checkpoint(&self, name: &str, large: bool, news: rowcomb_memory::News) -> Result<Answer> {
+        let d = self.database(name)?;
+        let start = Instant::now();
+        let c = self.take(&d, Kind::Start, "By hand", large, news)?;
+        let skipped: Vec<String> = c.tables.iter().filter(|t| t.file.is_none()).map(|t| t.table.shown()).collect();
+        let mut text = format!("Checkpoint of {}: {}, {:.1} s", d.name, summary(&c), start.elapsed().as_secs_f64());
+        if !skipped.is_empty() {
+            text += &format!("\nToo large to copy: {}. To copy them as well: rowcomb checkpoint {} --large", skipped.join(", "), d.name);
+        }
+        Ok(Answer { json: json!({"version": VERSION, "database": d.name, "checkpoint": about(&c), "too_large": skipped}), text })
+    }
+
+    /// Takes a checkpoint of every database that may have one and can be reached. For the start of an agent's session.
+    pub fn checkpoint_all(&self) -> Result<Answer> {
+        let mut done = vec![];
+        for d in self.reach()?.databases.iter().filter(|d| self.remembers(d).is_ok()) {
+            // One that was taken a moment ago is as good.
+            let fresh = self.store(d).start().is_some_and(|c| now().saturating_sub(c.taken) < 60);
+            if !fresh && self.take(d, Kind::Start, "Before an agent began to work", false, &mut |_, _, _| {}).is_ok() {
+                done.push(d.name.clone());
+            }
+        }
+        Ok(Answer { text: format!("Checkpoints: {}", done.join(", ")), json: json!({"version": VERSION, "databases": done}) })
+    }
+
+    fn pick(&self, d: &Database, since: Option<&str>) -> Result<Checkpoint> {
+        let store = self.store(d);
+        match since {
+            Some(id) => store.all().into_iter().find(|c| c.id == id).ok_or(format!("There is no checkpoint {id} of {}", d.name)),
+            None => store.start().ok_or(format!("There is no checkpoint of {0} yet. Take one with: rowcomb checkpoint {0}", d.name)),
+        }
+    }
+
+    /// What changed in a database. `most` is the number of rows of each kind and table.
+    pub fn changes_of(&self, d: &Database, table: Option<&str>, since: Option<&str>, most: usize) -> Result<(Checkpoint, Changes)> {
+        self.remembers(d)?;
+        let c = self.pick(d, since)?;
+        let changes = self.store(d).changes(&mut self.open(d)?, &c, table, most)?;
+        Ok((c, changes))
+    }
+
+    pub fn changes(&self, name: Option<&str>, table: Option<&str>, since: Option<&str>) -> Result<Answer> {
+        let reach = self.reach()?;
+        let all = match name {
+            Some(n) => vec![self.find(&reach, n)?],
+            None => reach.databases.iter().filter(|d| self.remembers(d).is_ok() && self.store(d).start().is_some()).cloned().collect(),
+        };
+        let (mut json, mut text) = (vec![], vec![]);
+        for d in &all {
+            let (c, changes) = self.changes_of(d, table, since, if table.is_some() { 100 } else { 5 })?;
+            text.push(format!(
+                "{}, since the checkpoint {} ({}):\n{}",
+                d.name,
+                ago(c.taken),
+                c.why.to_lowercase(),
+                tell(&changes, table.is_some())
+            ));
+            json.push(json!({"database": d.name, "since": about(&c), "tables": changes.tables, "others": changes.others}));
+        }
+        if all.is_empty() {
+            text.push("There is no checkpoint yet. Take one with: rowcomb checkpoint <database>".into());
+        }
+        Ok(Answer { json: json!({"version": VERSION, "changes": json}), text: text.join("\n\n") })
+    }
+
+    /// Rolls back after a person has seen what that means.
+    pub fn rollback(&self, name: &str, table: Option<&str>, since: Option<&str>, person: &mut dyn Person) -> Result<Answer> {
+        let d = self.database(name)?;
+        let (c, changes) = self.changes_of(&d, table, since, 0)?;
+        if changes.tables.is_empty() && changes.others.is_empty() {
+            return Ok(Answer {
+                json: json!({"version": VERSION, "database": d.name, "rolled_back": false}),
+                text: format!("Nothing has changed in {} since the checkpoint {}", d.name, ago(c.taken)),
+            });
+        }
+        let what = table.map_or("everything".to_string(), String::from);
+        let ask = format!("{}\nRolling back {what} in {} to the checkpoint {}.", tell(&changes, false), d.name, ago(c.taken));
+        confirm(person, &ask, &d, &format!("rowcomb rollback {}{}", d.name, table.map(|t| format!(" {t}")).unwrap_or_default()))?;
+        let what = table.map_or(What::Everything, |t| What::Table(t.into()));
+        let done = self.roll_back(&d, &c, &what, Some(&changes.seen))?;
+        let text = format!(
+            "Rolled back. To take that back again: rowcomb rollback {} --since {}",
+            d.name,
+            done["before"]["id"].as_str().unwrap_or("")
+        );
+        Ok(Answer { json: done, text })
+    }
+
+    pub fn roll_back(&self, d: &Database, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Value> {
+        self.remembers(d)?;
+        let done = self.store(d).roll_back(&mut self.open(d)?, c, what, seen, false)?;
+        let words = match what {
+            What::Everything => "everything".to_string(),
+            What::Table(t) => t.clone(),
+            What::Rows(t, keys) => format!("{} rows of {t}", keys.len()),
+        };
+        self.note("rolled back", Some(&d.name), None, &words);
+        Ok(
+            json!({"version": VERSION, "database": d.name, "rolled_back": true, "what": words, "tables": done.changes.tables, "before": about(&done.before)}),
+        )
+    }
+
+    pub fn forget(&self, name: &str, person: &mut dyn Person) -> Result<Answer> {
+        let d = self.database(name)?;
+        let store = self.store(&d);
+        let all = store.all();
+        if all.is_empty() {
+            return Err(format!("There is no checkpoint of {}", d.name));
+        }
+        confirm(
+            person,
+            &format!("Delete all {} checkpoints of {}, {}. That can't be undone.", all.len(), d.name, size(store.space() as i64)),
+            &d,
+            &format!("rowcomb forget {}", d.name),
+        )?;
+        all.iter().try_for_each(|c| store.forget(&c.id))?;
+        self.note("forgot", Some(&d.name), None, "all checkpoints");
+        Ok(Answer {
+            json: json!({"version": VERSION, "database": d.name, "deleted": all.len()}),
+            text: format!("Deleted {} checkpoints of {}", all.len(), d.name),
+        })
+    }
+
+    /// Before a command that destroys something. Returns what the agent should know, whatever happens.
+    pub fn before_command(&self, d: &Database, command: &str) -> Option<String> {
+        self.remembers(d).ok()?;
+        let start = Instant::now();
+        // The start of the memory has to be before the first command, so that the changes can be seen from there.
+        let kind = if self.store(d).start().is_some() { Kind::Command } else { Kind::Start };
+        let why = format!("Before: {}", crate::record::without_passwords(command).chars().take(120).collect::<String>());
+        Some(match self.take(d, kind, &why, false, &mut |_: &Table, _, _| {}) {
+            Ok(c) => format!(
+                "Rowcomb took a checkpoint of \"{}\" first ({}, {:.1} s). The user can see what this command changes, and roll it back.",
+                d.name,
+                summary(&c),
+                start.elapsed().as_secs_f64()
+            ),
+            Err(why) => {
+                format!("Rowcomb could not take a checkpoint of \"{}\" before this command, so it can't be rolled back. {why}", d.name)
+            }
+        })
+    }
+}
+
+fn summary(c: &Checkpoint) -> String {
+    format!("{} tables, {} rows", c.tables.len(), c.tables.iter().map(|t| t.rows).sum::<u64>())
+}
+
+/// A checkpoint for programs, without everything that is in it.
+pub fn about(c: &Checkpoint) -> Value {
+    json!({"id": c.id, "taken": c.taken, "why": c.why, "kind": c.kind, "tables": c.tables.len(), "rows": c.tables.iter().map(|t| t.rows).sum::<u64>()})
+}
+
+/// Changes in words. With `rows`, the rows themselves as well.
+fn tell(c: &Changes, rows: bool) -> String {
+    if c.tables.is_empty() && c.others.is_empty() {
+        return "  Nothing has changed".into();
+    }
+    let n = |sign: &str, n: u64| if n == 0 { String::new() } else { format!("{sign}{n}") };
+    let note = |t: &TableChanges| match () {
+        _ if t.made => "a new table".to_string(),
+        _ if t.dropped => "the table is gone".to_string(),
+        _ if t.too_large => "too large to copy, so it can't be rolled back".to_string(),
+        _ => t.structure.join(", "),
+    };
+    let table = columns(
+        &c.tables
+            .iter()
+            .map(|t| vec![format!("  {}", t.table), n("+", t.new), n("~", t.changed), n("−", t.gone), note(t)])
+            .collect::<Vec<_>>(),
+    );
+    let mut text = [vec![table], c.others.iter().map(|o| format!("  {o}")).collect()].concat().join("\n");
+    if rows {
+        for t in &c.tables {
+            let plain = |v: &Option<String>| {
+                v.as_ref().map_or("·".to_string(), |v| v.chars().map(|c| if c.is_control() { ' ' } else { c }).take(60).collect())
+            };
+            for r in &t.rows {
+                text += "\n";
+                text += &match (&r.before, &r.now) {
+                    (Some(b), Some(n)) => {
+                        let cells = t
+                            .columns
+                            .iter()
+                            .zip(b.iter().zip(n))
+                            .filter(|(_, (b, n))| b != n)
+                            .map(|(c, (b, n))| format!("{c}: {} → {}", plain(b), plain(n)));
+                        format!("  ~ {}  {}", r.key.iter().map(plain).collect::<Vec<_>>().join(", "), cells.collect::<Vec<_>>().join("; "))
+                    }
+                    (None, Some(n)) => format!("  + {}", n.iter().map(plain).collect::<Vec<_>>().join(", ")),
+                    (b, _) => format!("  − {}", b.iter().flatten().map(plain).collect::<Vec<_>>().join(", ")),
+                };
+            }
+            let shown = t.rows.len() as u64;
+            if shown < t.new + t.changed + t.gone {
+                text += &format!("\n  and {} more", t.new + t.changed + t.gone - shown);
+            }
+        }
+    }
+    text
+}

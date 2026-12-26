@@ -2,7 +2,7 @@
 //!
 //! It reads the arguments and hands them on. It must never hold behaviour of its own: that belongs in the crates below it,
 //! where the page and the commands share it.
-use rowcomb_app::{Answer, App, Result, labels::Person};
+use rowcomb_app::{Answer, App, Result, Window, data::Who, labels::Person};
 use std::{
     io::{BufRead as _, IsTerminal as _, Read as _, Write as _},
     process::ExitCode,
@@ -10,22 +10,34 @@ use std::{
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
 
-This is an early version. It finds and guards databases, and can't open them yet.
+This is an early version. It works with PostgreSQL on this computer.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
 Usage: rowcomb <command>
 
-  list                        The databases that this project's settings lead to
-  label <database> <label>    Say what a database is: development, staging, production or none
+  list                            The databases that this project's settings lead to
+  structure <database> [table]    Its tables and columns
+  rows <database> <table>         Some rows. --limit <n>, --after <key>, --sort <column>, --down, --find <text>
+  ask <database> <question>       Asks in SQL. It can only read. --limit <n>
 
-  guard <command>             Whether a command may run, or would destroy data in the wrong place
+  checkpoint <database>           Remembers what it holds now. --large copies tables above 1 GB as well
+  changes [database] [table]      What changed since the checkpoint. --since <checkpoint>
+  status                          What waits for you
+  guard <command>                 Whether a command may run, or would destroy data in the wrong place
+
+Only for you, in your own terminal:
+
+  label <database> <label>        Say what a database is: development, staging, production or none
+  allow-rows <database> [no]      Let agents see rows of a production database
+  rollback <database> [table]     Put back what changed. --since <checkpoint>
+  forget <database>               Delete its checkpoints
 
 For the hooks of coding agents:
 
-  guard --event [--can-ask]   Answers an event from the standard input. With --can-ask, the agent can ask its user
+  guard --event [--can-ask]       Answers an event from the standard input. With --can-ask, the agent can ask its user
 
-  -h, --help                  Show this help
-  -V, --version               Show the version
+  -h, --help                      Show this help
+  -V, --version                   Show the version
 
 In a terminal, answers are for people. For everything else, they are JSON.";
 
@@ -43,23 +55,62 @@ impl Person for Terminal {
     }
 }
 
+/// The words of a command, with the options taken out.
+struct Words {
+    words: Vec<String>,
+    options: Vec<(String, String)>,
+    flags: Vec<String>,
+}
+impl Words {
+    /// `valued` are the options that take a value, and `plain` those that don't. Anything else is a mistake.
+    fn read(args: &[&str], valued: &[&str], plain: &[&str]) -> std::result::Result<Words, String> {
+        let mut w = Words { words: vec![], options: vec![], flags: vec![] };
+        let mut i = 0;
+        while i < args.len() {
+            let a = args[i];
+            i += 1;
+            if valued.contains(&a) {
+                w.options.push((a.into(), args.get(i).ok_or(format!("{a} needs something after it"))?.to_string()));
+                i += 1;
+            } else if plain.contains(&a) {
+                w.flags.push(a.into());
+            } else if a.starts_with("--") {
+                return Err(format!("There is no option {a} here. Try rowcomb --help"));
+            } else {
+                w.words.push(a.into());
+            }
+        }
+        Ok(w)
+    }
+    fn get(&self, name: &str) -> Option<&str> {
+        self.options.iter().find(|o| o.0 == name).map(|o| o.1.as_str())
+    }
+    fn number(&self, name: &str, otherwise: usize) -> std::result::Result<usize, String> {
+        self.get(name).map_or(Ok(otherwise), |v| v.parse().map_err(|_| format!("{name} needs a number")))
+    }
+    fn has(&self, name: &str) -> bool {
+        self.flags.iter().any(|f| f == name)
+    }
+}
+
 fn main() -> ExitCode {
     // An argument that isn't valid text can't be one of ours, but it must not crash the program either.
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let done = match args[..] {
+    match args[..] {
         [] | ["-h" | "--help" | "help", ..] => return say(HELP),
         ["-V" | "--version"] => return say(concat!("rowcomb ", env!("CARGO_PKG_VERSION"))),
-        ["list"] => app().and_then(|a| a.list()),
-        ["label", database, label] => app().and_then(|a| a.label(database, label, &mut Terminal)),
         ["guard", "--event"] => return event(false),
         ["guard", "--event", "--can-ask"] => return event(true),
-        ["guard", command] if !command.starts_with('-') => app().map(|a| a.guard(command)),
-        ["guard", ..] => return unknown("Give the whole command as one text: rowcomb guard \"psql orchard -c 'drop table trees'\""),
-        ["label", ..] => {
-            return unknown("Say which database, and what it is: rowcomb label <database> <development, staging, production or none>");
+        _ => {}
+    }
+    let (first, rest) = (args[0], &args[1..]);
+    let done = match command(first, rest) {
+        Ok(d) => d,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
         }
-        [first, ..] => return unknown(&format!("Rowcomb doesn't know \"{first}\", or what comes after it. Try rowcomb --help")),
     };
     match done {
         Ok(Answer { text, .. }) if std::io::stdout().is_terminal() => say(&text),
@@ -71,12 +122,119 @@ fn main() -> ExitCode {
     }
 }
 
+/// The outer error is a command that nobody understands, and the inner one something that didn't work.
+fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, String> {
+    // Only somebody with a terminal on both ends is a person. Agents and scripts read what is printed.
+    let who = if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() { Who::Person } else { Who::Somebody };
+    let read = |valued: &[&str], plain: &[&str]| Words::read(rest, valued, plain);
+    let as_text = |all: &[String]| -> Vec<String> { all.to_vec() };
+    Ok(match name {
+        "list" if rest.is_empty() => app().and_then(|a| a.list()),
+        "status" if rest.is_empty() => app().and_then(|a| a.status()),
+        "structure" => {
+            let w = read(&[], &[])?;
+            match as_text(&w.words).as_slice() {
+                [d] => app().and_then(|a| a.structure(d, None)),
+                [d, t] => app().and_then(|a| a.structure(d, Some(t))),
+                _ => return Err("Say which database: rowcomb structure <database> [table]".into()),
+            }
+        }
+        "rows" => {
+            let w = read(&["--limit", "--after", "--sort", "--find"], &["--down", "--back"])?;
+            let [d, t] = w.words.as_slice() else { return Err("Say which table: rowcomb rows <database> <table>".into()) };
+            let window = Window {
+                // A key of several parts comes with a tab between them, or with several --after.
+                after: w
+                    .options
+                    .iter()
+                    .filter(|o| o.0 == "--after")
+                    .flat_map(|o| o.1.split('\t').map(String::from).collect::<Vec<_>>())
+                    .collect(),
+                back: w.has("--back"),
+                limit: w.number("--limit", 50)?,
+                sort: w.get("--sort").map(|s| (s.to_string(), w.has("--down"))),
+                find: w.get("--find").map(String::from),
+            };
+            app().and_then(|a| a.rows(d, t, &window, who))
+        }
+        "ask" => {
+            let w = read(&["--limit"], &[])?;
+            let [d, q] = w.words.as_slice() else {
+                return Err("Give the question as one text: rowcomb ask <database> \"select …\"".into());
+            };
+            let limit = w.number("--limit", 200)?;
+            app().and_then(|a| a.ask(d, q, limit, who))
+        }
+        "checkpoint" => {
+            let w = read(&[], &["--large", "--all"])?;
+            match w.words.as_slice() {
+                [] if w.has("--all") => app().and_then(|a| a.checkpoint_all()),
+                [d] => {
+                    let mut news = |t: &rowcomb_app::Table, i: usize, all: usize| {
+                        if std::io::stderr().is_terminal() {
+                            eprint!("\r\x1b[K{} of {all}: {}", i + 1, t.name);
+                        }
+                    };
+                    let done = app().and_then(|a| a.checkpoint(d, w.has("--large"), &mut news));
+                    if std::io::stderr().is_terminal() {
+                        eprint!("\r\x1b[K");
+                    }
+                    done
+                }
+                _ => return Err("Say which database: rowcomb checkpoint <database>".into()),
+            }
+        }
+        "changes" => {
+            let w = read(&["--since"], &[])?;
+            let of = |i: usize| w.words.get(i).map(String::as_str);
+            if w.words.len() > 2 {
+                return Err("Say which database and which table: rowcomb changes [database] [table]".into());
+            }
+            app().and_then(|a| a.changes(of(0), of(1), w.get("--since")))
+        }
+        "rollback" => {
+            let w = read(&["--since"], &[])?;
+            let of = |i: usize| w.words.get(i).map(String::as_str);
+            match (of(0), w.words.len()) {
+                (Some(d), 1 | 2) => app().and_then(|a| a.rollback(d, of(1), w.get("--since"), &mut Terminal)),
+                _ => return Err("Say which database: rowcomb rollback <database> [table]".into()),
+            }
+        }
+        "guard" => match rest {
+            [c] if !c.starts_with('-') => app().map(|a| a.guard(c)),
+            _ => return Err("Give the whole command as one text: rowcomb guard \"psql orchard -c 'drop table trees'\"".into()),
+        },
+        "label" => match rest {
+            [d, l] => app().and_then(|a| a.label(d, l, &mut Terminal)),
+            _ => {
+                return Err(
+                    "Say which database, and what it is: rowcomb label <database> <development, staging, production or none>".into()
+                );
+            }
+        },
+        "allow-rows" => match rest {
+            [d] => app().and_then(|a| a.allow_rows(d, true, &mut Terminal)),
+            [d, "no"] => app().and_then(|a| a.allow_rows(d, false, &mut Terminal)),
+            _ => return Err("Say which database: rowcomb allow-rows <database> [no]".into()),
+        },
+        "forget" => match rest {
+            [d] => app().and_then(|a| a.forget(d, &mut Terminal)),
+            _ => return Err("Say which database: rowcomb forget <database>".into()),
+        },
+        _ => return Err(format!("Rowcomb doesn't know \"{name}\", or what comes after it. Try rowcomb --help")),
+    })
+}
+
 /// Whoever asks here takes everything but a clear no for a yes. So whatever goes wrong is a no, with exit code 2 and a reason.
 fn event(can_ask: bool) -> ExitCode {
     let judged = std::panic::catch_unwind(|| {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text).map_err(|e| format!("Rowcomb's guard can't read its input: {e}"))?;
-        app()?.guard_event(&text, can_ask)
+        let answer = app()?.guard_event(&text, can_ask);
+        if text.contains("\"SessionStart\"") {
+            remember();
+        }
+        answer
     });
     match judged {
         Ok(Ok(None)) => ExitCode::SUCCESS,
@@ -97,9 +255,12 @@ fn app() -> Result<App> {
     App::new(folder, std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect())
 }
 
-fn unknown(why: &str) -> ExitCode {
-    eprintln!("{why}");
-    ExitCode::from(2)
+/// Takes checkpoints in the background while the agent begins to work. This starts Rowcomb itself once more, and waits for nothing.
+fn remember() {
+    if let Ok(own) = std::env::current_exe() {
+        let nothing = std::process::Stdio::null;
+        let _ = std::process::Command::new(own).args(["checkpoint", "--all"]).stdin(nothing()).stdout(nothing()).stderr(nothing()).spawn();
+    }
 }
 
 /// Unlike `println!`, this doesn't crash when the reader has gone, as in `rowcomb --help | head -1`.

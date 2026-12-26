@@ -5,7 +5,7 @@
       { "hooks": [{ "type": "command", "command": "PATH=\"$HOME/.local/bin:$PATH\" rowcomb guard --event", "commandWindows": "rowcomb guard --event", "timeout": 10 }] }
     ],
     "PreToolUse": [
-      { "hooks": [{ "type": "command", "command": "PATH=\"$HOME/.local/bin:$PATH\" rowcomb guard --event", "commandWindows": "rowcomb guard --event", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "PATH=\"$HOME/.local/bin:$PATH\" rowcomb guard --event", "commandWindows": "rowcomb guard --event", "timeout": 120 }] }
     ]
   }
 }

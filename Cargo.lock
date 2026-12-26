@@ -584,8 +584,11 @@ dependencies = [
 name = "rowcomb-app"
 version = "0.0.0"
 dependencies = [
+ "rowcomb-drivers",
  "rowcomb-guard",
+ "rowcomb-memory",
  "rowcomb-reach",
+ "rowcomb-testing",
  "serde_json",
  "tempfile",
 ]

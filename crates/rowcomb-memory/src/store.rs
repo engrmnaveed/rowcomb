@@ -19,6 +19,7 @@ pub struct Checkpoint {
     pub taken: u64,
     /// Why it was taken, for people.
     pub why: String,
+    pub kind: Kind,
     /// The checkpoint that this one was taken for, before rolling back to it.
     pub beside: Option<String>,
     pub identity: Option<String>,
@@ -26,6 +27,18 @@ pub struct Checkpoint {
     pub tables: Vec<Kept>,
     pub objects: Vec<Object>,
     pub counters: Vec<Counter>,
+}
+
+/// What a checkpoint was taken for. What changed is shown since the last start, and not since the last command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// By hand, when a database was opened for the first time, or when an agent began to work.
+    Start,
+    /// Before a single command that destroys something.
+    Command,
+    /// Before rolling back.
+    Back,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,8 +62,8 @@ pub struct Store {
 
 /// Larger tables are only copied if the user has said yes.
 const LARGE: i64 = 1 << 30;
-/// So many checkpoints are kept for each database.
-const MOST: usize = 5;
+/// So many checkpoints of each kind are kept for each database.
+const MOST: [(Kind, usize); 3] = [(Kind::Start, 5), (Kind::Command, 4), (Kind::Back, 2)];
 
 fn failed(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
@@ -92,12 +105,25 @@ impl Store {
     }
 
     /// Takes a checkpoint. `large` allows tables above 1 GB. `news` hears about every table before it is copied.
-    pub fn take(&self, db: &mut dyn Keep, why: &str, large: bool, news: News) -> Result<Checkpoint> {
-        self.take_beside(db, why, large, None, news)
+    pub fn take(&self, db: &mut dyn Keep, kind: Kind, why: &str, large: bool, news: News) -> Result<Checkpoint> {
+        self.take_beside(db, kind, why, large, None, news)
+    }
+
+    /// The checkpoint that changes are shown against, unless somebody picks another one.
+    pub fn start(&self) -> Option<Checkpoint> {
+        self.all().into_iter().find(|c| c.kind == Kind::Start)
     }
 
     /// The same before rolling back to the checkpoint `beside`, which must not be cleaned up meanwhile.
-    pub(crate) fn take_beside(&self, db: &mut dyn Keep, why: &str, large: bool, beside: Option<&str>, news: News) -> Result<Checkpoint> {
+    pub(crate) fn take_beside(
+        &self,
+        db: &mut dyn Keep,
+        kind: Kind,
+        why: &str,
+        large: bool,
+        beside: Option<&str>,
+        news: News,
+    ) -> Result<Checkpoint> {
         let before = self.all().into_iter().next();
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let id = format!("{:012}-{:03}", time.as_secs(), time.subsec_millis());
@@ -108,7 +134,7 @@ impl Store {
         let open = self.dir.join(format!(".{id}"));
         private(&open).map_err(failed("The folder for a checkpoint can't be made"))?;
         let done = self.fill(db, &open, before, large, news).and_then(|c| {
-            let c = Checkpoint { id: id.clone(), taken: time.as_secs(), why: why.to_string(), beside: beside.map(String::from), ..c };
+            let c = Checkpoint { id: id.clone(), taken: time.as_secs(), why: why.to_string(), kind, beside: beside.map(String::from), ..c };
             let text = serde_json::to_vec(&c).map_err(|e| e.to_string())?;
             fs::write(open.join("about.json"), text).map_err(failed("The checkpoint can't be written"))?;
             fs::rename(&open, self.dir.join(&id)).map_err(failed("The checkpoint can't be finished"))?;
@@ -171,6 +197,7 @@ impl Store {
             id: String::new(),
             taken: 0,
             why: String::new(),
+            kind: Kind::Start,
             beside: None,
             identity,
             mark,
@@ -205,11 +232,12 @@ impl Store {
 
     fn tidy(&self) {
         let all = self.all();
-        let (beside, own): (Vec<_>, Vec<_>) = all.iter().partition(|c| c.beside.is_some());
         // The last roll back must stay possible, in both directions, so what it went back to stays as well.
-        let needed = beside.first().and_then(|b| b.beside.clone());
-        for old in beside.iter().skip(2).chain(own.iter().skip(MOST)).filter(|c| Some(&c.id) != needed.as_ref()) {
-            let _ = fs::remove_dir_all(self.dir.join(&old.id));
+        let needed = all.iter().find(|c| c.kind == Kind::Back).and_then(|b| b.beside.clone());
+        for (kind, most) in MOST {
+            for old in all.iter().filter(|c| c.kind == kind).skip(most).filter(|c| Some(&c.id) != needed.as_ref()) {
+                let _ = fs::remove_dir_all(self.dir.join(&old.id));
+            }
         }
         // What was left behind by a program that ended in the middle of a checkpoint, a day ago or more.
         for e in fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')) {

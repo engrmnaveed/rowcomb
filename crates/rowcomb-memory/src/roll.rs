@@ -1,6 +1,6 @@
 //! Rolling back.
 use crate::{
-    Changes, Checkpoint, Kept, Print, Result, Store,
+    Changes, Checkpoint, Kept, Kind, Print, Result, Store,
     compare::{difference, same_columns},
     short,
     store::is_later,
@@ -31,7 +31,7 @@ const SINGLE: usize = 200_000;
 impl Store {
     /// Rolls back to a checkpoint. `seen` names the changes that the user has looked at. If something else changed meanwhile, nothing is done.
     pub fn roll_back(&self, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>, large: bool) -> Result<Done> {
-        let before = self.take_beside(db, "Before rolling back", large, Some(&c.id), &mut |_, _, _| {})?;
+        let before = self.take_beside(db, Kind::Back, "Before rolling back", large, Some(&c.id), &mut |_, _, _| {})?;
         let identity = db.identity()?;
         let is = db.objects()?;
         let now: Vec<Table> = db.tables()?.into_iter().filter(|t| t.kind == "table").collect();

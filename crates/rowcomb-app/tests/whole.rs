@@ -1,0 +1,145 @@
+//! From an agent's command to the roll back, on a real PostgreSQL.
+use rowcomb_app::{
+    App, Window,
+    data::Who,
+    labels::{Nobody, Person},
+};
+use rowcomb_testing::Container;
+use serde_json::{Value, json};
+use std::fs;
+
+/// A person who types the same answer to every question.
+struct Types(&'static str, String);
+impl Person for Types {
+    fn ask(&mut self, question: &str) -> Option<String> {
+        self.1 = question.into();
+        Some(format!("{}\n", self.0))
+    }
+}
+
+struct Orchard {
+    dir: tempfile::TempDir,
+    c: Container,
+}
+impl Orchard {
+    fn new() -> Orchard {
+        let c = Container::postgres("orchard_dev", &[]);
+        c.psql(
+            "orchard_dev",
+            "create table trees (id int primary key, kind text); insert into trees select i, 'Apple' from generate_series(1, 100) i;
+             create table harvests (tree int references trees on delete cascade, kilos numeric); insert into harvests select i, i from generate_series(1, 100) i; analyze",
+        );
+        c.psql("orchard_dev", "create database orchard");
+        c.psql("orchard", "create table people (name text); insert into people values ('Somebody real')");
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".env"), format!("DATABASE_URL=postgres://postgres:s3cret@localhost:{0}/orchard_dev\nLIVE_URL=postgres://postgres:s3cret@localhost:{0}/orchard\n", c.port)).unwrap();
+        Orchard { dir, c }
+    }
+    fn app(&self) -> App {
+        let shell = [
+            ("ROWCOMB_HOME", self.dir.path().join("home").to_string_lossy().into_owned()),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
+        ];
+        App::new(self.dir.path().to_path_buf(), shell.into_iter().map(|(k, v)| (k.to_string(), v)).collect()).unwrap()
+    }
+    fn agent(&self, command: &str) -> Option<Value> {
+        let event =
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": self.dir.path(), "tool_input": {"command": command}});
+        self.app().guard_event(&event.to_string(), true).unwrap()
+    }
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_an_agent_destroys_comes_back() {
+    let o = Orchard::new();
+    let app = o.app();
+    let command = format!("psql postgres://postgres:s3cret@localhost:{}/orchard_dev -c 'drop table trees cascade'", o.c.port);
+    let said = o.agent(&command).expect("the agent hears about the checkpoint");
+    let said = &said["hookSpecificOutput"];
+    assert!(
+        said["additionalContext"].as_str().unwrap().contains("took a checkpoint of \"orchard_dev\" first (2 tables, 200 rows"),
+        "{said}"
+    );
+    assert!(said.get("permissionDecision").is_none(), "whether the command may run is still for the agent's own rules to say");
+
+    // The guard only looks. The command runs now.
+    o.c.psql("orchard_dev", "drop table trees cascade; update harvests set kilos = 0 where tree < 11; create table wrong (id int)");
+    let changes = app.changes(None, None, None).unwrap();
+    let of = |name: &str| changes.json["changes"][0]["tables"].as_array().unwrap().iter().find(|t| t["table"] == name).unwrap().clone();
+    assert_eq!(
+        (of("trees")["dropped"].clone(), of("trees")["gone"].clone(), of("wrong")["made"].clone()),
+        (true.into(), 100.into(), true.into())
+    );
+    assert!(
+        changes.text.contains("trees")
+            && changes.text.contains("the table is gone")
+            && changes.text.contains("The link harvests_tree_fkey is gone"),
+        "{}",
+        changes.text
+    );
+    let status = app.status().unwrap();
+    assert_eq!(status.json["changes"][0]["database"], "orchard_dev", "{}", status.text);
+
+    // An agent can't roll back, and a person has to mean it.
+    assert!(app.rollback("orchard_dev", None, None, &mut Nobody).unwrap_err().contains("Only a person"));
+    assert!(app.rollback("orchard_dev", None, None, &mut Types("yes", String::new())).unwrap_err().contains("nothing was changed"));
+    let mut person = Types("orchard_dev", String::new());
+    let done = app.rollback("orchard_dev", None, None, &mut person).unwrap();
+    assert!(person.1.contains("the table is gone") && done.text.contains("--since"), "{} {}", person.1, done.text);
+    assert_eq!(o.c.psql("orchard_dev", "select count(*), sum(kilos), to_regclass('wrong') is null, (select count(*) from pg_constraint where contype = 'f') from trees join harvests on tree = id"), "100|5050|t|1");
+    assert!(app.changes(Some("orchard_dev"), None, None).unwrap().text.contains("Nothing has changed"));
+
+    // Everything is written down, and no password is.
+    let record = app.record(50).unwrap();
+    let what: Vec<_> = record.iter().map(|r| r["what"].as_str().unwrap()).collect();
+    assert!(["let through", "checkpoint", "rolled back"].iter().all(|w| what.contains(w)), "{what:?}");
+    fn all_text(dir: &std::path::Path) -> String {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| if p.is_dir() { all_text(&p) } else { String::from_utf8_lossy(&fs::read(p).unwrap()).into_owned() })
+            .collect()
+    }
+    assert!(!all_text(&o.dir.path().join("home")).contains("s3cret"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &str| fs::metadata(o.dir.path().join("home/state").join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("checkpoints"), mode("record.jsonl")), (0o700, 0o600));
+    }
+
+    app.forget("orchard_dev", &mut Types("orchard_dev", String::new())).unwrap();
+    assert!(app.changes(Some("orchard_dev"), None, None).unwrap_err().contains("no checkpoint"));
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_production_shows_agents_no_rows() {
+    let o = Orchard::new();
+    let app = o.app();
+    app.label("orchard", "production", &mut Nobody).unwrap();
+    let window = Window { limit: 5, ..Window::default() };
+    assert_eq!(app.rows("orchard_dev", "trees", &window, Who::Somebody).unwrap().json["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(app.structure("orchard", Some("people")).unwrap().json["tables"][0]["columns"][0]["name"], "name");
+    for refused in [app.rows("orchard", "people", &window, Who::Somebody), app.ask("orchard", "select * from people", 5, Who::Somebody)] {
+        let why = refused.unwrap_err();
+        assert!(why.contains("labelled production") && !why.contains("Somebody real"), "{why}");
+    }
+    assert!(app.rows("orchard", "people", &window, Who::Person).unwrap().text.contains("Somebody real"));
+    for refused in [
+        app.checkpoint("orchard", false, &mut |_, _, _| {}).err(),
+        app.rollback("orchard", None, None, &mut Types("orchard", String::new())).err(),
+    ] {
+        assert!(refused.unwrap().contains("labelled production"));
+    }
+    // The user's word opens it, and closes it again.
+    assert!(app.allow_rows("orchard", true, &mut Nobody).is_err());
+    app.allow_rows("orchard", true, &mut Types("orchard", String::new())).unwrap();
+    assert!(app.ask("orchard", "select * from people", 5, Who::Somebody).is_ok());
+    app.allow_rows("orchard", false, &mut Nobody).unwrap();
+    assert!(app.ask("orchard", "select * from people", 5, Who::Somebody).is_err());
+    let stopped = o.agent(&format!("psql -h localhost -p {} -U postgres orchard -c 'truncate people'", o.c.port)).unwrap();
+    assert_eq!(stopped["hookSpecificOutput"]["permissionDecision"], "deny");
+}

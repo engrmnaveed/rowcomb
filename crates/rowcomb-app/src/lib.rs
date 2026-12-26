@@ -2,10 +2,14 @@
 //!
 //! Everything here answers with data and with words for people. It must never know whether a terminal, a page or an agent asked,
 //! except where only a person may decide. Then it has to be told that a person is there.
+pub mod data;
 pub mod guard;
 pub mod labels;
 pub mod list;
+pub mod memory;
+pub mod record;
 
+pub use rowcomb_drivers::{Table, Window};
 use rowcomb_reach::{Database, Reach, address::Address, labels::Labels, listening::Listening, text::Vars};
 use serde_json::Value;
 use std::path::PathBuf;
