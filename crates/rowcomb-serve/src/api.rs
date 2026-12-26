@@ -1,0 +1,109 @@
+//! What the page can ask for. It is the same as what the commands offer, less what only a person in a terminal may do.
+use crate::{Counted, Server, http};
+use rowcomb_app::{App, Window, data::Who, labels::Nobody, list::describe, record::now};
+use rowcomb_memory::{Kind, What};
+use serde_json::{Value, json};
+use std::{io::Write as _, net::TcpStream, sync::Arc, time::Duration};
+
+type Answer = Result<Value, String>;
+
+fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
+    v[name].as_str().filter(|t| !t.is_empty()).ok_or(format!("The page forgot to say which {name}"))
+}
+fn texts(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()
+}
+
+pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
+    let since = v["since"].as_str().filter(|s| !s.is_empty());
+    match what {
+        "start" => {
+            let all: Vec<Value> = app
+                .databases(false)?
+                .iter()
+                .map(|d| {
+                    let mut one = describe(d);
+                    one["remembers"] = json!(app.remembers(d).is_ok());
+                    one["checkpoints"] = json!(app.store(d).all().iter().map(rowcomb_app::memory::about).collect::<Vec<_>>());
+                    one["space"] = json!(app.store(d).space());
+                    one
+                })
+                .collect();
+            let top = rowcomb_app::top_of(&app.folder);
+            let name = top.file_name().map_or("Rowcomb".into(), |n| n.to_string_lossy().into_owned());
+            Ok(
+                json!({"project": name, "folder": top, "databases": all, "person": who == Who::Person, "now": now(), "version": env!("CARGO_PKG_VERSION")}),
+            )
+        }
+        "record" => Ok(json!({"record": app.record(300)?})),
+        "structure" => app.structure(text(v, "database")?, None).map(|a| a.json),
+        "rows" => {
+            let sort = v["sort"].as_str().map(|s| (s.to_string(), v["down"] == true));
+            let limit = v["limit"].as_u64().unwrap_or(200) as usize;
+            let w = Window { after: texts(&v["after"]), back: v["back"] == true, limit, sort, find: v["find"].as_str().map(String::from) };
+            app.rows(text(v, "database")?, text(v, "table")?, &w, who).map(|a| a.json)
+        }
+        "ask" => {
+            let start = std::time::Instant::now();
+            let mut a = app.ask(text(v, "database")?, text(v, "question")?, 1000, who)?.json;
+            a["milliseconds"] = json!(start.elapsed().as_millis() as u64);
+            Ok(a)
+        }
+        "changes" => app.changes_for_page(text(v, "database")?, v["table"].as_str(), since, v["most"].as_u64().unwrap_or(500) as usize),
+        "review" => app.review(text(v, "database")?, &texts(&v["ids"]), v["on"] == true),
+        "checkpoint" => {
+            let d = app.fresh(text(v, "database")?)?;
+            let c = app.take(&d, Kind::Start, "By hand", v["large"] == true, &mut |_, _, _| {})?;
+            Ok(json!({"checkpoint": rowcomb_app::memory::about(&c)}))
+        }
+        "rollback" => {
+            let d = app.fresh(text(v, "database")?)?;
+            let id = text(v, "since")?;
+            let c = app.store(&d).all().into_iter().find(|c| c.id == id).ok_or("This checkpoint is gone")?;
+            let what = match (v["table"].as_str(), v["keys"].as_array()) {
+                (None, _) => What::Everything,
+                (Some(t), None) => What::Table(t.into()),
+                (Some(t), Some(keys)) => What::Rows(
+                    t.into(),
+                    keys.iter().map(|k| k.as_array().into_iter().flatten().map(|p| p.as_str().map(String::from)).collect()).collect(),
+                ),
+            };
+            app.roll_back(&d, &c, &what, Some(text(v, "seen")?))
+        }
+        // Nobody is there to confirm, so this can only make a label stricter.
+        "label" => app.label(text(v, "database")?, text(v, "label")?, &mut Nobody).map(|a| a.json),
+        _ => Err("Rowcomb doesn't know this".into()),
+    }
+}
+
+/// Tells the page when something happens: a new entry in the record, or a change in the database that it shows.
+pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>) {
+    let _open = Counted::new(&server.pages);
+    let app = &server.app;
+    let mut tell = |text: &str| stream.write_all(text.as_bytes()).and_then(|_| stream.flush()).is_ok();
+    let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
+    let size = || std::fs::metadata(app.places.state.join("record.jsonl")).map(|m| (m.len(), m.modified().ok())).ok();
+    let mut db = database.and_then(|n| app.database(n).ok()).filter(|d| !d.is_production()).and_then(|d| app.open(&d).ok());
+    let (mut record, mut pulse, mut round) = (size(), db.as_mut().and_then(|d| d.pulse().ok()), 0u32);
+    while going {
+        std::thread::sleep(Duration::from_millis(500));
+        round += 1;
+        if size() != record {
+            record = size();
+            going = tell("event: record\ndata: {}\n\n");
+        }
+        if round % 3 == 0
+            && let Some(d) = db.as_mut()
+        {
+            let next = d.pulse().ok();
+            if next.is_some() && next != pulse {
+                pulse = next;
+                going = going && tell("event: changed\ndata: {}\n\n");
+            }
+        }
+        // Whether the page is still there only shows when something is sent.
+        if round % 10 == 0 {
+            going = going && tell(": still here\n\n");
+        }
+    }
+}

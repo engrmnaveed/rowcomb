@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rowcomb-serve = { version = "0.0.0", path = "../rowcomb-serve" }
+serde_json = "1.0.157"
 rowcomb-app = { version = "0.0.0", path = "../rowcomb-app" }
 
 [dev-dependencies]

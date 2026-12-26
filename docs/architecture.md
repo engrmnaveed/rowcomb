@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** everything but `serve` and the page, for PostgreSQL on this computer. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL on this computer. The other databases, and servers on other computers, come next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -135,6 +135,11 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 4. A request that changes something must come from our own page and carry a header that only our page sets
 5. The page loads nothing from elsewhere and sends nothing elsewhere, and the browser enforces it
 6. It stops ten minutes after the last page closed, unless a checkpoint is running
+7. A link works once and carries no other secret, so it is of no use to whoever finds it in a history. `rowcomb page --link` prints a new one. That is also how an agent opens the page in its own pane
+
+[A test](../crates/rowcomb-serve/tests/port.rs) tries every wrong way in. Browsers send the cookie of one port to every port of `127.0.0.1`, so another local page's server can see it. It can't use it, because a request must also come from our own page.
+
+**Who opened the page decides what it shows.** A link that a person got in a terminal shows rows of production, after a warning. Any other link shows them only if the user has allowed rows.
 
 ## Where things live
 
@@ -153,10 +158,10 @@ These are targets, except where a measurement is named. Each gets a test with th
 | What | Limit | Test |
 |---|---|---|
 | The program, with the four built-in families and the page | 30 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
-| Memory when idle | 50 MB | With `serve` |
-| Memory with a table of 10 million rows open | 100 MB | Step 3 |
-| From Enter to the first rows of a local table | 1 second | Step 3 |
-| The next window of rows while scrolling, locally | 50 milliseconds | Step 3 |
+| Memory of the page's server | 50 MB | [Yes](../page/test/whole.mjs), after work with a million rows |
+| Memory with a table of 10 million rows open | 100 MB | [Measured](measurements.md) |
+| From Enter to the first rows of a local table | 1 second | [Yes](../page/test/whole.mjs), with a million rows |
+| The next window of rows while scrolling, locally | 50 milliseconds | [Yes](../page/test/whole.mjs), with a million rows |
 | The guard's answer | 50 milliseconds | [Yes](../crates/rowcomb/tests/limits.rs): 2 on a Mac, or 8 when it reads a project |
 | A checkpoint of 1 GB, and its roll back, with 4 GB of memory | A minute each | [Measured](measurements.md): 3 and 10 seconds |
 | Seeing that nothing changed | 2 seconds per GB | [Measured](measurements.md): 0.3 seconds |
@@ -184,6 +189,5 @@ It is a seat belt, not a wall:
 ## Open questions
 
 - A local database that runs as another user gets no label on macOS. How often does that annoy people? The first release
-- How does the secret reach a page in an agent's pane, where the address may hold none? Step 3
-- Which keys does each place keep for itself? Step 3
+- Which keys does each place keep for itself? They were tried in Chromium and in the pane of one desktop app. Every action can also be reached without its key
 - Is there a check that only a person can pass, and that is kinder than a trip to the terminal?

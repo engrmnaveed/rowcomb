@@ -35,7 +35,7 @@ impl App {
 
     pub fn take(&self, d: &Database, kind: Kind, why: &str, large: bool, news: rowcomb_memory::News) -> Result<Checkpoint> {
         self.remembers(d)?;
-        let c = self.store(d).take(&mut self.open(d)?, kind, why, large, news)?;
+        let c = self.store(d).take(&mut *self.open(d)?, kind, why, large, news)?;
         self.note("checkpoint", Some(&d.name), None, why);
         Ok(c)
     }
@@ -77,8 +77,57 @@ impl App {
     pub fn changes_of(&self, d: &Database, table: Option<&str>, since: Option<&str>, most: usize) -> Result<(Checkpoint, Changes)> {
         self.remembers(d)?;
         let c = self.pick(d, since)?;
-        let changes = self.store(d).changes(&mut self.open(d)?, &c, table, most)?;
+        let changes = self.store(d).changes(&mut *self.open(d)?, &c, table, most)?;
         Ok((c, changes))
+    }
+
+    /// What changed, with everything that the page needs to show it and to roll it back.
+    pub fn changes_for_page(&self, name: &str, table: Option<&str>, since: Option<&str>, most: usize) -> Result<Value> {
+        let d = self.database(name)?;
+        self.remembers(&d)?;
+        // Whoever opens a database for the first time wants to see from here on what changes.
+        if since.is_none() && self.store(&d).start().is_none() {
+            self.take(&d, Kind::Start, "When it was opened for the first time", false, &mut |_, _, _| {})?;
+        }
+        let (c, changes) = self.changes_of(&d, table, since, most)?;
+        let seen = self.reviewed(&d);
+        let mut tables = vec![];
+        for t in &changes.tables {
+            let mut one = json!(t);
+            for (r, row) in t.rows.iter().zip(one["rows"].as_array_mut().into_iter().flatten()) {
+                let id = crate::short_name(&json!([t.table, r]).to_string());
+                row["reviewed"] = json!(seen.contains(&id));
+                row["id"] = json!(id);
+            }
+            tables.push(one);
+        }
+        Ok(
+            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen}),
+        )
+    }
+
+    fn review_file(&self, d: &Database) -> std::path::PathBuf {
+        self.places.state.join("reviewed").join(format!("{}.json", crate::short_name(&d.identity)))
+    }
+    fn reviewed(&self, d: &Database) -> Vec<String> {
+        std::fs::read(self.review_file(d)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+    }
+
+    /// Marks changes as reviewed. A mark belongs to the content of a change, so it is gone when the row changes again.
+    pub fn review(&self, name: &str, ids: &[String], on: bool) -> Result<Value> {
+        let d = self.database(name)?;
+        let mut all = self.reviewed(&d);
+        all.retain(|i| !ids.contains(i));
+        if on {
+            all.extend(ids.iter().cloned());
+        }
+        // Old marks don't have to be kept for ever.
+        let all = &all[all.len().saturating_sub(100_000)..];
+        let file = self.review_file(&d);
+        std::fs::create_dir_all(file.parent().unwrap())
+            .and_then(|_| std::fs::write(&file, json!(all).to_string()))
+            .map_err(|e| format!("The marks can't be saved: {e}"))?;
+        Ok(json!({"reviewed": all.len()}))
     }
 
     pub fn changes(&self, name: Option<&str>, table: Option<&str>, since: Option<&str>) -> Result<Answer> {
@@ -130,11 +179,11 @@ impl App {
 
     pub fn roll_back(&self, d: &Database, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Value> {
         self.remembers(d)?;
-        let done = self.store(d).roll_back(&mut self.open(d)?, c, what, seen, false)?;
+        let done = self.store(d).roll_back(&mut *self.open(d)?, c, what, seen, false)?;
         let words = match what {
             What::Everything => "everything".to_string(),
             What::Table(t) => t.clone(),
-            What::Rows(t, keys) => format!("{} rows of {t}", keys.len()),
+            What::Rows(t, keys) => format!("{} row{} of {t}", keys.len(), if keys.len() == 1 { "" } else { "s" }),
         };
         self.note("rolled back", Some(&d.name), None, &words);
         Ok(

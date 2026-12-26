@@ -15,12 +15,7 @@ impl App {
 
     /// The same Rowcomb in another folder.
     fn in_folder(&self, dir: &Path) -> App {
-        App {
-            folder: dir.to_path_buf(),
-            shell: self.shell.clone(),
-            places: self.places.clone(),
-            here: Box::new(rowcomb_reach::listening::Here),
-        }
+        App::with(dir.to_path_buf(), self.shell.clone(), self.places.clone())
     }
 
     fn judge(&self, command: &str, dir: &Path) -> Verdict {

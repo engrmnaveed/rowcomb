@@ -40,7 +40,7 @@ const AGENTS: [&str; 4] = ["claude", "codex", "copilot", "gemini"];
 const STARTS_PROGRAMS: [(&str, &str); 3] = [
     // Only Docker and Podman know which image is behind a port. They are found through PATH, never in the project.
     ("crates/rowcomb-reach/src/listening.rs", "asks which container listens on a port"),
-    ("crates/rowcomb/src/main.rs", "starts itself once more, to take checkpoints in the background"),
+    ("crates/rowcomb/src/main.rs", "starts itself once more, for checkpoints in the background and for the page, and opens the browser"),
     ("crates/rowcomb-testing/src/lib.rs", "starts servers for tests, and is part of nothing that people get"),
 ];
 

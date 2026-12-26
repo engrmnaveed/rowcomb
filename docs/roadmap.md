@@ -48,9 +48,9 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **3.1** (done) The PostgreSQL driver, with `structure`, `rows` and `ask` | Every published way past "read-only" fails against a real server |
 | **3.2** (done) `checkpoint`, `changes` and `rollback` | Random changes on a real server: what Rowcomb reports equals what was done, and after a roll back the database equals the checkpoint |
 | **3.3** (done) The guard takes a checkpoint before a destructive command on a local database | From an agent's command to the roll back in one test |
-| **3.4** The local page's server, with every protection of its port | Requests from a foreign site, with a wrong host name or without the secret are refused |
-| **3.5** The page: the start, a table, a question | With the keyboard alone, 600 pixels wide and wider, in a real browser, with a million rows |
-| **3.6** The page: what changed, reviewing it, rolling back, the record | The same |
+| **3.4** (done) The local page's server, with every protection of its port | Requests from a foreign site, with a wrong host name or without the secret are refused |
+| **3.5** (done) The page: the start, a table, a question | With the keyboard alone, 600 pixels wide and wider, in a real browser, with a million rows |
+| **3.6** (done) The page: what changed, reviewing it, rolling back, the record | The same |
 
 ## Step 4: servers on other computers
 

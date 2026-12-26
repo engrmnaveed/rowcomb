@@ -117,6 +117,16 @@ impl Postgres {
         Ok((columns, rows))
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
+
+    /// Something that is different when rows may have changed. It costs the server nothing, and it can be late by a second.
+    pub fn pulse(&mut self) -> Result<String> {
+        let sql = "select concat_ws(' ', tup_inserted, tup_updated, tup_deleted, (select count(*) from pg_class)) from pg_stat_database where datname = current_database()";
+        self.client.query_one(sql, &[]).map(|r| r.get(0)).map_err(|e| said(&e))
+    }
+
     pub fn tables(&mut self) -> Result<Vec<Table>> {
         structure::tables(self)
     }

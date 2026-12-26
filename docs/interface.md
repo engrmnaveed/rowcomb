@@ -1,14 +1,15 @@
 # Rowcomb interface
 
-*December 26, 2026. Mostly a design. What is built says so. [The architecture](architecture.md) says how it works behind the screen.*
+*December 27, 2026. For PostgreSQL on this computer, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
 
 ## The commands
 
-Agents, scripts and people use the same commands. In a terminal the answers are for people, and everywhere else they are JSON. All of them exist, for PostgreSQL on this computer. Only the page doesn't yet.
+Agents, scripts and people use the same commands. In a terminal the answers are for people, and everywhere else they are JSON. All of them exist.
 
 | Command | What it does | On production |
 |---|---|---|
-| `rowcomb` | Finds the project's databases and opens the page | The same |
+| `rowcomb` | Finds the project's databases and opens the page. Without a terminal it prints the list of commands | The same |
+| `rowcomb page [--link]` | The same. `--link` only prints a link, which works once | The same |
 | `rowcomb list` | The project's databases with kind, address without password, and label | The same |
 | `rowcomb structure <database> [table]` | Tables, columns, kinds, keys, and about how many rows | The same |
 | `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000 | Refused, unless the user allowed rows |
@@ -79,7 +80,10 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Run a question, offer names | **Ctrl+Enter, Ctrl+Space** |
 | Next and previous change | **F7, Shift+F7** |
 | Mark as reviewed | **Space** |
-| Roll back | **Ctrl+Alt+Z** |
+| Compare a table with the checkpoint | **Ctrl+D** |
+| Roll back a row, a table, everything | **Ctrl+Alt+Z, Ctrl+Alt+T, Shift+Ctrl+Alt+Z** |
+| Remember this state | **Ctrl+Alt+S** |
+| New question | **Ctrl+Alt+Q** |
 | Filter, sort, refresh, while in a table | **/, S, R** |
 | Step out | **Esc** |
 

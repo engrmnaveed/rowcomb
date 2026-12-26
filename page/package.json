@@ -1,0 +1,18 @@
+{
+  "name": "rowcomb-page",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "esbuild src/main.tsx --bundle --minify --target=es2022 --jsx=automatic --jsx-import-source=preact --banner:js='/* Built from page/src. Contains Preact, Copyright (c) 2015-present Jason Miller, under the MIT License. */' --outfile=../crates/rowcomb-serve/page/app.js"
+  },
+  "dependencies": {
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2"
+  }
+}

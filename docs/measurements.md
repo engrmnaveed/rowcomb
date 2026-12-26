@@ -61,3 +61,18 @@ Five sets of public projects were picked before looking at any result. Each was 
 - What a missed database means for the guard: a command whose target can't be told is only refused if production is known to be in reach
 
 The sets were: saas-starter, documenso, umami, spring-petclinic, mastodon, BookStack, bakerydemo, full-stack-fastapi-template, CleanArchitecture and outline. Then forem, saleor, kutt, hoppscotch, jhipster-sample-app, chatwoot, monica, node-express-realworld-example-app, dub and formbricks. Then cal.diy, firefly-iii, pixelfed, lobsters, thingsboard-edge, healthchecks, zammad, directus, trigger.dev and linkwarden. Then maybe, wger, twenty, akaunting, paperless-ngx, once-campfire, Bitwarden's server, nango, fineract and memos. Last redmine, snipe-it, keycloak-quickstarts, langfuse, openfoodnetwork, netbox, eShopOnWeb, koel and Payload's website.
+
+## A large table on the page
+
+*December 27, 2026, on a Mac with Apple's processor. PostgreSQL 17 in Docker with 1 GB of memory. Each number is a single request, taken once*
+
+A table of ten million rows, 712 MB with its key:
+
+| What | Time |
+|---|---|
+| The first 200 rows, with a new connection | 73 ms |
+| The next 200, after row 1,000, 5 million and 10 million | 13, 9 and 9 ms |
+| The last 200 | 13 ms |
+| The first 200, sorted by a column without an index | 267 ms |
+
+The page's server took 7 MB of memory before and 9 MB afterwards. What the browser needs wasn't measured. The page keeps at most 5,000 rows and draws only those in view.

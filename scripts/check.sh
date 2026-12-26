@@ -13,10 +13,30 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 step "Tests, and the rules of the architecture"
 # One failure must not hide the others.
 cargo test --workspace --locked --no-fail-fast
+step "The page"
+# The built page is in the repository, so that nobody needs Node.js to build Rowcomb. It has to be what its source says.
+if command -v npm >/dev/null; then
+  export PLAYWRIGHT_BROWSERS_PATH=0
+  (cd page && npm ci --silent --no-fund --no-audit && npm run --silent check && npm run --silent build)
+  git diff --exit-code --stat -- crates/rowcomb-serve/page || {
+    echo "The built page differs from its source. Commit what was just built" >&2
+    exit 1
+  }
+elif [ -n "${NEEDS_DOCKER:-}" ]; then
+  echo "Node.js isn't here, and here it has to be" >&2
+  exit 1
+else
+  echo "Left out, because Node.js isn't installed. GitHub does it."
+fi
 step "Tests with real databases"
 # A Docker on Windows may only run Windows containers, and those servers don't come as such.
 if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
   cargo test --workspace --locked --no-fail-fast -- --ignored with_docker
+  if command -v npm >/dev/null; then
+    # With the program as people get it, because comparing a million rows takes too long without optimising.
+    cargo build --release --locked -p rowcomb
+    (cd page && npx playwright-core install chromium-headless-shell >/dev/null && node test/whole.mjs)
+  fi
 elif [ -n "${NEEDS_DOCKER:-}" ]; then
   echo "Docker isn't running, and here it has to" >&2
   exit 1
