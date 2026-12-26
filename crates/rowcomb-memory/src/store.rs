@@ -28,6 +28,22 @@ pub struct Checkpoint {
     pub objects: Vec<Object>,
     pub counters: Vec<Counter>,
 }
+impl Checkpoint {
+    /// The tables that aren't in it, because they were too large.
+    pub fn left_out(&self) -> Vec<String> {
+        self.tables.iter().filter(|t| t.file.is_none()).map(|t| t.table.shown()).collect()
+    }
+}
+
+/// Which tables are copied although they are large.
+#[derive(Clone, Copy)]
+pub enum Copy<'a> {
+    /// None.
+    Usual,
+    All,
+    /// Those for which this says so.
+    Where(&'a dyn Fn(&str) -> bool),
+}
 
 /// What a checkpoint was taken for. What changed is shown since the last start, and not since the last command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,10 +74,12 @@ pub type News<'a> = &'a mut dyn FnMut(&Table, usize, usize);
 /// The checkpoints of one database.
 pub struct Store {
     dir: PathBuf,
+    /// Tables that take more bytes are only copied if the user has said yes.
+    pub large_from: i64,
 }
 
-/// Larger tables are only copied if the user has said yes.
-const LARGE: i64 = 1 << 30;
+/// What counts as a large table, if nobody says something else.
+pub const LARGE: i64 = 1 << 30;
 /// So many checkpoints of each kind are kept for each database.
 const MOST: [(Kind, usize); 3] = [(Kind::Start, 5), (Kind::Command, 4), (Kind::Back, 2)];
 
@@ -86,7 +104,10 @@ impl Store {
         let last = name.lines().last().unwrap_or("");
         let plain: String = last.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let plain = &plain[plain.len().saturating_sub(60)..];
-        Store { dir: state.join("checkpoints").join(format!("{plain}-{}", &blake3::hash(name.as_bytes()).to_hex()[..16])) }
+        Store {
+            dir: state.join("checkpoints").join(format!("{plain}-{}", &blake3::hash(name.as_bytes()).to_hex()[..16])),
+            large_from: LARGE,
+        }
     }
 
     /// Where its checkpoints are.
@@ -112,8 +133,8 @@ impl Store {
     }
 
     /// Takes a checkpoint. `large` allows tables above 1 GB. `news` hears about every table before it is copied.
-    pub fn take(&self, db: &mut dyn Keep, kind: Kind, why: &str, large: bool, news: News) -> Result<Checkpoint> {
-        self.take_beside(db, kind, why, large, None, news)
+    pub fn take(&self, db: &mut dyn Keep, kind: Kind, why: &str, copy: Copy, news: News) -> Result<Checkpoint> {
+        self.take_beside(db, kind, why, copy, None, news)
     }
 
     /// The checkpoint that changes are shown against, unless somebody picks another one.
@@ -127,7 +148,7 @@ impl Store {
         db: &mut dyn Keep,
         kind: Kind,
         why: &str,
-        large: bool,
+        copy: Copy,
         beside: Option<&str>,
         news: News,
     ) -> Result<Checkpoint> {
@@ -140,7 +161,7 @@ impl Store {
         // Under another name until it is complete, so that half of one is never taken for a whole.
         let open = self.dir.join(format!(".{id}"));
         private(&open).map_err(failed("The folder for a checkpoint can't be made"))?;
-        let done = self.fill(db, &open, before, large, news).and_then(|c| {
+        let done = self.fill(db, &open, before, copy, news).and_then(|c| {
             let c = Checkpoint { id: id.clone(), taken: time.as_secs(), why: why.to_string(), kind, beside: beside.map(String::from), ..c };
             let text = serde_json::to_vec(&c).map_err(|e| e.to_string())?;
             fs::write(open.join("about.json"), text).map_err(failed("The checkpoint can't be written"))?;
@@ -155,7 +176,7 @@ impl Store {
         done
     }
 
-    fn fill(&self, db: &mut dyn Keep, open: &Path, before: Option<Checkpoint>, large: bool, news: News) -> Result<Checkpoint> {
+    fn fill(&self, db: &mut dyn Keep, open: &Path, before: Option<Checkpoint>, copy: Copy, news: News) -> Result<Checkpoint> {
         let identity = db.identity()?;
         db.hold_still()?;
         let done = (|| -> Result<_> {
@@ -179,7 +200,12 @@ impl Store {
                     kept.push(Kept { table: (*t).clone(), file: Some(file), ..old });
                     continue;
                 }
-                if t.bytes > LARGE && !large {
+                let wanted = match copy {
+                    Copy::Usual => false,
+                    Copy::All => true,
+                    Copy::Where(wanted) => wanted(&t.shown()),
+                };
+                if t.bytes > self.large_from && !wanted {
                     let (rows, _) = db.count(t, None)?;
                     kept.push(Kept { table: (*t).clone(), sign, rows, print: String::new(), file: None });
                     continue;

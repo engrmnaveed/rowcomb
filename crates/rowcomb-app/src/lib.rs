@@ -6,6 +6,7 @@ pub mod change;
 pub mod connections;
 pub mod data;
 pub mod guard;
+mod hide;
 pub mod labels;
 pub mod list;
 pub mod memory;
@@ -24,6 +25,8 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+pub use rowcomb_memory::What;
 
 /// The version of the answers. It goes up when a field changes its meaning.
 pub const VERSION: u32 = 1;
@@ -81,6 +84,8 @@ pub struct App {
     pub here: Box<dyn Listening + Send + Sync>,
     /// For how long what was found in the project counts. The page asks often, and a command only once.
     pub patience: Duration,
+    /// Tables that take more bytes are only copied into a checkpoint if the user has said so.
+    pub large_from: i64,
     found: Mutex<Option<(Instant, Vec<Database>)>>,
     /// Connections that nobody uses right now, by the identity of their database.
     idle: Mutex<BTreeMap<String, Vec<(Instant, Line)>>>,
@@ -102,6 +107,15 @@ pub struct Open<'a> {
     app: &'a App,
     identity: String,
     line: Option<Line>,
+    /// Nobody can know in which state it is, so nobody else may get it.
+    spent: bool,
+}
+impl Open<'_> {
+    /// Runs what somebody has written themselves. That can leave the connection in another database, or with other settings.
+    pub fn run_one(&mut self, statement: &str, how: rowcomb_drivers::Run) -> Result<Option<u64>> {
+        self.spent = true;
+        (**self).run_one(statement, how)
+    }
 }
 impl std::ops::Deref for Open<'_> {
     type Target = dyn Driver;
@@ -116,7 +130,7 @@ impl std::ops::DerefMut for Open<'_> {
 }
 impl Drop for Open<'_> {
     fn drop(&mut self) {
-        let line = self.line.take().filter(|l| !l.db.is_closed());
+        let line = self.line.take().filter(|l| !self.spent && !l.db.is_closed());
         if let (Some(line), Ok(mut idle)) = (line, self.app.idle.lock()) {
             let same = idle.entry(self.identity.clone()).or_default();
             same.retain(|c| c.0.elapsed() < Duration::from_secs(60));
@@ -135,7 +149,16 @@ impl App {
 
     fn with(folder: PathBuf, shell: Vars, places: Places) -> App {
         let here = Box::new(rowcomb_reach::listening::Here);
-        App { folder, shell, places, here, patience: Duration::ZERO, found: Mutex::default(), idle: Mutex::default() }
+        App {
+            folder,
+            shell,
+            places,
+            here,
+            patience: Duration::ZERO,
+            large_from: rowcomb_memory::LARGE,
+            found: Mutex::default(),
+            idle: Mutex::default(),
+        }
     }
 
     /// The project's databases. `fresh` looks again, whatever was found a moment ago.

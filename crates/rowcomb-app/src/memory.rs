@@ -6,7 +6,7 @@ use crate::{
     record::{ago, now},
 };
 use rowcomb_drivers::Table;
-use rowcomb_memory::{Changes, Checkpoint, Kind, Store, TableChanges, What};
+use rowcomb_memory::{Changes, Checkpoint, Copy, Kind, Store, TableChanges, What};
 use rowcomb_reach::{Database, address, labels::Label};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -18,7 +18,9 @@ impl App {
         format!("{}\n{}", crate::top_of(&self.folder).display(), d.identity)
     }
     pub fn store(&self, d: &Database) -> Store {
-        Store::new(&self.places.state, &self.here(d))
+        let mut store = Store::new(&self.places.state, &self.here(d));
+        store.large_from = self.large_from;
+        store
     }
 
     /// Files of this project that have checkpoints and are gone.
@@ -57,7 +59,7 @@ impl App {
     pub fn take(&self, d: &Database, kind: Kind, why: &str, large: bool, news: rowcomb_memory::News) -> Result<Checkpoint> {
         self.remembers(d)?;
         let store = self.store(d);
-        let c = store.take(&mut *self.open(d)?, kind, why, large, news)?;
+        let c = store.take(&mut *self.open(d)?, kind, why, if large { Copy::All } else { Copy::Usual }, news)?;
         if let address::At::File(file) = &d.address.at {
             // Once the file is deleted, nothing else may say that there was one.
             let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
@@ -87,7 +89,7 @@ impl App {
         }
         let start = Instant::now();
         let c = self.take(&d, Kind::Start, "By hand", large, news)?;
-        let skipped: Vec<String> = c.tables.iter().filter(|t| t.file.is_none()).map(|t| t.table.shown()).collect();
+        let skipped = c.left_out();
         let mut text = format!("Checkpoint of {}: {}, {:.1} s", d.name, summary(&c), start.elapsed().as_secs_f64());
         if !skipped.is_empty() {
             text += &format!("\nToo large to copy: {}. To copy them as well: rowcomb checkpoint {} --large", skipped.join(", "), d.name);
@@ -223,7 +225,7 @@ impl App {
 
     pub fn roll_back(&self, d: &Database, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Value> {
         self.remembers(d)?;
-        let done = self.store(d).roll_back(&mut *self.open(d)?, c, what, seen, false)?;
+        let done = self.store(d).roll_back(&mut *self.open(d)?, c, what, seen)?;
         let words = match what {
             What::Everything => "everything".to_string(),
             What::Table(t) => t.clone(),
@@ -262,14 +264,27 @@ impl App {
         let start = Instant::now();
         // The start of the memory has to be before the first command, so that the changes can be seen from there.
         let kind = if self.store(d).start().is_some() { Kind::Command } else { Kind::Start };
-        let why = format!("Before: {}", crate::record::without_passwords(command).chars().take(120).collect::<String>());
+        // Agents can read this, so it doesn't hold the whole command. The record does, for the user.
+        let why = format!("Before: {}", crate::hide::in_short(command));
         Some(match self.take(d, kind, &why, false, &mut |_: &Table, _, _| {}) {
-            Ok(c) => format!(
-                "Rowcomb took a checkpoint of \"{}\" first ({}, {:.1} s). The user can see what this command changes, and roll it back.",
-                d.name,
-                summary(&c),
-                start.elapsed().as_secs_f64()
-            ),
+            Ok(c) => {
+                let out = c.left_out();
+                let but = if out.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " But {} too large and not in it, so nothing that happens there can be rolled back. To copy large tables as well: rowcomb checkpoint {} --large",
+                        if out.len() == 1 { format!("{} is", out[0]) } else { format!("{} are", out.join(", ")) },
+                        d.name
+                    )
+                };
+                format!(
+                    "Rowcomb took a checkpoint of \"{}\" first ({}, {:.1} s). The user can see what this command changes, and roll it back.{but}",
+                    d.name,
+                    summary(&c),
+                    start.elapsed().as_secs_f64()
+                )
+            }
             Err(why) => {
                 format!("Rowcomb could not take a checkpoint of \"{}\" before this command, so it can't be rolled back. {why}", d.name)
             }
@@ -278,12 +293,13 @@ impl App {
 }
 
 fn summary(c: &Checkpoint) -> String {
-    format!("{} tables, {} rows", c.tables.len(), c.tables.iter().map(|t| t.rows).sum::<u64>())
+    let held = || c.tables.iter().filter(|t| t.file.is_some());
+    format!("{} tables, {} rows", held().count(), held().map(|t| t.rows).sum::<u64>())
 }
 
 /// A checkpoint for programs, without everything that is in it.
 pub fn about(c: &Checkpoint) -> Value {
-    json!({"id": c.id, "taken": c.taken, "why": c.why, "kind": c.kind, "tables": c.tables.len(), "rows": c.tables.iter().map(|t| t.rows).sum::<u64>()})
+    json!({"id": c.id, "taken": c.taken, "why": c.why, "kind": c.kind, "tables": c.tables.len(), "rows": c.tables.iter().map(|t| t.rows).sum::<u64>(), "too_large": c.left_out()})
 }
 
 /// Changes in words. With `rows`, the rows themselves as well.
@@ -295,6 +311,7 @@ fn tell(c: &Changes, rows: bool) -> String {
     let note = |t: &TableChanges| match () {
         _ if t.made => "a new table".to_string(),
         _ if t.dropped => "the table is gone".to_string(),
+        _ if t.unknown => "too large to copy, so what changed in it isn't known, and it can't be rolled back".to_string(),
         _ if t.too_large => "too large to copy, so it can't be rolled back".to_string(),
         _ => t.structure.join(", "),
     };

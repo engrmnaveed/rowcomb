@@ -407,7 +407,7 @@ impl Driver for Sqlite {
         let all = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(said)?;
         for e in edits {
             let mut given: Vec<Value> = vec![];
-            let mut value = |c: &str, v: &Option<String>| {
+            let mut value = |c: &str, v: &Option<String>, _: bool| {
                 given.push(v.as_ref().map_or(Value::Null, |v| decode(v.as_bytes(), kind(c))));
                 format!("?{}", given.len())
             };

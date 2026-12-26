@@ -80,7 +80,7 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
                 .into_iter()
                 .flatten()
                 .map(|k| k.as_array().into_iter().flatten().map(|p| p.as_str().map(String::from)).collect());
-            app.take_back(text(v, "database")?, text(v, "table")?, text(v, "since")?, keys.collect())
+            app.take_back(text(v, "database")?, text(v, "table")?, text(v, "since")?, keys.collect(), &v["written"])
         }
         // Nobody is there to confirm, so this can only make a label stricter.
         "label" => app.label(text(v, "database")?, text(v, "label")?, &mut Nobody).map(|a| a.json),

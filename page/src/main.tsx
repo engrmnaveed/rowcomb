@@ -103,7 +103,7 @@ function ChangesTab({ t }: { t: Extract<Tab, { kind: "changes" }> }) {
         <span class="push">{c.rows.length > 0 && <Button a="Mark as Reviewed" name="Reviewed" />}<Button a="Roll Back This Table" name="Roll back…" /></span>
       </div>
       {(c.structure.length > 0 || c.made || c.dropped || c.too_large) && (
-        <div class="bar honey wrap">{[c.made && "This table is new", c.dropped && "This table is gone", c.too_large && "It was too large to copy, so only the numbers are known", ...c.structure].filter(Boolean).join(" · ")}</div>
+        <div class="bar honey wrap">{[c.made && "This table is new", c.dropped && "This table is gone", c.unknown ? "It was too large to copy, so what changed in it isn't known, and it can't be rolled back" : c.too_large && "It was too large to copy, so only the numbers are known", ...c.structure].filter(Boolean).join(" · ")}</div>
       )}
       <div class="pane" ref={pane}>
         <Comparison c={c} at={t.row} wide={wide} since={time(all.since.taken)} pick={(i) => { t.row = i; state.focus = "middle"; draw(); }} />

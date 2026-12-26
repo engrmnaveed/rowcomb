@@ -82,7 +82,7 @@ export function Left() {
             return first ? <><div class="grp">Added by you</div>{line}</> : line;
           }
           const c = changesOf(i.db!, i.table!);
-          return <div {...props(i)} class={cls(i, "l2")} key={`${i.db} ${i.table}`}><span class="name">▦ {i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}</span></div>;
+          return <div {...props(i)} class={cls(i, "l2")} key={`${i.db} ${i.table}`}><span class="name">▦ {i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c?.unknown && <span class="honey" title="Too large to copy, so it isn't known what changed">?</span>}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}</span></div>;
         })}
         {state.left === "changes" && dbs.filter((d) => d.remembers).map((d) => {
           const c = state.changes[d.name];
@@ -94,7 +94,7 @@ export function Left() {
               {items.filter((i) => i.kind === "change" && i.db === d.name).map((i) => {
                 const t = changesOf(d.name, i.table!)!;
                 const done = t.rows.length > 0 && t.rows.every((r) => r.reviewed);
-                const line = <div {...props(i)} class={cls(i, "l1")} key={i.table}><span title={done ? "Reviewed" : "Not reviewed"}>{done ? "☑" : "☐"}</span><span class="name">{i.table}</span><span class="end">{t.dropped ? <span class="g">gone</span> : t.made ? <span class="n">new</span> : <Count n={t.new} c={t.changed} g={t.gone} />}</span></div>;
+                const line = <div {...props(i)} class={cls(i, "l1")} key={i.table}><span title={done ? "Reviewed" : "Not reviewed"}>{done ? "☑" : "☐"}</span><span class="name">{i.table}</span><span class="end">{t.dropped ? <span class="g">gone</span> : t.made ? <span class="n">new</span> : <Count n={t.new} c={t.changed} g={t.gone} />}{t.unknown && <span class="honey" title="Too large to copy, so it isn't known what changed">?</span>}</span></div>;
                 return <>{line}{t.structure.map((s) => <div class="l2 quiet wrap" key={s}>{s}</div>)}</>;
               })}
               {typeof c === "object" && c.others.map((o) => <div class="l1 quiet wrap" key={o}>{o}</div>)}

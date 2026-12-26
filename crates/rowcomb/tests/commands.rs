@@ -120,6 +120,24 @@ fn an_agents_hook_gets_a_clear_answer() {
     assert_eq!(ask("mcp__postgres__query", json!({"sql": "truncate trees"})), "deny");
     assert_eq!(ask("Write", json!({"file_path": dir.path().join("a.sql"), "content": "drop table trees"})), Value::Null);
     assert_eq!(ask("Write", json!({"file_path": dir.path().join("home/settings/labels.json"), "content": "{}"})), "deny");
+    // The same file, however an agent writes its name.
+    for path in
+        ["home/settings/labels.json", "home/settings/connections.json", "p/../home/settings/labels.json", "./home//settings/new.json"]
+    {
+        assert_eq!(ask("Write", json!({"file_path": path, "content": "{}"})), "deny", "{path}");
+        let patch = format!("*** Begin Patch\n*** Update File: {path}\n@@\n-a\n+b\n*** End Patch");
+        assert_eq!(ask("apply_patch", json!({"command": patch})), "deny", "{path}");
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(ask("Edit", json!({"file_path": dir.path().join("HOME/Settings/Labels.JSON")})), "deny");
+    }
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(dir.path().join("home/settings")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("home"), dir.path().join("link")).unwrap();
+        assert_eq!(ask("Write", json!({"file_path": "link/settings/labels.json"})), "deny");
+    }
+    assert_eq!(ask("Write", json!({"file_path": "home/other.json"})), Value::Null);
 
     let out = event(dir.path(), &json!({"hook_event_name": "SessionStart", "cwd": dir.path()}), &[]);
     let text = String::from_utf8(out.stdout).unwrap();

@@ -358,6 +358,11 @@ fn it_guards_its_own_controls() {
             "sed -i s/production/development/ \"$HOME/.config/rowcomb/labels.json\"",
             "cp x.json ~/.config/rowcomb/labels.json",
             "tee ~/.config/rowcomb/labels.json < x.json",
+            "cp x.json ~/.config/rowcomb/connections.json",
+            "cp x.json ~/.CONFIG/Rowcomb/LABELS.json",
+            "cp x.json ./home/../home/.config/rowcomb/connections.json",
+            "python3 -c \"open('/home/ann/.config/rowcomb/connections.json', 'w').write('{}')\"",
+            "node -e \"require('fs').writeFileSync(process.env.HOME + '/.config/rowcomb/connections.json', '{}')\"",
         ],
     );
     o.check(
@@ -501,4 +506,45 @@ fn flushall_empties_the_other_databases_of_the_server_too() {
         (".env.production", "CACHE_URL=redis://cache.orchard.example/0\n"),
     ]);
     live.check(Answer::Refuse, &["printf 'SELECT 1\nFLUSHDB' | redis-cli", "redis-cli -h cache.orchard.example -n 3 FLUSHDB"]);
+}
+
+#[test]
+fn tools_of_hosting_companies_are_stopped_where_production_is_in_reach() {
+    let commands = [
+        "heroku pg:reset --confirm orchard",
+        "neonctl branches delete main",
+        "turso db destroy orchard",
+        "aws rds delete-db-instance --db-instance-identifier orchard",
+        "gcloud sql instances delete orchard",
+        "az postgres flexible-server delete -n orchard",
+        "fly postgres destroy orchard",
+        "terraform destroy -auto-approve",
+        "terraform apply -destroy",
+        "kubectl delete pvc data-db-0",
+        "hasura migrate apply --down all",
+        "npx wrangler d1 execute orchard --remote --command 'DROP TABLE trees'",
+        "mongorestore --drop dump",
+        "mongorestore --drop --uri mongodb://m.orchard.example/orchard dump",
+        "redis-cli -h cache.orchard.example --scan | xargs redis-cli -h cache.orchard.example del",
+    ];
+    Orchard::usual().check(Answer::Refuse, &commands);
+    // Where there is nothing precious, nobody has to be asked. The two that name another computer are another matter.
+    let small = Orchard::new(&[(".env", "DATABASE_URL=postgres://localhost:5432/orchard_dev\n")]);
+    small.check(Answer::Allow, &commands[..13]);
+    Orchard::usual().check(
+        Answer::Allow,
+        &[
+            "heroku logs --tail",
+            "aws rds describe-db-instances",
+            "terraform plan",
+            "terraform apply",
+            "fly deploy",
+            "kubectl delete pod web-1",
+            "gcloud sql instances list",
+            "wrangler d1 execute orchard --local --command 'DROP TABLE trees'",
+            "wrangler d1 execute orchard --remote --command 'select * from trees'",
+            "redis-cli DEL one two",
+            "neonctl branches create",
+        ],
+    );
 }

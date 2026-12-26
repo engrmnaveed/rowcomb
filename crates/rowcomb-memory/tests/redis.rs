@@ -1,6 +1,6 @@
 //! Real Redis and Valkey servers are changed at random. A script on the server itself says what is true.
 use rowcomb_drivers::{Way, redis::Redis};
-use rowcomb_memory::{Changes, Kind, Store, What};
+use rowcomb_memory::{Changes, Copy, Kind, Store, What};
 use rowcomb_reach::address::Address;
 use rowcomb_testing::Container;
 use std::collections::BTreeMap;
@@ -61,7 +61,7 @@ impl Orchard<'_> {
         self.c.redis_ask(&self.db, words);
     }
     fn take(&self) {
-        self.store.take(&mut self.open(), Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
+        self.store.take(&mut self.open(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
     }
     fn changes(&self) -> Changes {
         self.store.changes(&mut self.open(), &self.store.start().unwrap(), None, 1000).unwrap()
@@ -69,7 +69,7 @@ impl Orchard<'_> {
     fn back(&self, what: &What) -> Result<(), String> {
         let seen = self.changes().seen;
         let seen = if *what == What::Everything { Some(seen.as_str()) } else { None };
-        self.store.roll_back(&mut self.open(), &self.store.start().unwrap(), what, seen, false).map(|_| ())
+        self.store.roll_back(&mut self.open(), &self.store.start().unwrap(), what, seen).map(|_| ())
     }
 }
 

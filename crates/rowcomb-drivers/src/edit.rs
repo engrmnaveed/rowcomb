@@ -48,20 +48,21 @@ pub(crate) fn check(t: &Table, edits: &[Edit]) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds the statement for one row, for databases that speak SQL. `value` writes a value of a column, `name` a name, and `same` a condition
-/// that a column holds what the person saw.
+/// Builds the statement for one row, for databases that speak SQL. `value` writes a value of a column, and hears whether it is a new one,
+/// `name` a name, and `same` a condition that a column holds what the person saw.
 pub(crate) fn sql(
     t: &Table,
     e: &Edit,
     full: &str,
     name: &dyn Fn(&str) -> String,
-    value: &mut dyn FnMut(&str, &Option<String>) -> String,
+    value: &mut dyn FnMut(&str, &Option<String>, bool) -> String,
     same: &dyn Fn(&str, String) -> String,
 ) -> String {
-    let now: Vec<(String, String)> = e.now.iter().map(|(c, v)| (name(c), value(c, v))).collect();
-    let mut which: Vec<String> = t.key.iter().zip(&e.key).map(|(k, v)| format!("{} = {}", name(k), value(k, &Some(v.clone())))).collect();
+    let now: Vec<(String, String)> = e.now.iter().map(|(c, v)| (name(c), value(c, v, true))).collect();
+    let mut which: Vec<String> =
+        t.key.iter().zip(&e.key).map(|(k, v)| format!("{} = {}", name(k), value(k, &Some(v.clone()), false))).collect();
     which.extend(e.was.iter().filter(|(c, _)| !t.key.contains(c)).map(|(c, v)| {
-        let v = value(c, v);
+        let v = value(c, v, false);
         same(c, v)
     }));
     let which = which.join(" and ");

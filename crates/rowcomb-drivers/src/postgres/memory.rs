@@ -1,6 +1,6 @@
 //! What the memory needs from PostgreSQL.
 use super::{Postgres, name, said, text};
-use crate::{Back, Counter, Feed, How, Keep, Object, Result, Table, Take};
+use crate::{Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take};
 use std::io::{BufRead as _, Write as _};
 
 /// The full name of a table in SQL.
@@ -156,7 +156,16 @@ impl Postgres {
             "trigger" => format!("drop trigger if exists {own} on {of}"),
             "policy" => format!("drop policy if exists {own} on {of}"),
             "row security" => format!("alter table if exists {of} disable row level security"),
-            // These say something about an object and are none themselves.
+            // `grant … on … to …` and `comment on … is …`
+            "rights" => match o.sql.split_once(" on ").and_then(|s| s.1.rsplit_once(" to ")) {
+                Some((what, who)) => format!("revoke all on {what} from {who}"),
+                None => return Ok(()),
+            },
+            "comment" => match o.sql.split_once(" is ") {
+                Some((what, _)) => format!("{what} is null"),
+                None => return Ok(()),
+            },
+            // An owner says something about an object and is none itself.
             _ => return Ok(()),
         };
         self.run(&sql)
@@ -221,12 +230,17 @@ impl Keep for Postgres {
         Postgres::objects(self)
     }
     fn counters(&mut self) -> Result<Vec<Counter>> {
-        let sql = "select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'S' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' order by 1";
-        let all: Vec<String> = self.client.query(sql, &[]).map_err(|e| said(&e))?.iter().map(|r| r.get(0)).collect();
+        let sql = "select format('%I.%I', n.nspname, c.relname),
+                (select case tn.nspname when 'public' then t.relname::text else tn.nspname || '.' || t.relname end
+                    from pg_depend d join pg_class t on t.oid = d.refobjid join pg_namespace tn on tn.oid = t.relnamespace
+                    where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i') limit 1)
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'S' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' order by 1";
+        let all: Vec<(String, Option<String>)> =
+            self.client.query(sql, &[]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1))).collect();
         all.into_iter()
-            .map(|n| {
+            .map(|(n, of)| {
                 let r = self.client.query_one(&format!("select last_value, is_called from {n}"), &[]).map_err(|e| said(&e))?;
-                Ok(Counter { name: n, last: r.get(0), used: r.get(1) })
+                Ok(Counter { name: n, of, last: r.get(0), used: r.get(1) })
             })
             .collect()
     }
@@ -242,8 +256,18 @@ impl Keep for Postgres {
         Ok(r.ok().map(|r| r.get(0)))
     }
     fn sign(&mut self, t: &Table) -> Result<String> {
-        let r = self.client.query_one("select coalesce(to_regclass($1)::oid::text, '')", &[&full(t)]).map_err(|e| said(&e))?;
-        Ok(r.get(0))
+        // Besides the table itself: its file, which is another one after a `truncate`, the numbers of its columns, because one that went and
+        // came back has lost its values without a row being written, its partitions, and the names of values that types bring along.
+        let sql = "select concat_ws(' ', c.oid, c.relfilenode,
+                (select string_agg(a.attnum::text, ',' order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped),
+                (select string_agg(concat_ws(':', p.oid, p.relfilenode), ',' order by p.oid) from pg_class p
+                    where p.oid in (select inhrelid from pg_inherits where inhparent = c.oid union select relid from pg_partition_tree(c.oid))),
+                (select md5(string_agg(concat_ws(':', e.oid, e.enumlabel), ',' order by e.oid)) from pg_enum e),
+                (select md5(string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid), ',' order by a.attrelid, a.attnum))
+                    from pg_attribute a join pg_class k on k.oid = a.attrelid where k.relkind = 'c' and a.attnum > 0 and not a.attisdropped))
+            from pg_class c where c.oid = to_regclass($1)";
+        let r = self.client.query_opt(sql, &[&full(t)]).map_err(|e| said(&e))?;
+        Ok(r.map(|r| r.get(0)).unwrap_or_default())
     }
     fn count(&mut self, t: &Table, mark: Option<&str>) -> Result<(u64, u64)> {
         let written = mark.map_or("0::int8".into(), |m| format!("count(*) filter (where {})", since(m)));
@@ -283,15 +307,22 @@ impl Keep for Postgres {
         Ok(())
     }
 
-    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], all: bool, feed: Feed) -> Result<Vec<Table>> {
+    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
+        let all = scope == Scope::Everything;
+        let now = Postgres::objects(self)?;
         // Triggers would change what is written back. Whoever doesn't own the table can't switch them off, and then the look afterwards tells.
+        // Each one is switched on again as it was, and one that was off stays off.
         let mut quiet = vec![];
         for b in plan.iter().filter(|b| !matches!(b.how, How::Whole { again: true })) {
-            if self.attempt(&format!("alter table {} disable trigger user", full(&b.table))).is_ok() {
-                quiet.push(full(&b.table));
+            let sql = "select tgname::text, tgenabled::text, format('%I', tgname) from pg_trigger where tgrelid = to_regclass($1) and not tgisinternal and tgenabled <> 'D'";
+            let found: Vec<(String, String, String)> =
+                self.client.query(sql, &[&full(&b.table)]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+            for (n, state, written) in found {
+                if self.attempt(&format!("alter table {} disable trigger {}", full(&b.table), name(&n))).is_ok() {
+                    quiet.push((b.table.clone(), n, state, written));
+                }
             }
         }
-        let now = Postgres::objects(self)?;
         let is = |a: &Object, b: &Object| a.kind == b.kind && a.name == b.name;
         // The names of tables as the list of objects writes them.
         let mut listed = std::collections::HashMap::new();
@@ -304,14 +335,16 @@ impl Keep for Postgres {
         let mut again: Vec<Table> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.clone()).collect();
         let whole: Vec<Table> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: false })).map(|b| b.table.clone()).collect();
         let mut extra = vec![];
-        if all {
-            // What came later goes, and what was changed has to be made again as it was.
-            for o in now.iter().rev().filter(|o| !was.iter().any(|w| w == *o)) {
-                let table = o.kind == "table" && was.iter().any(|w| is(w, o));
-                if !table {
-                    self.drop_object(o)?;
-                }
+        let planned: Vec<String> = plan.iter().map(|b| of(&b.table)).collect();
+        let mine = |o: &Object| all || scope == Scope::Table && o.of.as_ref().is_some_and(|t| planned.contains(t));
+        // What came later goes, and what was changed has to be made again as it was.
+        let later: Vec<&Object> = now.iter().rev().filter(|o| mine(o) && !was.contains(o)).collect();
+        for o in &later {
+            if !(o.kind == "table" && was.iter().any(|w| is(w, o))) {
+                self.drop_object(o)?;
             }
+        }
+        if all {
             // With a type or a function, columns can have gone too. Tables that lost some are made again as well.
             let left = Postgres::objects(self)?;
             for t in tables {
@@ -358,8 +391,18 @@ impl Keep for Postgres {
             let gone = !there.iter().any(|t| is(t, o) && (!says || t.sql == o.sql));
             // Without `all`, only what was there a moment ago or belongs to a table that is made again comes back.
             let belongs = |n: &String| made.contains(n) || parts.contains(&n);
-            gone && (all || now.iter().any(|n| n == *o) || o.of.as_ref().is_some_and(belongs) || belongs(&o.name))
+            gone && (mine(o) || now.iter().any(|n| n == *o) || o.of.as_ref().is_some_and(belongs) || belongs(&o.name))
         };
+        // Beyond what is rolled back, something that somebody has made since can hang on a table that had to go. It has to come back too,
+        // and if it can't, nothing is rolled back.
+        let beyond = |o: &&Object| {
+            !mine(o)
+                && o.kind != "table"
+                && !was.contains(o)
+                && !there.iter().any(|t| is(t, o))
+                && !o.of.as_ref().is_some_and(|t| made.contains(t))
+        };
+        let lost: Vec<&Object> = now.iter().filter(beyond).collect();
         let early = ["schema", "extension", "type", "sequence", "function", "table", "sequence owner"];
         let (first, last): (Vec<&Object>, Vec<&Object>) = was.iter().filter(missing).partition(|o| early.contains(&o.kind.as_str()));
         self.make(&first)?;
@@ -392,14 +435,25 @@ impl Keep for Postgres {
         }
         // What was lifted comes back as it was a moment ago, or as it was at the checkpoint.
         let own: Vec<&Object> = lifted.iter().filter(|o| !last.iter().any(|l| is(l, o))).filter(|o| !all || was.contains(o)).collect();
-        self.make(&own.into_iter().chain(last.iter().copied()).collect::<Vec<_>>())?;
+        let lost = lost.into_iter().filter(|o| !lifted.iter().any(|l| is(l, o)));
+        self.make(&own.into_iter().chain(last.iter().copied()).chain(lost).collect::<Vec<_>>())?;
         for o in last.iter().filter(|o| o.sql.starts_with("create materialized")) {
             self.run(&format!("refresh materialized view {}", o.name))?;
         }
         // Triggers can't be switched on again while a link still waits to be checked.
         self.run("set constraints all immediate")?;
-        for t in quiet {
-            self.run(&format!("alter table if exists {t} enable trigger user"))?;
+        for (t, n, state, written) in quiet {
+            // One that was made again has the state that it had at the checkpoint.
+            let t_is = of(&t);
+            let again = made.contains(&t_is) || later.iter().any(|o| o.kind == "trigger" && o.name == format!("{t_is} {written}"));
+            if !again {
+                let how = match state.as_str() {
+                    "A" => "enable always",
+                    "R" => "enable replica",
+                    _ => "enable",
+                };
+                self.run(&format!("alter table {} {how} trigger {}", full(&t), name(&n)))?;
+            }
         }
         Ok(extra)
     }

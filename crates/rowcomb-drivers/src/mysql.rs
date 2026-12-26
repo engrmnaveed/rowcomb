@@ -340,11 +340,24 @@ impl Mysql {
     /// - We never tell the server that we could send several statements at once
     /// - Afterwards the session forgets everything
     pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        let done = self.ask_carefully(question, limit);
+        // Whatever happened, the session forgets it.
+        if !self.line.is_broken() {
+            self.run("rollback")?;
+            self.line.reset()?;
+            self.settle()?;
+        }
+        done
+    }
+    fn ask_carefully(&mut self, question: &str, limit: usize) -> Result<Rows> {
         let question = question.trim().trim_end_matches(';').trim_end();
         if question.is_empty() {
             return Err("There is no question".into());
         }
         let only = "Only questions that read are answered here";
+        // As the server's owner has set it up, so that the answer is the one that others get. The checks need the same, or they would read
+        // another question than the one that runs.
+        self.run("set session sql_mode = @@global.sql_mode")?;
         // Functions that somebody has added to the server itself can do anything. Whoever may see this list may often call them.
         if let Ok(own) = self.texts("select name from mysql.func")
             && let Some(n) = own.first().and_then(|r| r[0].clone())
@@ -368,9 +381,8 @@ impl Mysql {
                 Err(_) => return Err(only.into()),
             }
         }
-        let done = self.limited(|m| {
-            // As the server's owner has set it up, so that the answer is the one that others get.
-            m.run(&format!("set session sql_mode = @@global.sql_mode, time_zone = @@global.time_zone, sql_select_limit = {}", limit + 1))?;
+        self.limited(|m| {
+            m.run(&format!("set session time_zone = @@global.time_zone, sql_select_limit = {}", limit + 1))?;
             m.run("start transaction read only")?;
             let mut rows = vec![];
             let told: Vec<Told> = m.line.ask(question, &mut |told, row| {
@@ -387,13 +399,7 @@ impl Mysql {
                 rows,
                 more,
             })
-        });
-        if !self.line.is_broken() {
-            self.run("rollback")?;
-            self.line.reset()?;
-            self.settle()?;
-        }
-        done
+        })
     }
 }
 
@@ -408,9 +414,15 @@ impl Driver for Mysql {
         edit::check(t, edits)?;
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("", |x| x.kind.as_str());
         let full = self.full(&t.name);
+        if edits.len() > 1 && self.without_steps()?.contains(&t.name) {
+            return Err(format!(
+                "{} is an old kind of table, which writes every row at once. So these can only be written one by one",
+                t.name
+            ));
+        }
         self.run("start transaction")?;
         for e in edits {
-            let mut value = |c: &str, v: &Option<String>| {
+            let mut value = |c: &str, v: &Option<String>, _: bool| {
                 v.as_ref().map_or("null".into(), |v| String::from_utf8_lossy(&literal(v.as_bytes(), kind(c))).into_owned())
             };
             // As text, because a `float` is never equal to what is shown of it.
@@ -434,10 +446,11 @@ impl Driver for Mysql {
         // is allowed.
         let first = statement.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
         let rows_only = ["insert", "update", "delete", "replace", "with"].contains(&first.as_str());
-        if !rows_only {
+        // A table of an old kind writes at once as well, and a trigger can lead there from any other.
+        if !rows_only || !self.without_steps()?.is_empty() {
             return match how {
                 Run::Try => Ok(None),
-                Run::Write(_) => self.line.ask_bytes(statement.as_bytes()).map(|_| None),
+                Run::Write(_) => self.line.ask_bytes(statement.as_bytes()).map(|n| rows_only.then_some(n)),
             };
         }
         self.run("start transaction")?;

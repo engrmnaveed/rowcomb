@@ -23,6 +23,10 @@ pub enum Listener {
 /// Asks who listens. Tests bring their own answers.
 pub trait Listening {
     fn who(&self, port: u16) -> Listener;
+    /// Whether we run in a container ourselves, as in a development container. There, the names of a compose file's services work.
+    fn in_container(&self) -> bool {
+        false
+    }
 }
 
 /// This computer, as it is now.
@@ -101,6 +105,10 @@ fn judge_image(image: &str) -> Listener {
 }
 
 impl Listening for Here {
+    fn in_container(&self) -> bool {
+        static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *KNOWN.get_or_init(|| ["/.dockerenv", "/run/.containerenv"].iter().any(|f| std::path::Path::new(f).exists()))
+    }
     fn who(&self, port: u16) -> Listener {
         let all = listeners::get_all().unwrap_or_default();
         let mut names: Vec<String> = all

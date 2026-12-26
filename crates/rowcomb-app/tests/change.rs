@@ -32,7 +32,7 @@ fn by_hand(app: &App, db: &str, sql: &dyn Fn(&str) -> String) {
     assert_eq!(all(), "1|O'Neill \\ 🍎|\n2|Pear|2.5\n9|Fig|", "{db}");
     let since = done["before"]["id"].as_str().unwrap();
     let keys = ["1", "2", "3", "9"].map(|k| vec![Some(k.to_string())]).to_vec();
-    app.take_back(db, "trees", since, keys).unwrap();
+    app.take_back(db, "trees", since, keys, &done["written"]).unwrap();
     assert_eq!(all(), first, "{db}");
 
     // If one of them can't be done, none is.
@@ -156,7 +156,7 @@ fn with_docker_redis_by_hand() {
         ("b".into(), "0".into(), "1".into())
     );
     let keys = ["tree", "queue", "jobs", "rows"].map(|k| vec![Some(k.to_string())]).to_vec();
-    app.take_back("redis", "keys", done["before"]["id"].as_str().unwrap(), keys).unwrap();
+    app.take_back("redis", "keys", done["before"]["id"].as_str().unwrap(), keys, &done["written"]).unwrap();
     assert_eq!(
         (ask(&["GET", "tree"]), ask(&["TTL", "tree"]), ask(&["LRANGE", "queue", "0", "-1"]), ask(&["DBSIZE"])),
         ("Apple".into(), "-1".into(), "a\nb".into(), "3".into())

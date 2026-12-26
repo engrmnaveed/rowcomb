@@ -14,6 +14,10 @@
 | `aarch64-apple-darwin` | macOS for Intel | No. GitHub is short of these Macs, so the maintainer tries it on theirs |
 | `x86_64-pc-windows-msvc` | Windows | Yes |
 
+## What the maintainer does before
+
+**Somebody who hasn't written the code reviews it,** a person or an agent with a fresh start. They look for ways to lose data, to get past the rules, and to make Rowcomb say something untrue. The first review found twelve faults that every test had missed. Each finding gets a test that fails without its fix.
+
 ## What only the owner does
 
 1. **Decide that there is a release,** and with which number. The number is in `Cargo.toml`, and what people notice is in `CHANGELOG.md`. Both change in a pull request like any other

@@ -164,7 +164,7 @@ pub fn objects(p: &mut Postgres) -> Result<Vec<Object>> {
         (
             "trigger",
             format!(
-                "select format('%s %I', c.oid::regclass, t.tgname), c.oid::regclass::text, pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace where not t.tgisinternal and t.tgparentid = 0 and {} order by t.oid",
+                "select format('%s %I', c.oid::regclass, t.tgname), c.oid::regclass::text, pg_get_triggerdef(t.oid) || case t.tgenabled when 'O' then '' else format('; alter table %s %s trigger %I', c.oid::regclass, case t.tgenabled when 'D' then 'disable' when 'A' then 'enable always' else 'enable replica' end, t.tgname) end from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace where not t.tgisinternal and t.tgparentid = 0 and {} order by t.oid",
                 own("c")
             ),
         ),

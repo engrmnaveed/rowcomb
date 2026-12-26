@@ -1,5 +1,5 @@
 //! The record: what agents and the user did that matters for the data.
-use crate::{App, Result};
+use crate::{App, Result, hide::without_passwords};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -24,40 +24,6 @@ pub fn ago(then: u64) -> String {
         3600..86_400 => of(s / 3600, "hour"),
         _ => of(s / 86_400, "day"),
     }
-}
-
-/// A command without the passwords in it.
-pub fn without_passwords(command: &str) -> String {
-    let mut out = String::new();
-    // `://name:password@`
-    let mut rest = command;
-    while let Some((front, after)) = rest.split_once("://") {
-        out += front;
-        out += "://";
-        let end = after.find(|c: char| c.is_whitespace() || c == '\'' || c == '"').unwrap_or(after.len());
-        let (url, more) = after.split_at(end);
-        match url.rsplit_once('@') {
-            Some((who, host)) if who.contains(':') => out += &format!("{}:…@{host}", who.split(':').next().unwrap_or("")),
-            _ => out += url,
-        }
-        rest = more;
-    }
-    out += rest;
-    // `PGPASSWORD=…`, `--password=…`, `password=…`
-    let mut done = String::new();
-    let mut rest = out.as_str();
-    while let Some(i) = rest.to_lowercase().find("password=").or(rest.to_lowercase().find("pwd=")).filter(|i| rest.is_char_boundary(*i)) {
-        let Some(at) = rest[i..].find('=').map(|e| i + e + 1) else { break };
-        done += &rest[..at];
-        done += "…";
-        let value = &rest[at..];
-        let quote = value.chars().next().filter(|c| "\"'".contains(*c));
-        rest = match quote {
-            Some(q) => value[1..].split_once(q).map_or("", |v| v.1),
-            None => &value[value.find(|c: char| c.is_whitespace() || c == ';' || c == '\'' || c == '"').unwrap_or(value.len())..],
-        };
-    }
-    done + rest
 }
 
 impl App {

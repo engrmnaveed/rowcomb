@@ -1,6 +1,6 @@
 //! Real MySQL and MariaDB servers are changed at random, and their own programs say what is true.
 use rowcomb_drivers::{Way, mysql::Mysql};
-use rowcomb_memory::{Changes, Kind, Store, What};
+use rowcomb_memory::{Changes, Copy, Kind, Store, What};
 use rowcomb_reach::address::Address;
 use rowcomb_testing::Container;
 use std::collections::BTreeMap;
@@ -112,10 +112,10 @@ impl Orchard<'_> {
     fn back(&self, what: &What) -> Result<(), String> {
         let seen = self.changes().seen;
         let seen = if *what == What::Everything { Some(seen.as_str()) } else { None };
-        self.store.roll_back(&mut self.db(), &self.store.start().unwrap(), what, seen, false).map(|_| ())
+        self.store.roll_back(&mut self.db(), &self.store.start().unwrap(), what, seen).map(|_| ())
     }
     fn take(&self) {
-        self.store.take(&mut self.db(), Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
+        self.store.take(&mut self.db(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
     }
 }
 

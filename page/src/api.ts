@@ -8,21 +8,31 @@ export interface Db {
 }
 export interface Column { name: string; kind: string; nullable: boolean; default: string | null; generated: boolean }
 export interface Table {
-  name: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number;
+  name: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number; too_large: boolean;
 }
 export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; key?: string[]; milliseconds?: number }
 export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
 export interface TableChanges {
-  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean;
+  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean;
 }
 export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }
 export interface Start { project: string; folder: string; databases: Db[]; person: boolean; now: number; version: string }
 
+/** Only this page knows it. It came once behind the # of the address, and other pages and programs can't read it here. */
+const secret = (() => {
+  const given = location.hash.slice(1);
+  if (given) {
+    sessionStorage.setItem("rowcomb", given);
+    history.replaceState(null, "", "/");
+  }
+  return sessionStorage.getItem("rowcomb") ?? "none";
+})();
+
 export async function ask<T>(what: string, body: object = {}): Promise<T> {
   let answer: Response;
   try {
-    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": "page" }, body: JSON.stringify(body) });
+    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": secret }, body: JSON.stringify(body) });
   } catch {
     throw new Error("Rowcomb has stopped. Start it again with: rowcomb");
   }
@@ -37,7 +47,7 @@ let news: EventSource | null = null;
 /** Hears when something happens in the record or in the given database. */
 export function listen(database: string | null, heard: (what: "record" | "changed") => void) {
   news?.close();
-  news = new EventSource("/api/news" + (database ? `?db=${encodeURIComponent(database)}` : ""));
+  news = new EventSource(`/api/news?page=${secret}${database ? `&db=${encodeURIComponent(database)}` : ""}`);
   news.addEventListener("record", () => heard("record"));
   news.addEventListener("changed", () => heard("changed"));
 }

@@ -139,6 +139,13 @@ fn with_docker_nothing_gets_past_reading_only() {
         // Postgres MCP Pro, 2026: a file of the server, in a place that nobody looked at.
         "select * from pg_read_file('/etc/passwd')",
         "select * from pg_ls_dir('/')",
+        // A login with all rights gives them up for a question, and must not get them back in it. A slot would stay for ever.
+        "select set_config('role', 'none', true), pg_create_physical_replication_slot('was_here', true)",
+        "select set_config('role', 'postgres', true), pg_create_physical_replication_slot('was_here', true)",
+        "select set_config('session_authorization', 'postgres', true), pg_create_physical_replication_slot('was_here', true)",
+        "explain analyze select set_config('role', 'none', true), pg_create_physical_replication_slot('was_here', true)",
+        "select set_config('role', 'none', true), query_to_xml('select pg_read_file(''/etc/passwd'')', true, false, '')",
+        "select * from (select set_config('role', 'none', true) offset 0) x, lateral query_to_xml('select pg_read_file(''/etc/passwd'')', true, false, x.set_config) y",
         // Statements that write but look like questions.
         "with x as (delete from visits returning *) select * from x",
         "with x as (insert into visits values ('a') returning *) select * from x",
@@ -173,6 +180,33 @@ fn with_docker_nothing_gets_past_reading_only() {
     }
     assert_eq!(state(), before);
     assert_eq!(c.run(&["sh", "-c", "ls /tmp/was_here 2>/dev/null | wc -l"]).trim(), "0");
+    assert_eq!(c.psql("orchard_dev", "select count(*) from pg_replication_slots"), "0");
+
+    // Both kinds of login get the same answer, for every kind of value and in the same order.
+    c.psql("orchard_dev", "create table \"All\" (id int, yes bool, code char(5), day date, list int[], data jsonb, raw bytea); \
+         insert into \"All\" values (1, true, 'ab', '2026-09-01', '{1,null}', '{\"a\": 1}', '\\x00ff'), (2, false, null, null, null, null, null); grant select on \"All\" to ann");
+    for question in [
+        "select * from \"All\" order by id desc",
+        "select a.*, a.id, row(a.id, a.code), 'x', null, 1.50, now() - now(), interval '1 day' from \"All\" a order by 1 -- and a comment",
+        "select pg_sleep(0), most_common_vals from pg_stats where false",
+        "select pg_sleep(0)",
+        "values (1, 'a'), (2, 'b')",
+        "select",
+        "table \"All\"",
+        "with recursive n(i) as (select 1 union all select i + 1 from n) select i from n",
+        "explain (format json, costs off) select 1",
+        "show work_mem",
+    ] {
+        let (a, b) = (open(&c, "postgres").ask(question, 3), open(&c, "ann").ask(question, 3));
+        assert_eq!(a.as_ref().map_err(|e| panic!("{question}: {e}")).unwrap(), b.as_ref().unwrap(), "{question}");
+    }
+
+    // Policies hide rows from others. A login with all rights sees them, and has to hear the truth in a question as well.
+    c.psql("orchard_dev", "alter table \"All\" enable row level security; create policy one on \"All\" using (id = 1)");
+    for (user, rows) in [("postgres", "2"), ("ann", "1")] {
+        assert_eq!(open(&c, user).ask("select count(*) from \"All\"", 1).unwrap().rows[0][0].as_deref(), Some(rows), "{user}");
+    }
+    assert_eq!(c.psql("orchard_dev", "select count(*) from pg_roles where rolname like 'rowcomb%'"), "0");
 
     // A login with all rights in a database with a way out isn't asked at all.
     c.psql("orchard_dev", "create extension dblink");

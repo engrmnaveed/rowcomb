@@ -63,16 +63,36 @@ impl App {
         let t = self.find_table(&db.tables()?, table)?;
         let before = self.take(&d, Kind::Command, &format!("Before a change by hand in {}", t.shown()), false, &mut |_, _, _| {})?;
         db.change(&t, edits)?;
+        drop(db);
         self.note("changed by hand", Some(&d.name), None, &format!("{} of {}", plural(edits.len() as u64), t.shown()));
-        Ok(json!({"version": VERSION, "database": d.name, "table": t.shown(), "changed": edits.len(), "before": about(&before)}))
+        // What the rows are now, so that taking this back writes over nobody. Without it, that is refused.
+        let written = self.rows_since(&d, &t.shown(), &before.id).map(|r| r.0).unwrap_or_default();
+        Ok(
+            json!({"version": VERSION, "database": d.name, "table": t.shown(), "changed": edits.len(), "before": about(&before), "written": written}),
+        )
+    }
+
+    /// Every row of a table that is different since a checkpoint, by its key, with a short name for what is in it now. The second part names
+    /// all changes together.
+    fn rows_since(&self, d: &Database, table: &str, since: &str) -> Result<(serde_json::Map<String, Value>, String)> {
+        const MOST: usize = 10_000;
+        let (_, changes) = self.changes_of(d, Some(table), Some(since), MOST)?;
+        let rows = changes.tables.iter().filter(|t| !t.too_large).flat_map(|t| &t.rows);
+        Ok((rows.map(|r| (json!(r.key).to_string(), json!(crate::short_name(&json!(r.now).to_string())))).collect(), changes.seen))
+    }
+
+    /// The tables that a checkpoint leaves out. What is written there can't be taken back, and people have to know that before.
+    fn too_large(&self, db: &mut crate::Open) -> Result<Vec<String>> {
+        Ok(db.tables()?.iter().filter(|t| t.holds_rows() && t.bytes > self.large_from).map(|t| t.shown()).collect())
     }
 
     /// How many rows a statement would change. Nothing stays changed.
     pub fn try_change(&self, name: &str, statement: &str) -> Result<Value> {
         let d = self.fresh(name)?;
         self.may_change(&d)?;
-        let rows = self.open(&d)?.run_one(statement, Run::Try)?;
-        Ok(json!({"version": VERSION, "database": d.name, "rows": rows}))
+        let mut db = self.open(&d)?;
+        let rows = db.run_one(statement, Run::Try)?;
+        Ok(json!({"version": VERSION, "database": d.name, "rows": rows, "too_large": self.too_large(&mut db)?}))
     }
 
     /// Runs a statement for real, after a checkpoint. `seen` is what `try_change` said.
@@ -110,10 +130,18 @@ impl App {
                 return Ok(crate::data::grid(&r));
             }
             let rows = db.run_one(statement, Run::Try)?;
+            let large = if careful { vec![] } else { self.too_large(&mut db)? };
+            let but = if large.is_empty() {
+                String::new()
+            } else {
+                format!("Too large for the checkpoint, so nothing can be taken back there: {}.\n", large.join(", "))
+            };
             let sure = match rows {
                 Some(0) => return Ok("It would change no row, so nothing was written".into()),
-                Some(n) => (format!("This changes {}. Type {n} to write it: ", plural(n)), n.to_string()),
-                None => (format!("{} can't try this without doing it. Type {} to do it: ", d.address.kind.word(), d.name), d.name.clone()),
+                Some(n) => (format!("{but}This changes {}. Type {n} to write it: ", plural(n)), n.to_string()),
+                None => {
+                    (format!("{but}{} can't try this without doing it. Type {} to do it: ", d.address.kind.word(), d.name), d.name.clone())
+                }
             };
             if person.ask(&sure.0).is_none_or(|t| t.trim() != sure.1) {
                 return Ok("Nothing was written".into());
@@ -151,10 +179,19 @@ impl App {
         Ok(Answer { json: json!({"version": VERSION, "database": d.name, "written": written}), text: last })
     }
 
-    /// Takes back rows that were changed by hand a moment ago, if nobody has changed them since.
-    pub fn take_back(&self, name: &str, table: &str, since: &str, keys: Vec<Vec<Option<String>>>) -> Result<Value> {
+    /// Takes back rows that were changed by hand a moment ago, if nobody has changed them since. `written` is what `edit` has said about them.
+    pub fn take_back(&self, name: &str, table: &str, since: &str, keys: Vec<Vec<Option<String>>>, written: &Value) -> Result<Value> {
         let d = self.fresh(name)?;
         let c = self.store(&d).all().into_iter().find(|c| c.id == since).ok_or("This checkpoint is gone")?;
-        self.roll_back(&d, &c, &What::Rows(table.into(), keys), None)
+        let (now, seen) = self.rows_since(&d, table, since)?;
+        for k in &keys {
+            let k = json!(k).to_string();
+            if now.get(&k).is_none_or(|n| written[&k] != *n) {
+                return Err(
+                    "Somebody has changed one of these rows since you wrote it, so nothing was taken back. Look at the changes".into()
+                );
+            }
+        }
+        self.roll_back(&d, &c, &What::Rows(table.into(), keys), Some(&seen))
     }
 }

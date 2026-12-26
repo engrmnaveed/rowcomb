@@ -184,6 +184,27 @@ fn with_docker_questions_to_mysql_can_only_read() {
                 c.mysql_ask("orchard", "select @@global.sql_mode")
             );
         }
+        // How quotes and backslashes are read is a setting. A question must not be checked with one setting and run with another.
+        let folder = if image.starts_with("mysql") { "/var/lib/mysql-files" } else { "/tmp" };
+        let mode = c.mysql_ask("orchard", "select @@global.sql_mode");
+        for new in ["", "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES", "ANSI_QUOTES,NO_BACKSLASH_ESCAPES"] {
+            c.mysql_ask("orchard", &format!("set global sql_mode = '{new}'"));
+            let mut db = open(c, &Way::default()).unwrap();
+            for (i, a) in [
+                "select 1 as \"a\\\" into outfile 'FILE' -- \"",
+                "select 'a\\' into outfile 'FILE' -- '",
+                "select \"a\\\" into outfile 'FILE' -- \"",
+                "select 'a' as \"b\" into outfile 'FILE'",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let _ = db.ask(&a.replace("FILE", &format!("{folder}/was_here_{i}")), 10);
+            }
+            assert_eq!(c.run(&["sh", "-c", &format!("ls {folder} | grep was_here || true")]).trim(), "", "{image} with {new}");
+            assert_eq!(db.ask("select 1", 10).unwrap().rows.len(), 1, "{image} with {new}");
+        }
+        c.mysql_ask("orchard", &format!("set global sql_mode = '{mode}'"));
         assert_eq!(truth(), before, "{image}");
         assert_eq!(c.run(&["sh", "-c", "ls /tmp /var/lib/mysql/x /var/lib/mysql/orchard/x 2>/dev/null | grep -c '^x$' || true"]), "0");
 

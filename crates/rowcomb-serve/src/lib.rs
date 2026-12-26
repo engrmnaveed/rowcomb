@@ -42,8 +42,8 @@ pub struct Server {
     key: String,
     /// Links that work once, and whom each is for.
     links: Mutex<BTreeMap<String, Who>>,
-    /// Pages that came through a link.
-    sessions: Mutex<BTreeMap<String, Who>>,
+    /// Pages that came through a link, by their cookie, with a second secret that never is in a cookie.
+    sessions: Mutex<BTreeMap<String, (String, Who)>>,
     connections: AtomicUsize,
     /// Pages that are open now.
     pub(crate) pages: AtomicUsize,
@@ -219,20 +219,22 @@ impl Server {
             let Some(who) = self.links.lock().unwrap().remove(token) else {
                 return no("This link was used already. Run rowcomb again for a new one.");
             };
-            let Ok(session) = secret() else { return Ok(Response::text(500, "No random numbers")) };
-            self.sessions.lock().unwrap().insert(session.clone(), who);
+            let (Ok(session), Ok(page)) = (secret(), secret()) else { return Ok(Response::text(500, "No random numbers")) };
+            self.sessions.lock().unwrap().insert(session.clone(), (page.clone(), who));
             let mut go = Response::text(303, "");
-            go.more = vec![("Location", "/".into()), ("Set-Cookie", format!("{cookie}={session}; HttpOnly; SameSite=Strict; Path=/"))];
+            // What stands after the # is never sent anywhere. The page keeps it for itself and takes it out of the address.
+            go.more =
+                vec![("Location", format!("/#{page}")), ("Set-Cookie", format!("{cookie}={session}; HttpOnly; SameSite=Strict; Path=/"))];
             return Ok(go);
         }
-        let who = r.cookie(&cookie).and_then(|c| self.sessions.lock().unwrap().iter().find(|s| same(s.0, c)).map(|s| *s.1));
+        let who = r.cookie(&cookie).and_then(|c| self.sessions.lock().unwrap().iter().find(|s| same(s.0, c)).map(|s| s.1.clone()));
         if let Some((_, kind, body)) = FILES.iter().find(|f| f.0 == r.path).filter(|_| ["GET", "HEAD"].contains(&r.method.as_str())) {
             if who.is_none() && r.path == "/" {
                 return no("Open this page with the link that rowcomb prints. Run rowcomb in your project's folder.");
             }
             return Ok(Response::new(200, kind, *body));
         }
-        let Some(who) = who else { return no("Open this page with the link that rowcomb prints.") };
+        let Some((page, who)) = who else { return no("Open this page with the link that rowcomb prints.") };
         // Our own page says so itself, and no other page can make it say so.
         let from = r.header("origin");
         let elsewhere =
@@ -240,14 +242,20 @@ impl Server {
         if elsewhere {
             return no("This came from another page");
         }
+        // Browsers send a cookie to every port of this computer, so another program here can know it. It can't know this.
+        let lost = "This page has lost its secret. Run rowcomb again in your project's folder for a new link.";
         if r.path == "/api/news" && r.method == "GET" {
-            return Err(());
+            // A browser can't send a header with this one.
+            return if r.query.get("page").is_some_and(|p| same(p, &page)) { Err(()) } else { no(lost) };
         }
         if !r.path.starts_with("/api/") {
             return Ok(Response::text(404, "There is nothing here"));
         }
-        if r.method != "POST" || r.header("x-rowcomb") != "page" {
+        if r.method != "POST" || r.header("x-rowcomb").is_empty() {
             return no("Only Rowcomb's own page may ask this");
+        }
+        if !same(r.header("x-rowcomb"), &page) {
+            return no(lost);
         }
         let body: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
         let busy = Counted::new(&self.busy);
