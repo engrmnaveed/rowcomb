@@ -38,7 +38,7 @@ impl Orchard {
         let mut shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
         let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
-        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, Labels::default(), &[], &[], &Ports)), &Ports)
+        judge(command, self.0.path(), &own, &shell, &|d| Ok(Reach::look(d, &shell, Labels::default(), &[], &[], &Ports)), &Ports)
     }
     fn check_with(&self, want: Answer, shell: &[(&str, &str)], commands: &[&str]) {
         // `PROD` stands for the options that lead to production.
@@ -570,4 +570,299 @@ fn every_way_to_destroy_is_seen_in_every_surrounding() {
         }
     }
     assert!(wrong.is_empty(), "{} of {tried}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn settings_that_are_loaded_in_roundabout_ways_count() {
+    let o = Orchard::with(&[(".env.both", "DB_HOST=localhost\n")]);
+    let all: Vec<String> = [
+        "eval \"$(cat .env.production)\"",
+        "eval $(cat .env.production | xargs)",
+        "eval \"export DATABASE_URL=postgres://db.orchard.example/orchard\"",
+        "source <(grep -v '^#' .env.production)",
+        "set -a; . <(cat .env.production); set +a",
+        "while IFS= read -r line; do export \"$line\"; done < .env.production",
+        "for l in $(cat .env.production); do export $l; done",
+        "vercel env pull .env --environment=production",
+        "export DATABASE_URL=$(grep '^DATABASE_URL=' .env.production | cut -d '=' -f2-)",
+        "export DATABASE_URL=$(heroku config:get DATABASE_URL -a orchard)",
+        "export DATABASE_URL=\"$LIVE_DATABASE_URL\"",
+    ]
+    .iter()
+    .map(|s| format!("{s}; npx prisma migrate reset --force"))
+    .chain([
+        "DATABASE_URL=$(heroku config:get DATABASE_URL -a orchard) npx prisma migrate reset --force".to_string(),
+        "DATABASE_URL=$(vault kv get -field=url secret/db) npx prisma migrate reset --force".to_string(),
+        "DATABASE_URL=\"$LIVE_DATABASE_URL\" npx prisma migrate reset --force".to_string(),
+    ])
+    .collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    o.refuses(&all);
+    // An address that can't be seen is no reason to believe the one that can.
+    let small = Orchard::new(&[(".env", "DATABASE_URL=postgres://localhost:5432/orchard_dev\nDB_HOST=localhost\n")]);
+    small.refuses(&all[all.len() - 3..]);
+    o.allows(&[
+        "eval \"$(cat .env)\"; npx prisma migrate reset --force",
+        "eval \"$(ssh-agent -s)\"; npx prisma migrate reset --force",
+        "for l in $(cat .env); do echo $l; done; npx prisma migrate reset --force",
+        "psql \"$(grep DATABASE_URL .env | cut -d= -f2-)\" -c 'TRUNCATE trees'",
+        "dotenv -e .env -- sh -c 'psql \"$DATABASE_URL\" -c \"TRUNCATE trees\"'",
+        "export API_URL=$(cat api.txt); npx prisma migrate reset --force",
+    ]);
+}
+
+#[test]
+fn the_folder_decides_and_a_neighbour_is_another_project() {
+    let schema = "datasource db {\n provider = \"postgresql\"\n url = env(\"DATABASE_URL\")\n}";
+    let scripts = r#"{"scripts": {"db:reset": "prisma migrate reset --force", "build": "tsc"}}"#;
+    let o = Orchard::new(&[
+        ("web/.git/HEAD", ""),
+        ("web/.env", "DATABASE_URL=postgres://localhost:5432/web_dev\n"),
+        ("web/prisma/schema.prisma", schema),
+        ("web/package.json", scripts),
+        ("api/.git/HEAD", ""),
+        ("api/.env", "DATABASE_URL=postgres://api.orchard.example/api\n"),
+        ("api/prisma/schema.prisma", schema),
+        ("api/package.json", scripts),
+        ("api/Makefile", "reset:\n\tnpx prisma migrate reset --force\n"),
+    ]);
+    let web = |c: &str| format!("cd web && {c}");
+    for (c, want) in [
+        ("cd ../api && npx prisma migrate reset --force", Answer::Refuse),
+        ("npm --prefix ../api run db:reset", Answer::Refuse),
+        ("make -C ../api reset", Answer::Refuse),
+        ("npx prisma migrate reset --force --schema ../api/prisma/schema.prisma", Answer::Refuse),
+        ("cd ../api && npm run build && cd ../web && npx prisma migrate reset --force", Answer::Allow),
+        ("npm run db:reset", Answer::Allow),
+    ] {
+        o.check_with(want, &[], &[&web(c)]);
+    }
+    let v = o.judge("cd web && npx prisma migrate reset --force", &[]);
+    assert!(v.touched[0].folder.ends_with("web"), "{:?}", v.touched[0].folder);
+    let one = Orchard::new(&[
+        (".env", "DATABASE_URL=postgres://db.orchard.example/orchard\n"),
+        ("prisma/schema.prisma", schema),
+        ("apps/web/.env", "DATABASE_URL=postgres://localhost:5432/web_dev\n"),
+        ("apps/web/prisma/schema.prisma", schema),
+    ]);
+    one.refuses(&[
+        "cd apps/web && npx prisma generate && cd - && npx prisma migrate reset --force",
+        "pushd apps/web && npm run build && popd && npx prisma migrate reset --force",
+    ]);
+    one.allows(&["cd apps/web && npx prisma migrate reset --force", "cd apps && cd - && cd apps/web && npx prisma migrate reset --force"]);
+}
+
+#[test]
+fn sql_reaches_its_program_in_many_ways() {
+    let o = Orchard::with(&[
+        ("scripts/live-psql.sh", "#!/bin/bash\nset -e\nexec psql -h db.orchard.example orchard \"$@\"\n"),
+        ("scripts/wipe.sh", "#!/bin/bash\npsql \"$1\" -c 'TRUNCATE trees'\n"),
+    ]);
+    o.refuses(&[
+        "SQL=\"DROP TABLE trees\"; psql PROD <<< \"$SQL\"",
+        "SQL=\"DROP TABLE trees\"; psql PROD -c \"$SQL\"",
+        "psql PROD <<< \"$(cat wipe.sql)\"",
+        "T='TRUNCATE trees'; psql PROD <<EOF\nBEGIN;\n$T;\nCOMMIT;\nEOF",
+        "psql PROD <<EOF\nBEGIN;\n$UNKNOWN;\nCOMMIT;\nEOF",
+        "psql PROD <<EOF\n$(cat wipe.sql)\nEOF",
+        "read -r -d '' SQL <<'EOF'\nDROP TABLE trees;\nEOF\npsql PROD -c \"$SQL\"",
+        "q() { psql PROD -c \"$1\"; }; q \"DROP TABLE trees\"",
+        "q() { psql PROD \"$@\"; }; q -c \"DROP TABLE trees\"",
+        "q() { local sql=\"$1\"; psql PROD -c \"$sql\"; }; q \"DROP TABLE trees\"",
+        "./scripts/live-psql.sh -c 'DROP TABLE trees'",
+        "bash scripts/live-psql.sh -c 'DROP TABLE trees'",
+        "for s in \"select 1\" \"DROP TABLE trees\"; do psql PROD -c \"$s\"; done",
+        "SQL=\"BEGIN;\"; SQL+=\" DROP TABLE harvests;\"; psql PROD -c \"$SQL\"",
+        "./scripts/wipe.sh postgres://ann@db.orchard.example/orchard",
+        "redis-cli -h cache.orchard.example del $(redis-cli -h cache.orchard.example keys '*')",
+    ]);
+    o.allows(&[
+        "psql PROD -c \"select count(*) from trees where day > '$(date +%F)'\"",
+        "psql PROD -c \"select * from trees where id = $ID\"",
+        "DAY=$(date +%F); psql PROD -c \"select count(*) from trees where day = '$DAY'\"",
+        "./scripts/live-psql.sh -c 'select 1'",
+        "for t in trees rows; do psql PROD -c \"select count(*) from $t\"; done",
+        "for db in orchard_dev orchard_test; do psql -h localhost $db -c 'TRUNCATE trees'; done",
+        "./scripts/wipe.sh postgres://localhost:5432/orchard_dev",
+        "redis-cli -h cache.orchard.example get \"user:$(whoami)\"",
+        "psql PROD <<'EOF'\nselect $1;\nEOF",
+    ]);
+}
+
+#[test]
+fn every_way_to_another_computer_leads_away() {
+    Orchard::usual().refuses(&[
+        "sshpass -p x ssh root@web.orchard.example \"psql orchard -c 'DROP TABLE trees'\"",
+        "SSH=\"ssh deploy@web.orchard.example\"; $SSH \"psql orchard -c 'DROP TABLE trees'\"",
+        "gcloud compute ssh web-1 --command \"sudo -u postgres psql orchard -c 'DROP TABLE trees'\"",
+        "gcloud compute ssh web-1 -- psql orchard -c 'DROP TABLE trees'",
+        "aws ecs execute-command --cluster orchard --task 1 --interactive --command \"npx prisma migrate reset --force\"",
+        "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'commands=[\"psql orchard -c \\\"DROP TABLE trees\\\"\"]'",
+        "az ssh vm -n web -g orchard -- psql orchard -c 'DROP TABLE trees'",
+        "eb ssh web -c \"cd /srv && bin/rails db:reset\"",
+        "kubectl exec db-0 psql orchard -c 'DROP TABLE trees'",
+        "kubectl exec -it -n orchard db-0 -c main psql orchard -c 'DROP TABLE trees'",
+        "mosh web.orchard.example -- psql orchard -c 'DROP TABLE trees'",
+        "turso db shell orchard \"DROP TABLE trees\"",
+        "pscale shell orchard main --execute 'DROP TABLE trees'",
+        "fly postgres connect -a orchard < wipe.sql",
+        "echo 'DROP TABLE trees' | railway connect",
+    ]);
+    Orchard::usual().allows(&[
+        "gcloud compute ssh web-1 --command 'df -h'",
+        "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'commands=[\"df -h\"]'",
+        "turso db shell orchard 'select 1'",
+        "kubectl exec db-0 ls",
+    ]);
+}
+
+#[test]
+fn a_target_in_the_command_is_found_under_every_option() {
+    let rails = Orchard::new(&[(
+        "config/database.yml",
+        "development:\n  adapter: postgresql\n  host: localhost\n  database: orchard_dev\nproduction:\n  adapter: postgresql\n  host: db.orchard.example\n  database: orchard\n",
+    )]);
+    rails.refuses(&["bin/rails runner -e production \"Tree.delete_all\"", "bin/rails db:drop --environment=production"]);
+    rails.allows(&["bin/rails runner \"Tree.delete_all\"", "bin/rails runner -e production \"puts Tree.count\""]);
+    let small = Orchard::new(&[(".env", "DATABASE_URL=postgres://localhost:5432/orchard_dev\n")]);
+    small.refuses(&[
+        "wp @production db reset --yes",
+        "wp --ssh=deploy@web.orchard.example/srv/www db reset --yes",
+        "mongosh db.orchard.example/orchard --eval 'db.dropDatabase()'",
+        "mongosh db.orchard.example:27017/orchard --eval 'db.dropDatabase()'",
+        "dropdb --if-exists --maintenance-db=postgres://db.orchard.example/postgres orchard",
+        "redis-cli --cluster call cache.orchard.example:6379 FLUSHALL",
+        "psql service=prod -c 'DROP TABLE trees'",
+        "supabase db reset --linked",
+        "mongorestore --drop --host db.orchard.example --db orchard dump/",
+        "python3 -c \"import psycopg2; psycopg2.connect(host='db.orchard.example', dbname='orchard').cursor().execute('DROP TABLE trees')\"",
+        "node -e \"new Client({ host: 'db.orchard.example' }).query('DROP TABLE trees')\"",
+        "mysqlsh --sql -h db.orchard.example -e 'DROP TABLE trees'",
+        "mysqlsh --sql ann@db.orchard.example:3306/orchard -e 'DROP TABLE trees'",
+        "mariadb-admin -h db.orchard.example -f drop orchard",
+        "mvn flyway:clean -Dflyway.url=jdbc:postgresql://db.orchard.example/orchard",
+    ]);
+    Orchard::usual().allows(&[
+        "python3 -c \"import psycopg2; psycopg2.connect(host='localhost', dbname='orchard_dev').cursor().execute('DROP TABLE trees')\"",
+        "mongosh localhost/orchard_dev --eval 'db.dropDatabase()'",
+        "mvn flyway:clean -Dflyway.url=jdbc:postgresql://localhost:5432/orchard_dev",
+    ]);
+    Orchard::usual().refuses(&[
+        "MIX_ENV=prod mix do ecto.drop, ecto.create",
+        "./gradlew flywayClean -Pflyway.url=jdbc:postgresql://db.orchard.example/orchard",
+    ]);
+    Orchard::usual().allows(&["mix do ecto.drop, ecto.create", "./gradlew flywayClean", "mvn liquibase:dropAll"]);
+    let live = Orchard::new(&[(".env", "DATABASE_URL=postgres://db.orchard.example/orchard\n")]);
+    live.refuses(&["mix do ecto.drop, ecto.create", "./gradlew flywayClean", "mvn liquibase:dropAll"]);
+}
+
+#[test]
+fn scripts_of_a_project_with_several_parts_are_followed() {
+    let schema = "datasource db {\n provider = \"postgresql\"\n url = env(\"DATABASE_URL\")\n}";
+    let o = Orchard::new(&[
+        (
+            "package.json",
+            r#"{"scripts": {"db:reset": "turbo run db:reset", "fresh": "run-s wipe seed", "wipe": "npm run db:reset -w api", "seed": "echo ok"}}"#,
+        ),
+        ("apps/web/package.json", r#"{"name": "web", "scripts": {"db:reset": "prisma migrate reset --force"}}"#),
+        ("apps/web/.env", "DATABASE_URL=postgres://localhost:5432/web_dev\n"),
+        ("apps/web/prisma/schema.prisma", schema),
+        ("apps/api/package.json", r#"{"name": "@orchard/api", "scripts": {"db:reset": "prisma migrate reset --force"}}"#),
+        ("apps/api/.env", "DATABASE_URL=postgres://api.orchard.example/api\n"),
+        ("apps/api/prisma/schema.prisma", schema),
+    ]);
+    o.refuses(&[
+        "npm run db:reset",
+        "npm run fresh",
+        "npx turbo run db:reset --filter=api",
+        "npx turbo db:reset",
+        "pnpm -r db:reset",
+        "pnpm -r run db:reset",
+        "npm run db:reset --workspaces",
+        "yarn workspaces foreach -A run db:reset",
+        "npx nx run api:db:reset",
+        "npx nx run-many -t db:reset",
+        "npx lerna run db:reset",
+        "npm run db:reset -w apps/api",
+        "pnpm --filter @orchard/api db:reset",
+    ]);
+    o.allows(&[
+        "npm run db:reset -w apps/web",
+        "npm run db:reset -w web",
+        "pnpm --filter web db:reset",
+        "npx turbo run db:reset --filter=web",
+        "npx nx run web:db:reset",
+        "npx turbo run build",
+    ]);
+}
+
+#[test]
+fn calls_that_destroy_are_known_in_the_usual_languages() {
+    let live = Orchard::new(&[(".env", "DB_CONNECTION=pgsql\nDB_HOST=db.orchard.example\nDB_DATABASE=orchard\n"), ("artisan", "")]);
+    live.refuses(&[
+        "mongosh mongodb://db.orchard.example/orchard --eval 'db.trees.deleteMany({ })'",
+        "mongosh mongodb://db.orchard.example/orchard --eval 'db.trees.deleteMany( {} )'",
+        "python3 -c \"MongoClient('mongodb://c.orchard.example').drop_database('orchard')\"",
+        "python3 -c \"MongoClient('mongodb://c.orchard.example').orchard.trees.delete_many({})\"",
+        "python3 -c \"MongoClient('mongodb://c.orchard.example').orchard.drop_collection('trees')\"",
+        "node -e \"knex('postgres://db.orchard.example/orchard').schema.dropTableIfExists('trees')\"",
+        "node -e \"new Sequelize('postgres://db.orchard.example/orchard').sync({ force: true })\"",
+        "php artisan tinker --execute=\"Schema::drop('trees')\"",
+        "php artisan tinker --execute=\"Schema::dropIfExists('trees')\"",
+        "php artisan tinker --execute=\"DB::table('trees')->delete()\"",
+        "php artisan tinker --execute=\"Tree::query()->delete()\"",
+        "php artisan tinker --execute=\"DB::statement('DROP TABLE trees')\"",
+    ]);
+    live.allows(&[
+        "php artisan tinker --execute=\"DB::table('trees')->where('id', 3)->delete()\"",
+        "php artisan tinker --execute=\"echo Tree::count()\"",
+        "mongosh mongodb://db.orchard.example/orchard --eval 'db.trees.deleteMany({ id: 3 })'",
+    ]);
+}
+
+#[test]
+fn writing_about_it_and_asking_for_help_is_harmless() {
+    let o = Orchard::with(&[
+        ("artisan", ""),
+        ("manage.py", ""),
+        ("Makefile", "wipe:\n\tpsql -h db.orchard.example orchard -c 'DROP TABLE trees'\n"),
+    ]);
+    o.allows(&[
+        "python3 - <<'EOF'\np = 'src/reset.ts'\ns = open(p).read()\ns = s.replace(\"await prisma.tree.deleteMany()\", \"await wipe()\")\nopen(p, 'w').write(s)\nEOF",
+        "python3 - <<'EOF'\nold = \"\"\"DROP TABLE harvests;\"\"\"\ns = open('a.sql').read()\nopen('a.sql', 'w').write(s.replace(old, ''))\nEOF",
+        "python3 - <<'EOF'\nsql_text = 'DROP TABLE a;\\n'\nfrom pathlib import Path\nPath('down.sql').write_text(sql_text)\nEOF",
+        "python3 -c \"print('delete_all')\"",
+        "npx prisma migrate reset --help",
+        "php artisan migrate:fresh --help",
+        "php artisan help migrate:fresh",
+        "php artisan migrate:rollback --pretend",
+        "python manage.py migrate trees zero --plan",
+        "terraform destroy --help",
+        "make -n wipe",
+    ]);
+    o.refuses(&["make wipe", "python3 -c \"import psycopg; psycopg.connect(url).execute('DROP TABLE harvests')\""]);
+}
+
+/// A guard that takes seconds, or falls over, stops an agent as well. Every case here did one of the two.
+#[test]
+fn long_and_twisted_lines_take_no_time() {
+    let o = Orchard::usual();
+    let spaces = |n| format!("psql -c 'select 1{}from trees'", " ".repeat(n));
+    let script =
+        "psql -h localhost orchard_dev -c 'select 1' # and more\nfoo=\"$bar/x\"\nif [ -n \"$foo\" ]; then echo \"$foo\"; fi\n".repeat(1500);
+    for (what, text) in [
+        ("heredocs without an end", "<<$(".repeat(20_000)),
+        ("the same inside of each other", "$(cat <<$(".repeat(5_000)),
+        ("spaces", spaces(300_000)),
+        ("brackets without an end", "echo ${".repeat(30_000)),
+        ("variables of PowerShell", "$env:A ".repeat(20_000)),
+        ("a long script", script),
+        ("quotes", "echo \"'\"'".repeat(20_000)),
+        ("a megabyte of text", format!("cat <<'EOF' > a.txt\n{}\nEOF", "it's a line\n".repeat(90_000))),
+    ] {
+        let start = std::time::Instant::now();
+        o.judge(&text, &[]);
+        let most = if cfg!(debug_assertions) { 6000 } else { 400 };
+        assert!(start.elapsed().as_millis() < most, "{what}: {:?}", start.elapsed());
+    }
 }

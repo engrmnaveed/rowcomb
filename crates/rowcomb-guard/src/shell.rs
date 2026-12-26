@@ -10,6 +10,8 @@ pub struct Plain {
     pub words: Vec<String>,
     /// Text that is given on the standard input, by `<<` or `<<<`.
     pub input: Option<String>,
+    /// Whether the shell leaves that text as it is, because its mark stands in quotes.
+    pub as_it_is: bool,
     /// A file that is read from by `<`.
     pub input_file: Option<String>,
     /// Files that are written to by `>`.
@@ -86,8 +88,8 @@ impl Reader<'_> {
                             self.inner.extend(nested);
                         }
                         match done.iter_mut().find(|p| p.number == asked) {
-                            Some(p) => p.input = Some(text),
-                            None => now.input = Some(text),
+                            Some(p) => (p.input, p.as_it_is) = (Some(text), plain),
+                            None => (now.input, now.as_it_is) = (Some(text), plain),
                         }
                     }
                     end(&mut now, &mut done, &mut self.inner, false, self.deep + brackets);
@@ -138,14 +140,15 @@ impl Reader<'_> {
                     let tabs = self.peek(0) == Some('-');
                     self.at += usize::from(tabs);
                     self.blanks();
-                    let (mark, quoted) = self.word();
+                    let (mark, quoted) = self.mark();
                     waiting.push((mark, tabs, quoted, now.number));
                 }
                 '<' if self.starts("<(") => {
                     self.at += 1;
                     let text = self.bracket();
-                    self.inner.extend(split_in(&text, self.deep + 1));
-                    now.words.push("$(…)".into());
+                    let commands = split_in(&text, self.deep + 1);
+                    now.words.push(printed(&text, &commands));
+                    self.inner.extend(commands);
                 }
                 '<' => {
                     self.at += 1;
@@ -165,7 +168,9 @@ impl Reader<'_> {
                 }
                 _ => {
                     let (word, quoted) = self.word();
+                    // `NAME+=more` keeps its sign, so that whoever reads it can add to what is there.
                     let assigns = word.split_once('=').filter(|(n, _)| {
+                        let n = n.strip_suffix('+').unwrap_or(n);
                         !n.is_empty()
                             && !n.starts_with(|c: char| c.is_ascii_digit())
                             && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -226,6 +231,19 @@ impl Reader<'_> {
         now.output_files.push(file);
     }
 
+    /// The mark behind `<<`. A shell takes it as it stands there, and fills nothing in.
+    fn mark(&mut self) -> (String, bool) {
+        let (mut mark, mut quoted) = (String::new(), false);
+        while let Some(c) = self.peek(0).filter(|c| !" \t\n;&|<>()".contains(*c)) {
+            self.at += 1;
+            match c {
+                '\'' | '"' | '\\' => quoted = true,
+                c => mark.push(c),
+            }
+        }
+        (mark, quoted)
+    }
+
     fn until_line(&mut self, mark: &str, tabs: bool) -> String {
         let mut text = String::new();
         while self.at < self.text.len() {
@@ -257,7 +275,7 @@ impl Reader<'_> {
                 let tabs = self.peek(0) == Some('-');
                 self.at += usize::from(tabs);
                 self.blanks();
-                waiting.push((self.word().0, tabs));
+                waiting.push((self.mark().0, tabs));
                 continue;
             }
             if quote.is_none() && c == '\n' && !waiting.is_empty() {
@@ -378,18 +396,8 @@ impl Reader<'_> {
         } else if self.peek(1) == Some('(') {
             self.at += 1;
             let text = self.bracket();
-            // `$(cat <<'EOF' … EOF)` and `$(cat file)` are ways to write a text. The first can be known, and the second is read later.
             let commands = split_in(&text, self.deep + 1);
-            // `export $(grep -v '^#' .env | xargs)` brings the settings of a file.
-            let is_env = |w: &&String| w.rsplit('/').next().is_some_and(|n| n.starts_with(".env") || n.ends_with(".env"));
-            let env = commands.iter().find_map(|c| c.words.iter().skip(1).chain(&c.input_file).find(is_env)).cloned();
-            match commands.as_slice() {
-                _ if let Some(file) = env => word.push_str(&format!("$(env {file})")),
-                [one] if one.words == ["cat"] && one.input.is_some() => word.push_str(one.input.as_deref().unwrap().trim_end()),
-                [one] if one.words.len() == 2 && one.words[0] == "cat" => word.push_str(&format!("$(cat {})", one.words[1])),
-                _ if let Some(file) = text.trim().strip_prefix('<') => word.push_str(&format!("$(cat {})", file.trim())),
-                _ => word.push_str("$(…)"),
-            }
+            word.push_str(&printed(&text, &commands));
             self.inner.extend(commands);
         } else {
             word.push('$');
@@ -404,6 +412,32 @@ impl Reader<'_> {
                 }
             }
         }
+    }
+}
+
+/// What stands for the output of commands in `$(…)`. `$(cat <<'EOF' … EOF)` is a way to write a text, and that can be known. The text of
+/// `$(cat file)` is read later, and `$(grep NAME .env)` brings the settings of a file, or one of them. Everything else can't be seen.
+fn printed(text: &str, commands: &[Plain]) -> String {
+    let is_env = |w: &&String| w.rsplit('/').next().is_some_and(|n| n.starts_with(".env") || n.ends_with(".env"));
+    let words = || commands.iter().flat_map(|c| c.words.iter().skip(1).chain(&c.input_file));
+    if let Some(file) = words().find(is_env) {
+        let name = |w: &String| {
+            let names = w.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            names
+                .into_iter()
+                .find(|n| n.len() > 3 && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+                .map(String::from)
+        };
+        return match words().find_map(name) {
+            Some(name) => format!("$(env {file} {name})"),
+            None => format!("$(env {file})"),
+        };
+    }
+    match commands {
+        [one] if one.words == ["cat"] && one.input.is_some() => one.input.as_deref().unwrap().trim_end().to_string(),
+        [one] if one.words.len() == 2 && one.words[0] == "cat" => format!("$(cat {})", one.words[1]),
+        _ if let Some(file) = text.trim().strip_prefix('<') => format!("$(cat {})", file.trim()),
+        _ => "$(…)".to_string(),
     }
 }
 

@@ -46,7 +46,8 @@ Everything else runs as if Rowcomb weren't there. It answers within a few millis
 - `DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without a condition, through `psql`, `mysql`, `sqlite3`, `sqlcmd` and others, also from files, pipes and `<<EOF`
 - `FLUSHALL` and `FLUSHDB` for Redis, and `dropDatabase()` and its relatives for MongoDB
 - The commands of Prisma, Drizzle, Rails, Laravel, Django, Alembic, Sequelize, Knex, TypeORM, MikroORM, Entity Framework, Flyway, Liquibase, Supabase, Ecto, Diesel, SQLx, Doctrine and others that reset, drop or roll back
-- The same inside of `npm run`, `make`, `bash -c`, shell scripts, `docker exec` and `dotenv -e`
+- The same inside of `npm run`, `make`, `just`, `composer`, Turborepo, Nx and Lerna, `bash -c`, shell scripts, `docker exec`, `ssh`, `kubectl exec` and `dotenv -e`
+- Settings that a command brings along, such as `export $(cat .env.production | xargs)`, and another folder, such as `cd ../api && …`
 
 ## What it can't do
 

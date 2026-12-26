@@ -70,7 +70,8 @@ const MYSQL: [&str; 24] = [
     "--ssl-mode",
     "--default-auth",
 ];
-const REDIS: [&str; 14] = [
+const REDIS: [&str; 15] = [
+    "--cluster",
     "--host",
     "--port",
     "--user",
@@ -122,6 +123,12 @@ fn read(name: &str, all: &[String]) -> Option<(Kind, Options)> {
             let all: Vec<String> = all.iter().filter(|w| plain(w)).cloned().collect();
             (Kind::MySql, Options::read(&all, &[&["-h", "-P", "-u", "-D", "-e", "-S"][..], &MYSQL].concat()))
         }
+        "mysqlsh" => {
+            let plain = |w: &String| !(w.starts_with("-p") && w.len() > 2);
+            let all: Vec<String> = all.iter().filter(|w| plain(w)).cloned().collect();
+            let long = ["--host", "--port", "--user", "--schema", "--execute", "--file", "--uri", "--socket"];
+            (Kind::MySql, Options::read(&all, &[&["-h", "-P", "-u", "-D", "-e", "-f", "-S"][..], &long].concat()))
+        }
         "sqlite3" | "litecli" => {
             (Kind::Sqlite, Options::plain(all, &["-cmd", "-init", "-separator", "-newline", "-nullvalue", "-maxsize", "-mmap", "-vfs"]))
         }
@@ -143,8 +150,15 @@ impl Walk<'_> {
     pub(super) fn clients(&mut self, name: &str, rest: &[String], input: Option<String>, around: &Around) {
         let all: Vec<String> = rest.iter().map(|w| self.word(w, around)).collect();
         let Some((kind, o)) = read(name, &all) else { return };
+        // `"$@"` in a function, whose words come from somewhere else.
+        let passed_on = all.iter().any(|w| w == "$@" || w == "$*");
         let file = |f: &str| self.file(&self.path(f, around), around).unwrap_or(UNSEEN.into());
         let mut alone = o.alone.clone();
+        // `redis-cli --cluster call host:port FLUSHALL`
+        let mut cluster = None;
+        if o.value(&["--cluster"]).is_some() && !alone.is_empty() {
+            cluster = Some(alone.remove(0));
+        }
         // What it is asked to do: in the command, in files, or on its input.
         let mut texts = if name == "pg_restore" {
             // What stands alone is the backup, and without a database it only prints.
@@ -193,23 +207,29 @@ impl Walk<'_> {
         // The names of the keys come from somewhere else, usually from a list of all of them.
         if kind == Kind::Redis
             && what.is_none()
-            && texts.last().is_some_and(|t| ["del", "unlink"].contains(&t.trim().to_lowercase().as_str()))
+            && texts.last().is_some_and(|t| {
+                let t = t.trim().to_lowercase();
+                ["del", "unlink"].contains(&t.as_str()) || t.starts_with("del $(") || t.starts_with("unlink $(")
+            })
         {
             what = Some("delete many keys".into());
         }
         // `destroys` finds nothing in a text that nobody can see. Then the target decides whether that is fine.
-        if what.is_none() && texts.iter().any(|t| t.contains(UNSEEN)) {
+        if what.is_none() && (passed_on || texts.iter().any(|t| sql::begins_unseen(t))) {
             what = Some(CANT_SEE.into());
         }
         let Some(what) = what else { return };
 
         let given = o
-            .value(&["-d", "--dbname", "--database", "-D", "--url"])
+            .value(&["-d", "--dbname", "--database", "-D", "--url", "--uri", "--schema"])
             .filter(|_| kind != Kind::Mongo && kind != Kind::Redis)
             .or(alone.first().cloned())
             .or(o.value(&["-u"]).filter(|_| kind == Kind::Redis));
         let mut host = o.value(&["-h", "--host", "-S", "--socket", "-s"]);
         let mut port = o.value(if kind == Kind::MySql { &["-P", "--port"] } else { &["-p", "--port"] });
+        if let Some((h, p)) = cluster.as_deref().and_then(|c| c.rsplit_once(':')) {
+            (host, port) = (Some(h.to_string()), Some(p.to_string()));
+        }
         if kind == Kind::MySql {
             // These files hold what the options would say.
             if o.value(&["--login-path"]).is_some() {
@@ -228,6 +248,11 @@ impl Walk<'_> {
         }
         let aim = match given {
             Some(a) if a.contains("://") => Aim::Address(a),
+            // `mongosh host:port/database`, and `mysqlsh user@host:port/database`
+            Some(a) if host.is_none() && (kind == Kind::Mongo && a.contains(['/', '.']) || name == "mysqlsh" && a.contains('@')) => {
+                let word = if kind == Kind::Mongo { "mongodb" } else { "mysql" };
+                Aim::Address(format!("{word}://{a}"))
+            }
             Some(a) if kind == Kind::Postgres && a.contains('=') => conninfo(&a, host, port),
             Some(a) if kind == Kind::Sqlite => {
                 Aim::Parts { kind, host: None, port: None, database: self.path(&a, around).to_string_lossy().into_owned() }
@@ -266,7 +291,7 @@ pub(super) fn conninfo(text: &str, host: Option<String>, port: Option<String>) -
     let parts: BTreeMap<_, _> = text.split_whitespace().filter_map(|p| p.split_once('=')).collect();
     let of = |n: &str| parts.get(n).map(|v| v.trim_matches('\'').to_string());
     if parts.contains_key("service") {
-        return Aim::Nothing("It uses a service that is defined somewhere else.".into());
+        return Aim::Hidden("It uses a service that is defined somewhere else.".into());
     }
     Aim::Parts {
         kind: Kind::Postgres,

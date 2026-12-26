@@ -20,9 +20,14 @@ fn statements(text: &str, escapes: bool) -> Vec<Statement> {
         now.deep.push(deep);
     };
     let word_at = |i: usize| c[i..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect::<String>().to_uppercase();
+    // Whether nothing but space stands before this place in its line.
+    let (mut begins, mut seen) = (true, 0);
     while i < c.len() {
         let two = |a, b| c[i] == a && c.get(i + 1) == Some(&b);
-        let begins = c[..i].iter().rev().take_while(|c| **c != '\n').all(|c| c.is_whitespace());
+        for x in &c[seen..i] {
+            begins = *x == '\n' || begins && x.is_whitespace();
+        }
+        seen = i;
         if two('-', '-') || c[i] == '#' && c.get(i + 1).is_none_or(|n| *n == ' ') {
             while i < c.len() && c[i] != '\n' {
                 i += 1;
@@ -223,39 +228,62 @@ pub const EVERY_REDIS: &str = "empty every Redis database of the server";
 
 /// Commands of Redis and MongoDB, and calls in code, that destroy everything.
 pub fn destroys_other(text: &str) -> Option<String> {
-    let plain: String = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    // `delete_many({ })`, `deleteMany( {} )` and `DELETEMANY({})` are the same.
+    let plain: String = text.chars().filter(|c| !c.is_whitespace() && *c != '_').flat_map(char::to_lowercase).collect();
     let has = |all: &[&str]| all.iter().any(|w| plain.contains(w));
-    if has(&["flushall"]) {
+    // Names without a bracket have to stand alone. `deleteAllowed` isn't one of them.
+    let words = text.replace('_', "").to_lowercase();
+    let says = |all: &[&str]| words.split(|c: char| !c.is_alphanumeric()).any(|w| all.contains(&w));
+    if says(&["flushall"]) {
         return Some(EVERY_REDIS.into());
     }
-    if has(&["flushdb"]) {
+    if says(&["flushdb"]) {
         return Some("empty a whole Redis database".into());
     }
     if has(&["dropdatabase(", "dropdatabase\""]) {
         return Some("drop a whole database".into());
     }
-    if has(&[".drop()", "dropcollection(", "droptable(", "drop_all(", "dropschema(", "dropalltables"]) {
+    let drops = [
+        ".drop()",
+        "dropcollection(",
+        "droptable(",
+        "droptableifexists(",
+        "dropall(",
+        "dropschema(",
+        "schema::drop(",
+        "schema::dropifexists(",
+        "sync({force:true",
+    ];
+    if has(&drops) || says(&["dropalltables"]) {
         return Some("drop tables or collections".into());
     }
-    if has(&[
+    let empties = [
         "deletemany({})",
         "deletemany()",
         ".remove({})",
-        "delete_all",
-        "destroy_all",
         "objects.all().delete()",
         // `f.truncate()` cuts off a file.
         "::truncate(",
         "->truncate(",
         ").truncate(",
-    ]) {
+    ];
+    // `DB::table('trees')->delete()`, without a condition.
+    let whole = |s: &str| s.contains("->delete()") && (s.contains("table(") || s.contains("::query()")) && !s.contains("where");
+    if has(&empties) || says(&["deleteall", "destroyall"]) || plain.split(';').any(whole) {
         return Some("delete every row of a table".into());
     }
     None
 }
 
-/// The texts in a piece of code that could be questions. Those that are only searched for, replaced, printed or written aren't among them.
-pub fn texts_in_code(code: &str) -> Vec<String> {
+/// Whether a text begins a statement with something that only the shell knows, such as `$SQL` or `$(…)`. In the middle of a statement it is
+/// a value, and that destroys nothing.
+pub fn begins_unseen(text: &str) -> bool {
+    text.split([';', '\n']).any(|s| s.trim_start().strip_prefix('$').is_some_and(|r| r.starts_with(|c: char| c != '$' && c != ' ')))
+}
+
+/// The texts in a piece of code that could be questions, and the code without its texts. Texts that are only searched for, replaced, printed
+/// or written aren't among them.
+pub fn texts_in_code(code: &str) -> (Vec<String>, String) {
     const ONLY_TEXT: [&str; 26] = [
         "replace",
         "replaceall",
@@ -284,6 +312,7 @@ pub fn texts_in_code(code: &str) -> Vec<String> {
         "write_text",
         "count",
     ];
+    let mut outside = String::new();
     let c: Vec<char> = code.chars().collect();
     let (mut found, mut calls, mut i) = (vec![], Vec::<String>::new(), 0);
     let mut name = String::new();
@@ -304,6 +333,7 @@ pub fn texts_in_code(code: &str) -> Vec<String> {
                 }
                 i += step;
                 name.clear();
+                outside.push_str("''");
                 continue;
             }
             '(' => calls.push(std::mem::take(&mut name)),
@@ -312,9 +342,10 @@ pub fn texts_in_code(code: &str) -> Vec<String> {
             x if x.is_whitespace() => {}
             _ => name.clear(),
         }
+        outside.push(c[i]);
         i += 1;
     }
-    found
+    (found, outside)
 }
 
 #[cfg(test)]
@@ -380,7 +411,7 @@ mod tests {
             "Tree.delete_all",
             "Tree::truncate()",
         ] {
-            assert!(destroys_other(&text.replace("{ }", "{}")).is_some(), "{text}");
+            assert!(destroys_other(text).is_some(), "{text}");
         }
         for text in ["GET trees", "db.trees.find({})", "db.trees.deleteMany({row: 3})", "Tree.where(row: 3).count"] {
             assert_eq!(destroys_other(text), None, "{text}");

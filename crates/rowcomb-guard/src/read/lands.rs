@@ -4,6 +4,7 @@ use crate::Landing;
 use rowcomb_reach::{
     Database, Reach,
     address::{Address, At, Kind, is_this_computer},
+    labels::Label,
     listening::Listening,
     project::{Tool, databases_in, is_sqlite, stage_of},
     text::{Vars, env_file, fill},
@@ -165,6 +166,15 @@ impl Hit {
         self.around.env_files.iter().rev().find_map(one).map(|v| v.value)
     }
 
+    /// The folder whose project this is about. A command can go to the project next door, or name a file there.
+    pub fn folder(&self) -> PathBuf {
+        let named = match &self.aim {
+            Aim::Tool { file: Some(f), .. } => Some(self.around.dir.join(f)).filter(|p| p.is_file()),
+            _ => None,
+        };
+        named.and_then(|p| Some(plain_path(&p).parent()?.to_path_buf())).unwrap_or(self.around.dir.clone())
+    }
+
     /// Fills in what the command itself, the commands before it and the shell have set.
     fn shell(&self, text: &str, reach: &Reach) -> String {
         let outside = |n: &str| reach.project.outside.get(n).filter(|_| self.around.elsewhere.is_none());
@@ -237,6 +247,14 @@ impl Hit {
         let a = &self.around;
         let p = &reach.project;
         let dir = self.dir_in(reach);
+        // The command sets the address itself, and to something that can't be seen here. Then no other address counts.
+        let about = |n: &str| {
+            let any = |all: &[&str]| all.iter().any(|w| n.contains(w));
+            any(&["DATABASE", "DB_", "POSTGRES", "PG", "MYSQL", "MONGO", "REDIS", "DSN"]) && !any(&["PASS", "PWD", "USER", "SECRET", "KEY"])
+        };
+        if let Some((n, _)) = a.set.iter().find(|(n, v)| v.starts_with('$') && about(n)) {
+            return vec![Landing::Hidden(format!("{n} is set to something that can't be seen here."))];
+        }
         // The last one that was named counts most.
         let texts: Vec<Option<String>> = a.env_files.iter().rev().map(|f| a.text_of(f)).collect();
         let settings = |t: &String| env_file(t, &p.outside).into_iter().map(|v| (v.name, v.value)).collect::<Vars>();
@@ -333,6 +351,11 @@ impl Hit {
         }
         if lands.is_empty() {
             lands.push(Landing::Unknown("Its settings don't say it.".into()));
+        }
+        // Somebody asks for production, and all that can be read leads to this computer. Then something decides that can't be read.
+        let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
+        if stage.and_then(stage_of) == Some("production") && lands.iter().all(local) {
+            lands.push(Landing::Unknown("It asks for production, and the settings that can be read here are for something else.".into()));
         }
         lands
     }

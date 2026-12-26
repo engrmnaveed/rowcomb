@@ -7,7 +7,7 @@ mod rules;
 mod shell;
 mod sql;
 
-use rowcomb_reach::{Database, Reach, address::At, labels::Label, listening::Listening, text::Vars};
+use rowcomb_reach::{Database, Reach, address::At, labels::Label, listening::Listening, project::top_of, text::Vars};
 use std::path::{Path, PathBuf};
 
 pub use read::{Aim, Hit, is_inside};
@@ -35,8 +35,21 @@ pub struct Verdict {
     /// For the agent, and for the person who reads the chat. Empty if there is nothing to say.
     pub reason: String,
     /// The databases that a command would destroy something in, although it may run. They deserve a checkpoint first.
-    pub touched: Vec<Database>,
+    pub touched: Vec<Touched>,
 }
+/// A database that a command changes, and the project that it belongs to. That can be the one next door.
+#[derive(Clone, Debug)]
+pub struct Touched {
+    pub database: Database,
+    pub folder: PathBuf,
+}
+impl std::ops::Deref for Touched {
+    type Target = Database;
+    fn deref(&self) -> &Database {
+        &self.database
+    }
+}
+
 impl Verdict {
     fn new(answer: Answer, reason: String) -> Verdict {
         Verdict { answer, reason, touched: vec![] }
@@ -62,13 +75,14 @@ pub struct Own {
     pub settings: PathBuf,
 }
 
-/// Judges a command that an agent wants to run in `dir`. The project is only read if the command could destroy something.
+/// Judges a command that an agent wants to run in `dir`. `look` finds the databases of the project that a folder belongs to. That only
+/// happens if the command could destroy something.
 pub fn judge(
     command: &str,
     dir: &Path,
     own: &Own,
     shell: &Vars,
-    look: &dyn Fn() -> Result<Reach, String>,
+    look: &dyn Fn(&Path) -> Result<Reach, String>,
     here: &dyn Listening,
 ) -> Verdict {
     let found = read::hits(command, dir, own, shell);
@@ -81,19 +95,24 @@ pub fn judge(
     if found.hits.is_empty() {
         return Verdict::allow();
     }
-    let reach = match look() {
-        Ok(r) => r,
-        Err(why) => {
-            return Verdict::new(
-                Answer::Refuse,
-                format!("Refused by Rowcomb: this command would destroy data, and Rowcomb can't check where.\n{why}"),
-            );
-        }
-    };
     let mut worst = Verdict::allow();
-    let mut touched: Vec<Database> = vec![];
+    let mut touched: Vec<Touched> = vec![];
+    let mut known: Vec<(PathBuf, Reach)> = vec![];
     for hit in &found.hits {
-        let mut landings = hit.lands(&reach, here);
+        let top = top_of(&hit.folder());
+        if !known.iter().any(|k| k.0 == top) {
+            match look(&top) {
+                Ok(r) => known.push((top.clone(), r)),
+                Err(why) => {
+                    return Verdict::new(
+                        Answer::Refuse,
+                        format!("Refused by Rowcomb: this command would destroy data, and Rowcomb can't check where.\n{why}"),
+                    );
+                }
+            }
+        }
+        let reach = &known.iter().find(|k| k.0 == top).unwrap().1;
+        let mut landings = hit.lands(reach, here);
         if hit.what == sql::EVERY_REDIS {
             // The other databases of the same server go as well, and one of them may be more precious.
             let others = |l: &Landing| match l {
@@ -106,12 +125,12 @@ pub fn judge(
             landings.extend(more);
         }
         for landing in landings {
-            let v = decide(hit, &landing, &reach);
+            let v = decide(hit, &landing, reach);
             if v.answer == Answer::Allow
                 && let Landing::On(d) = landing
                 && !touched.iter().any(|t| t.identity == d.identity)
             {
-                touched.push(*d);
+                touched.push(Touched { database: *d, folder: top.clone() });
             }
             if v.answer > worst.answer {
                 worst = v;
@@ -123,9 +142,9 @@ pub fn judge(
 }
 
 /// Judges a question that goes to a database through a program of its own, such as a server for an agent. Where that leads can't be seen.
-pub fn judge_question(text: &str, look: &dyn Fn() -> Result<Reach, String>) -> Verdict {
+pub fn judge_question(text: &str, dir: &Path, look: &dyn Fn(&Path) -> Result<Reach, String>) -> Verdict {
     let Some(what) = sql::destroys(text).or_else(|| sql::destroys_other(text)) else { return Verdict::allow() };
-    match look() {
+    match look(dir) {
         Ok(reach) => {
             let hit = Hit::unseen(what);
             decide(&hit, &Landing::Unknown("It goes through the connection of another program.".into()), &reach)
