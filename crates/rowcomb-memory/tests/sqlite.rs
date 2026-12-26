@@ -66,7 +66,7 @@ fn truth(file: &Path) -> Truth {
         let key = KEYS
             .iter()
             .find(|k| k.0 == t && !k.1.is_empty())
-            .map_or("''".to_string(), |k| k.1.split(", ").map(|k| quote(k)).collect::<Vec<_>>().join(" || '|' || "));
+            .map_or("''".to_string(), |k| k.1.split(", ").map(quote).collect::<Vec<_>>().join(" || '|' || "));
         let mut s = c.prepare(&format!("select {key}, {} from {} order by 1, 2", columns.join(" || '|' || "), q(&t))).unwrap();
         rows.insert(t, s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect());
     }
