@@ -135,7 +135,7 @@ impl Keep for Sqlite {
 
     fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
         let now = Sqlite::objects(self)?;
-        let astray = self.astray()?;
+        let astray = if scope == Scope::Everything { Default::default() } else { self.astray()? };
         let planned: Vec<String> = plan.iter().map(|b| name(&b.table.name)).collect();
         let mine = |o: &Object| match scope {
             Scope::Everything => true,
