@@ -81,8 +81,8 @@ jobs:
           - { on: macOS for Intel, os: macos-15-intel }
           - { on: Windows, os: windows-latest }
           # Small and old ones, in a container.
-          - { on: Alpine, os: ubuntu-latest, image: "alpine:3", first: "apk add -q bash curl git" }
-          - { on: Debian 11, os: ubuntu-latest, image: "debian:11", first: "apt-get update -qq && apt-get install -yqq curl git >/dev/null" }
+          - { on: Alpine, os: ubuntu-latest, image: "alpine:3", first: "apk add -q bash curl" }
+          - { on: Debian 11, os: ubuntu-latest, image: "buildpack-deps:bullseye-curl", first: "true" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
