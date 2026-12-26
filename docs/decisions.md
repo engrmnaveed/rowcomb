@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 8. Measure checkpoints before building the guard
+
+*December 26, 2026*
+
+**Decided:** step 2 comes before step 1. If 1 GB can't be copied or put back within a minute, the memory covers only tables that fit into a minute, and the work goes on with that. [The roadmap](roadmap.md) has the pieces. Steps 7 to 9 wait until ten people have used the first release, while steps 5 and 6 don't.
+
+**Why:** the least certain part should fail first, while nothing rests on it. More databases and changing by hand are worth having whatever those ten people say. What comes after them isn't clear yet.
+
+**It costs:** the guard, which other people could try soonest, comes a little later. This changes the order in decision 3.
+
+**Think again if** the first people who try it need something quite different from steps 5 and 6.
+
 ## 7. An address on this computer isn't local by itself
 
 *December 26, 2026*
