@@ -17,6 +17,14 @@ impl Person for Types {
     }
 }
 
+/// A person who types one answer after the other.
+struct Answers(Vec<&'static str>);
+impl Person for Answers {
+    fn ask(&mut self, _: &str) -> Option<String> {
+        if self.0.is_empty() { None } else { Some(format!("{}\n", self.0.remove(0))) }
+    }
+}
+
 struct Orchard {
     dir: tempfile::TempDir,
     c: Container,
@@ -149,6 +157,25 @@ fn with_docker_production_shows_agents_no_rows() {
     assert!(app.ask("orchard", "select * from people", 5, Who::Somebody).is_ok());
     app.allow_rows("orchard", false, &mut Nobody).unwrap();
     assert!(app.ask("orchard", "select * from people", 5, Who::Somebody).is_err());
+    // Changing it is for a person who has read what it is about. An agent can't even ask.
+    let delete = "delete from people";
+    assert!(app.sitting("orchard", Some(delete), &mut Nobody, &mut |_| {}).unwrap_err().contains("Only a person"));
+    assert!(app.change("orchard", delete, None).unwrap_err().contains("in your own terminal"));
+    let mut said = String::new();
+    let mut tell = |t: &str| said += t;
+    app.sitting(
+        "orchard",
+        None,
+        &mut Answers(vec!["orchard", "select name from people;", "delete from\n", "people;", "no", ""]),
+        &mut tell,
+    )
+    .unwrap();
+    assert!(said.contains("Somebody real") && said.contains("Nothing was written"), "{said}");
+    assert!(app.sitting("orchard", Some(delete), &mut Answers(vec!["yes"]), &mut |_| {}).is_err());
+    assert_eq!(o.c.psql("orchard", "select count(*) from people"), "1");
+    app.sitting("orchard", Some(delete), &mut Answers(vec!["orchard", "1"]), &mut |_| {}).unwrap();
+    assert_eq!(o.c.psql("orchard", "select count(*) from people"), "0");
+    assert!(app.record(9).unwrap().iter().any(|r| r["what"] == "changed by hand" && r["command"] == delete));
     let stopped = o.agent(&format!("psql -h localhost -p {} -U postgres orchard -c 'truncate people'", o.c.port)).unwrap();
     assert_eq!(stopped["hookSpecificOutput"]["permissionDecision"], "deny");
 }

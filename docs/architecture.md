@@ -59,8 +59,8 @@ These hold as well, and get their test with the part they belong to:
 |---|---|---|---|---|
 | **local** | Everything | Structure and rows | Runs after a checkpoint | Yes, by themselves |
 | **development,** on another computer | Everything | Structure and rows | Runs after a checkpoint, if they are on | After one question, which says how much is copied |
-| **staging** | Look and ask | Structure and rows | You are asked. Where the agent can't ask, it is refused | No |
-| **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
+| **staging** | Look and ask. Change it in your own terminal | Structure and rows | You are asked. Where the agent can't ask, it is refused | No |
+| **production** | Look and ask, in a marked frame. Change it in your own terminal | Structure only, unless you allow rows | Always refused | No |
 | **no label** | As production | As production | As production | No |
 
 **A checkpoint before a destructive command** is possible for every kind of database that Rowcomb can open. On another local database the command simply runs, and the agent isn't told that a copy exists.
@@ -169,6 +169,17 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 [A test](../crates/rowcomb-serve/tests/port.rs) tries every wrong way in. Browsers send the cookie of one port to every port of `127.0.0.1`, so another local page's server can see it. It can't use it, because a request must also come from our own page.
 
 **Who opened the page decides what it shows.** A link that a person got in a terminal shows rows of production, after a warning. Any other link shows them only if the user has allowed rows.
+
+## Changing data by hand
+
+- **Nothing is written before it was looked at.** Rows that are changed on the page wait, and are shown once more with their old and new values. A statement is tried first, taken back, and the number of rows that it would change is shown. If that number is another one when it runs for real, nothing is written
+- **A checkpoint comes first,** so each change can be taken back
+- **Nobody is written over.** A row is only changed if it still holds what was on the screen. Several rows are written together, or none is
+- **Links and triggers work as they do for everybody.** Only a roll back switches them off
+- **What can't be tried:** Redis commands, and changes of structure in MySQL and MariaDB. Trying a statement can move a counter on, and functions that reach out of the database do so
+- **Staging and production are never changed from the page,** because an agent may be able to press its buttons. `rowcomb change <database>` opens a sitting in the user's own terminal: it begins with typing the name of the database, asks before each statement, and ends with an empty line. The guard refuses that command when an agent runs it
+
+[A test](../crates/rowcomb-app/tests/change.rs) does this in every family of databases.
 
 ## Servers on other computers
 

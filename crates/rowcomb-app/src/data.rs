@@ -223,7 +223,7 @@ fn answer(d: &Database, r: Rows, more: Value) -> Answer {
 }
 
 /// Rows for a terminal. Long values are cut, and what could control the terminal is taken out.
-fn grid(r: &Rows) -> String {
+pub(crate) fn grid(r: &Rows) -> String {
     let short = |v: &Option<String>| match v {
         None => "·".to_string(),
         Some(v) => {

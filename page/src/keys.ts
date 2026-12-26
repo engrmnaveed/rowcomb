@@ -3,6 +3,7 @@ import {
   askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, load, loadChanges, newQuestion, openTab, openTable, refreshStart, reload, review, reviewTable,
   runQuestion, state, stricter, tab, takeCheckpoint, tell, type Window3,
 } from "./state";
+import { canAdd, canChange, dropEdits, hasPending, mayChange, openForm, removeRow, runChange, setCell, startTyping, takeBack, write } from "./edit";
 import { leftItems } from "./left";
 
 export interface Action {
@@ -13,7 +14,7 @@ export interface Action {
   also?: string[];
   /** The letter in navigation mode. */
   letter?: string;
-  menu: "Go to" | "Table" | "Changes" | "Question" | "Database" | "Page";
+  menu: "Go to" | "Table" | "Change" | "Changes" | "Question" | "Database" | "Page";
   /** Whether it makes sense right now. */
   when?: () => boolean;
   run: () => void;
@@ -83,6 +84,8 @@ export function back() {
   const t = tab();
   if (state.confirm) { if (!state.confirm.busy) state.confirm = null; }
   else if (state.overlay) state.overlay = null;
+  else if (state.form) state.form = null;
+  else if (t.kind === "table" && t.grid.typing !== null) t.grid.typing = null;
   else if (t.kind === "table" && t.finding) { t.finding = false; t.grid.typed = t.grid.find; }
   else if (t.kind === "table" && t.details && state.focus === "middle") t.details = false;
   else if (t.kind === "table" && t.grid.find && state.focus === "middle") { t.grid.find = t.grid.typed = ""; void load(t, "start"); }
@@ -122,6 +125,14 @@ export const actions: Action[] = [
   { name: "Structure of This Table", key: "Ctrl+B", letter: "B", menu: "Table", when: () => "table" in tab() || state.left === "databases", run: structure },
   { name: "Refresh", key: "R", letter: "L", menu: "Table", run: refresh },
 
+  { name: "Change This Cell", key: "F2", letter: "H", menu: "Change", when: canChange, run: startTyping },
+  { name: "Empty This Cell (NULL)", key: "Ctrl+Alt+N", menu: "Change", when: canChange, run: () => setCell(null) },
+  { name: "Add a Row", key: "N", menu: "Change", when: canAdd, run: openForm },
+  { name: "Remove This Row", key: "Delete", also: ["Backspace"], menu: "Change", when: canChange, run: removeRow },
+  { name: "Write What You Changed", key: "Ctrl+S", also: ["Cmd+S"], menu: "Change", when: hasPending, run: write },
+  { name: "Drop What Isn't Written", key: "Ctrl+Alt+D", menu: "Change", when: hasPending, run: dropEdits },
+  { name: "Take Back Your Last Change", key: "Ctrl+Alt+Backspace", menu: "Change", when: () => !!state.last, run: takeBack },
+
   { name: "Compare This Table with the Checkpoint", key: "Ctrl+D", letter: "O", menu: "Changes", when: () => "table" in tab() && !inChanges(), run: compare },
   { name: "Next Change", key: "F7", letter: "J", menu: "Changes", when: () => inTable() || inChanges(), run: () => nextChange(1) },
   { name: "Previous Change", key: "Shift+F7", letter: "K", menu: "Changes", when: () => inTable() || inChanges(), run: () => nextChange(-1) },
@@ -136,6 +147,7 @@ export const actions: Action[] = [
 
   { name: "New Question", key: "Ctrl+Alt+Q", letter: "Q", menu: "Question", run: () => newQuestion() },
   { name: "Run the Question", key: "Ctrl+Enter", also: ["Cmd+Enter"], letter: "I", menu: "Question", when: inQuestion, run: () => void runQuestion() },
+  { name: "Run It as a Change", key: "Ctrl+Shift+Enter", also: ["Cmd+Shift+Enter"], menu: "Question", when: () => { const t = tab(); return t.kind === "question" && mayChange(t.db); }, run: () => void runChange() },
 
   { name: "Call It Production", key: "P", menu: "Database", when: () => state.focus === "left" && state.left === "databases" && leftItems()[state.cursor.databases]?.kind === "db", run: () => { const i = leftItems()[state.cursor.databases]; if (i?.db) void stricter(i.db); } },
 

@@ -5,7 +5,7 @@
 mod memory;
 mod protocol;
 
-use crate::{Column, Driver, Link, Object, Result, Rows, Table, Way, Window};
+use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Way, Window, edit};
 use protocol::{Cell, Line, Told};
 use rowcomb_reach::address::Address;
 use std::time::Duration;
@@ -403,6 +403,53 @@ impl Driver for Mysql {
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Mysql::ask(self, question, limit)
+    }
+    fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
+        edit::check(t, edits)?;
+        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("", |x| x.kind.as_str());
+        let full = self.full(&t.name);
+        self.run("start transaction")?;
+        for e in edits {
+            let mut value = |c: &str, v: &Option<String>| {
+                v.as_ref().map_or("null".into(), |v| String::from_utf8_lossy(&literal(v.as_bytes(), kind(c))).into_owned())
+            };
+            // As text, because a `float` is never equal to what is shown of it.
+            let same = |c: &str, v: String| match () {
+                _ if is_binary(kind(c)) => format!("{} <=> {v}", name(c)),
+                _ if kind(c).starts_with("bit") => format!("{} + 0 <=> {v}", name(c)),
+                _ => format!("cast({} as char character set utf8mb4) collate utf8mb4_bin <=> {v}", name(c)),
+            };
+            let sql = edit::sql(t, e, &full, &|c| name(c), &mut value, &same);
+            let done = self.line.ask_bytes(sql.as_bytes()).and_then(|n| if n == 1 { Ok(()) } else { Err(edit::NOT_THE_SAME.into()) });
+            if done.is_err() {
+                self.run("rollback")?;
+                return done;
+            }
+        }
+        self.run("commit")
+    }
+    fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
+        let statement = statement.trim().trim_end_matches(';');
+        // Everything else is made final by the server at once, so it can't be tried. This only decides whether we try, and not whether it
+        // is allowed.
+        let first = statement.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
+        let rows_only = ["insert", "update", "delete", "replace", "with"].contains(&first.as_str());
+        if !rows_only {
+            return match how {
+                Run::Try => Ok(None),
+                Run::Write(_) => self.line.ask_bytes(statement.as_bytes()).map(|_| None),
+            };
+        }
+        self.run("start transaction")?;
+        let done = self.line.ask_bytes(statement.as_bytes());
+        let good = match (&done, how) {
+            (Ok(n), Run::Write(Some(seen))) if *n != seen => Err(edit::other_number(seen, *n)),
+            (Ok(_), Run::Write(_)) => Ok(true),
+            _ => Ok(false),
+        };
+        self.run(if good == Ok(true) { "commit" } else { "rollback" })?;
+        good?;
+        done.map(Some)
     }
     fn pulse(&mut self) -> Result<String> {
         let own = if self.maria {

@@ -6,7 +6,7 @@
 mod reply;
 
 use crate::{
-    Back, Column, Counter, Driver, Feed, How, Keep, Object, Result, Rows, Table, Take, Way, Window, lines,
+    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Result, Rows, Run, Table, Take, Way, Window, edit, lines,
     wire::{Need, Wire},
 };
 use reply::{Reply, words};
@@ -289,6 +289,12 @@ impl Redis {
         Ok(all)
     }
 
+    /// Gives up a change before anything is written.
+    fn leave(&mut self, why: &str) -> Result<()> {
+        self.ask_one(&[b"UNWATCH"])?;
+        Err(why.into())
+    }
+
     fn ends_soon(&self, expires: Option<&str>) -> bool {
         expires.and_then(unclock).is_some_and(|e| e < self.moment + SOON)
     }
@@ -517,6 +523,71 @@ impl Driver for Redis {
         let more = rows.len() > limit;
         rows.truncate(limit);
         Ok(Rows { kinds: vec!["text".into(); columns.len()], columns: columns.into_iter().map(String::from).collect(), rows, more })
+    }
+    fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
+        edit::check(t, edits)?;
+        let of = |all: &[(String, Option<String>)], c: &str| all.iter().find(|x| x.0 == c).map(|x| x.1.clone());
+        let watched: Vec<Vec<u8>> =
+            edits.iter().map(|e| bytes(&e.key.first().cloned().or(of(&e.now, "key").flatten()).unwrap_or_default())).collect();
+        if watched.iter().any(Vec::is_empty) {
+            return Err("A new key needs a name".into());
+        }
+        self.send(&[[b"WATCH".to_vec()].into_iter().chain(watched.iter().cloned()).collect()])?;
+        let there = self.details(&watched, true)?;
+        let mut all: Vec<Vec<Vec<u8>>> = vec![vec![b"MULTI".to_vec()]];
+        for (e, is) in edits.iter().zip(&there) {
+            let mut row = match (e.what, is) {
+                (Do::Add, None) => [None, Some("string".into()), None, Some(String::new())],
+                (Do::Add, Some(_)) => return self.leave("There is a key with this name already"),
+                (_, None) => return self.leave(edit::NOT_THE_SAME),
+                (_, Some(row)) => row.clone(),
+            };
+            // A long value is only shown in part, and then this isn't what the person saw either.
+            if e.was.iter().any(|(c, v)| COLUMNS.iter().position(|x| x == c).is_some_and(|i| row[i] != *v)) {
+                return self.leave(
+                    "Somebody has changed this key since you looked, or its value is too long to be changed here. Nothing was written",
+                );
+            }
+            let name = bytes(row[0].as_deref().unwrap_or(""));
+            for (c, v) in &e.now {
+                if let Some(i) = COLUMNS.iter().position(|x| x == c) {
+                    row[i] = v.clone();
+                }
+            }
+            if e.what != Do::Add {
+                all.push(vec![b"DEL".to_vec(), name]);
+            }
+            if row[2].as_ref().is_some_and(|t| unclock(t).is_none()) {
+                return self.leave("A time looks like 2026-12-27 14:30:00.000, in UTC");
+            }
+            if e.what != Do::Remove {
+                match Redis::make(&lines::join(row.iter().map(|v| v.as_ref().map(|v| v.as_bytes())))) {
+                    Ok(c) => all.extend(c),
+                    Err(_) => {
+                        return self
+                            .leave("The value doesn't fit its kind. A list looks like [\"a\", \"b\"], and a hash like {\"a\": \"1\"}");
+                    }
+                }
+            }
+        }
+        all.push(vec![b"EXEC".to_vec()]);
+        self.names = None;
+        match self.send(&all)?.pop().unwrap_or(Reply::Null).good()? {
+            Reply::Null => Err(edit::NOT_THE_SAME.into()),
+            done => done.list().into_iter().try_for_each(|r| r.good().map(|_| ())),
+        }
+    }
+    /// Redis can't take anything back, so nothing can be tried.
+    fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
+        let words = words(statement)?;
+        if words.is_empty() {
+            return Err("There is no command".into());
+        }
+        if how != Run::Try {
+            self.names = None;
+            self.send(&[words])?.pop().unwrap_or(Reply::Null).good()?;
+        }
+        Ok(None)
     }
     fn pulse(&mut self) -> Result<String> {
         self.state()

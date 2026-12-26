@@ -2,6 +2,7 @@
 //!
 //! Everything here answers with data and with words for people. It must never know whether a terminal, a page or an agent asked,
 //! except where only a person may decide. Then it has to be told that a person is there.
+pub mod change;
 pub mod connections;
 pub mod data;
 pub mod guard;

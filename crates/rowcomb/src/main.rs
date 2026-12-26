@@ -40,6 +40,7 @@ Only for you, in your own terminal:
   disconnect <database>           Remove one that you added
   trust <database>                Accept a certificate that this computer doesn't know, after a look at it
   label <database> <label>        Say what a database is: development, staging, production or none
+  change <database> [statement]   Change data, after a look at how many rows it is about
   allow-rows <database> [no]      Let agents see rows of a production database
   rollback <database> [table]     Put back what changed. --since <checkpoint>
   forget <database>               Delete its checkpoints
@@ -228,6 +229,15 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
                 (Some(d), 1 | 2) => app().and_then(|a| a.rollback(d, of(1), w.get("--since"), &mut Terminal)),
                 _ => return Err("Say which database: rowcomb rollback <database> [table]".into()),
             }
+        }
+        "change" => {
+            let w = read(&[], &[])?;
+            let (d, s) = match w.words.as_slice() {
+                [d] => (d, None),
+                [d, s] => (d, Some(s.as_str())),
+                _ => return Err("Say which database: rowcomb change <database> [\"<statement>\"]".into()),
+            };
+            app().and_then(|a| a.sitting(d, s, &mut Terminal, &mut |t| println!("{t}")))
         }
         "guard" => match rest {
             [c] if !c.starts_with('-') => app().map(|a| a.guard(c)),

@@ -1,0 +1,82 @@
+//! Changes that a person makes by hand.
+use crate::Table;
+
+/// One row, as somebody wants to have it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub what: Do,
+    /// Names the row. Empty for a new one.
+    pub key: Vec<String>,
+    /// The values as the person saw them. If one of them is different by now, nothing is written.
+    pub was: Vec<(String, Option<String>)>,
+    pub now: Vec<(String, Option<String>)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Do {
+    Set,
+    Add,
+    Remove,
+}
+
+/// How a statement is run that may change something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// Only to see how many rows it changes. Everything is taken back.
+    Try,
+    /// For real. If the number of rows was seen before, it has to be the same again.
+    Write(Option<u64>),
+}
+
+pub const NOT_THE_SAME: &str = "Somebody has changed this row since you looked, so nothing was written. Look at it again";
+
+/// Checks what every database would misunderstand in its own way.
+pub(crate) fn check(t: &Table, edits: &[Edit]) -> Result<(), String> {
+    if t.kind != "table" && t.kind != "keys" {
+        return Err(format!("{} is a {}, and only tables can be changed", t.shown(), t.kind));
+    }
+    for e in edits {
+        if e.what != Do::Add && (t.key.is_empty() || e.key.len() != t.key.len()) {
+            return Err(format!("{} has no key, so nothing says which row is meant", t.shown()));
+        }
+        if e.what == Do::Set && e.now.is_empty() {
+            return Err("There is nothing to change".into());
+        }
+        if let Some((c, _)) = e.was.iter().chain(&e.now).find(|(c, _)| !t.columns.iter().any(|x| x.name == *c)) {
+            return Err(format!("{} has no column {c}", t.shown()));
+        }
+    }
+    Ok(())
+}
+
+/// Builds the statement for one row, for databases that speak SQL. `value` writes a value of a column, `name` a name, and `same` a condition
+/// that a column holds what the person saw.
+pub(crate) fn sql(
+    t: &Table,
+    e: &Edit,
+    full: &str,
+    name: &dyn Fn(&str) -> String,
+    value: &mut dyn FnMut(&str, &Option<String>) -> String,
+    same: &dyn Fn(&str, String) -> String,
+) -> String {
+    let now: Vec<(String, String)> = e.now.iter().map(|(c, v)| (name(c), value(c, v))).collect();
+    let mut which: Vec<String> = t.key.iter().zip(&e.key).map(|(k, v)| format!("{} = {}", name(k), value(k, &Some(v.clone())))).collect();
+    which.extend(e.was.iter().filter(|(c, _)| !t.key.contains(c)).map(|(c, v)| {
+        let v = value(c, v);
+        same(c, v)
+    }));
+    let which = which.join(" and ");
+    match e.what {
+        Do::Remove => format!("delete from {full} where {which}"),
+        Do::Set => {
+            format!("update {full} set {} where {which}", now.iter().map(|(c, v)| format!("{c} = {v}")).collect::<Vec<_>>().join(", "))
+        }
+        Do::Add => {
+            let (columns, values): (Vec<String>, Vec<String>) = now.into_iter().unzip();
+            format!("insert into {full} ({}) values ({})", columns.join(", "), values.join(", "))
+        }
+    }
+}
+
+pub(crate) fn other_number(seen: u64, now: u64) -> String {
+    format!("It would change {now} rows now, and you saw {seen}. So nothing was written. Look at it again")
+}
