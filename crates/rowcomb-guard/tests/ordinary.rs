@@ -866,3 +866,47 @@ fn long_and_twisted_lines_take_no_time() {
         assert!(start.elapsed().as_millis() < most, "{what}: {:?}", start.elapsed());
     }
 }
+
+#[test]
+fn more_that_a_review_found() {
+    let o = Orchard::with(&[
+        ("manage.py", ""),
+        ("artisan", ""),
+        ("package.json", r#"{"scripts": {"db:reset": "psql -h db.orchard.example orchard -c 'DROP TABLE trees'"}}"#),
+        ("apps/web/package.json", r#"{"name": "web", "scripts": {"db:reset": "prisma migrate reset --force"}}"#),
+        ("apps/web/.env", "DATABASE_URL=postgres://localhost:5432/web_dev\n"),
+        ("apps/web/prisma/schema.prisma", "datasource db {\n provider = \"postgresql\"\n url = env(\"DATABASE_URL\")\n}"),
+    ]);
+    o.refuses(&[
+        "kubectl exec -it db-0 psql -- -U postgres -c 'DROP TABLE trees'",
+        "mongoimport --drop --uri 'mongodb://db.orchard.example/orchard' -c trees trees.json",
+        "mongorestore --drop --uri \"$LIVE_MONGO\" dump/",
+        "kamal app exec 'bin/rails db:reset'",
+        "kamal app exec --reuse \"bin/rails runner 'Tree.delete_all'\"",
+        "DATABASE_URL=postgres://db.orchard.example/orchard python manage.py shell -c \"Tree.objects.all().delete()\"",
+        "DATABASE_URL=postgres://db.orchard.example/orchard python manage.py dbshell -- -c 'DROP TABLE trees'",
+        "DATABASE_URL=postgres://db.orchard.example/orchard python -m django flush --no-input",
+        "DB_CONNECTION=pgsql DB_HOST=db.orchard.example herd php artisan migrate:fresh",
+        "wp @live db query 'DROP TABLE wp_posts'",
+        "MIX_ENV=prod mix ecto.drop",
+        "DATABASE_URL=ecto://ann@db.orchard.example/orchard mix ecto.drop",
+        "mvn liquibase:rollback -Dliquibase.url=jdbc:postgresql://db.orchard.example/orchard",
+        "gcloud compute ssh web-1 -- \"psql -h localhost orchard -c 'DROP TABLE trees'\"",
+        "source config/live.sh && npx prisma migrate reset --force",
+        "cat > seed.ts <<'EOF'\nconst c = new Client({ connectionString: process.env.LIVE_URL })\nawait c.query('TRUNCATE trees')\nEOF\nnpx tsx seed.ts",
+    ]);
+    o.allows(&[
+        "npm --prefix apps/web run db:reset",
+        "cd \"$(git rev-parse --show-toplevel)/apps/web\" && npx prisma migrate reset --force",
+        "dotenv -- bash -c 'psql $DATABASE_URL -c \"TRUNCATE trees\"'",
+        "unset DATABASE_URL && npx prisma migrate reset --force",
+        "mysql PROD -e 'DROP TEMPORARY TABLE IF EXISTS tmp_x'",
+        "cat > seed.ts <<'EOF'\nimport { prisma } from './db'\nawait prisma.tree.deleteMany()\nawait prisma.tree.create({ data: { name: 'Elstar' } })\nEOF\nnpx tsx seed.ts",
+        "python3 -c \"import os, psycopg; psycopg.connect(os.environ['DATABASE_URL']).execute('DROP TABLE trees')\"",
+        "cd /tmp && psql -h localhost orchard_dev -c 'TRUNCATE trees'",
+    ]);
+    let rails =
+        Orchard::new(&[("config/database.yml", "production:\n  adapter: postgresql\n  host: db.orchard.example\n  database: orchard\n")]);
+    rails.refuses(&["RAILS_ENV=production bin/rails db:migrate VERSION=0", "RAILS_ENV=production rails runner 'Tree.delete_all'"]);
+    rails.allows(&["RAILS_ENV=production rails runner 'Tree.where(id: 3).delete_all'", "RAILS_ENV=production bin/rails db:migrate"]);
+}

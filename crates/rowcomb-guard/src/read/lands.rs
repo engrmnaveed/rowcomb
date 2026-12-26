@@ -264,12 +264,12 @@ impl Hit {
         if lost && loaded.iter().all(|l| l.is_empty()) {
             return vec![Landing::Hidden("The file with its settings can't be read.".into())];
         }
+        // One that `unset` has emptied is as good as none.
+        let given = |n: &str| a.set.get(n).filter(|v| !v.is_empty()).cloned();
         // Helpers disagree about what counts more, the shell or the file they load. So both ways are looked at.
         let ways: [Box<Lookup>; 2] = [
-            Box::new(|d, n, s| a.set.get(n).cloned().or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
-            Box::new(|d, n, s| {
-                a.set.get(n).cloned().or_else(|| p.outside.get(n).cloned()).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))
-            }),
+            Box::new(|d, n, s| given(n).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
+            Box::new(|d, n, s| given(n).or_else(|| p.outside.get(n).cloned()).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
         ];
         let mut found: Vec<Address> = vec![];
         for known in &ways {
@@ -312,9 +312,7 @@ impl Hit {
                     .and_then(|f| p.env_files.iter().find(|(path, _)| path.ends_with(f.trim_start_matches("./"))))
                     .map(|f| f.1);
                 let value = |n: &str| {
-                    a.set
-                        .get(n)
-                        .cloned()
+                    given(n)
                         .or_else(|| own.and_then(|v| v.get(n)).cloned())
                         .or_else(|| known(at, n, t.stage.as_deref()))
                         .or_else(|| known(&dir, n, t.stage.as_deref()))

@@ -97,9 +97,15 @@ pub fn judge(
     }
     let mut worst = Verdict::allow();
     let mut touched: Vec<Touched> = vec![];
+    let own_top = top_of(dir);
     let mut known: Vec<(PathBuf, Reach)> = vec![];
     for hit in &found.hits {
-        let top = top_of(&hit.folder());
+        let mut top = top_of(&hit.folder());
+        // Another folder only counts if it is a project. Somebody can also go to `/tmp` for a moment, or home.
+        let is_one = |n: &&str| top.join(n).exists();
+        if top != own_top && ![".git", ".env", "package.json", "compose.yml", "docker-compose.yml", "manage.py"].iter().any(is_one) {
+            top = own_top.clone();
+        }
         if !known.iter().any(|k| k.0 == top) {
             match look(&top) {
                 Ok(r) => known.push((top.clone(), r)),

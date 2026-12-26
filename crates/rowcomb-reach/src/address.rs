@@ -51,7 +51,7 @@ impl Kind {
         // `postgresql+asyncpg`, `mysql2`, `django.db.backends.postgresql`, `Npgsql.EntityFrameworkCore`
         let has = |all: &[&str]| all.iter().any(|w| word.contains(w));
         Some(match () {
-            _ if has(&["postg", "pgsql", "cockroach", "timescale", "pgvector", "neon"]) || word == "pg" => Kind::Postgres,
+            _ if has(&["postg", "pgsql", "cockroach", "timescale", "pgvector", "neon"]) || word == "pg" || word == "ecto" => Kind::Postgres,
             _ if has(&["mysql", "mariadb", "percona", "tidb", "trilogy"]) => Kind::MySql,
             _ if has(&["sqlite", "libsql"]) => Kind::Sqlite,
             _ if has(&["redis", "valkey", "garnet", "dragonfly"]) => Kind::Redis,

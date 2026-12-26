@@ -315,6 +315,7 @@ impl Walk<'_> {
             let parts: Vec<&str> = back.split_once(')').map_or("", |b| b.0).split(' ').collect();
             let text = |f: &str| self.file(&around.dir.join(f), around);
             let known = match parts.as_slice() {
+                ["top"] => Some(top_of(&around.dir).to_string_lossy().into_owned()),
                 ["cat" | "env", file] => text(file).map(|t| t.trim_end().to_string()),
                 ["env", file, name] => text(file).and_then(|t| from_file(&t, name)),
                 _ => {
@@ -465,6 +466,8 @@ impl Walk<'_> {
                         }
                     } else if let Some(text) = self.file(&self.path(f, around), around) {
                         self.run(split(&text), None, around, deep + 1);
+                    } else {
+                        around.unseen = Some(format!("It takes its settings from {f}, which can't be read here"));
                     }
                 }
                 return silent;
@@ -551,6 +554,13 @@ impl Walk<'_> {
     fn program(&mut self, mut words: Vec<String>, input: Option<String>, around: &mut Around, deep: usize) {
         if deep > MOST_DEEP || words.is_empty() {
             return;
+        }
+        // The whole command as one word, as in `gcloud compute ssh web -- "psql …"`.
+        if let [one] = words.as_slice()
+            && one.contains(' ')
+            && !one.starts_with(['/', '.', '$'])
+        {
+            return self.script(&one.clone(), input, around, deep);
         }
         // `$SSH "psql …"`, where the variable holds a program with its options.
         if words[0].starts_with('$') {
@@ -696,12 +706,14 @@ impl Walk<'_> {
                 return go(self, skip_options(&after(&first), &["--with", "--env-file", "-p"]), around);
             }
             "python" | "py" | "ruby" | "php" | "node" | "ts-node" | "tsx" => {
-                if let Some(i) = rest.iter().position(|w| ["-c", "-e", "-r", "-p", "--eval", "--print", "-pe"].contains(&w.as_str()))
+                // Only in front of the program. `manage.py shell -c` is another matter.
+                let own = rest.iter().take_while(|w| w.starts_with('-')).count();
+                if let Some(i) = rest[..own].iter().position(|w| ["-c", "-e", "-r", "-p", "--eval", "--print", "-pe"].contains(&w.as_str()))
                     && name != "tsx"
                 {
                     return self.code(rest.get(i + 1).map_or("", |s| s), around);
                 }
-                if let Some(i) = rest.iter().position(|w| w == "-m") {
+                if let Some(i) = rest[..own].iter().position(|w| w == "-m") {
                     return go(self, rest[i + 1..].to_vec(), around);
                 }
                 if first.is_empty() || first == "-" {
@@ -723,6 +735,7 @@ impl Walk<'_> {
                 );
             }
             "dotenv" | "env-cmd" | "dotenvx" | "dotenv-cli" => {
+                let named = around.env_files.len();
                 while let Some(w) = rest.first().filter(|w| w.starts_with('-') || w.contains('=') || *w == "run").cloned() {
                     rest.remove(0);
                     if w == "--" {
@@ -751,6 +764,9 @@ impl Walk<'_> {
                             None => around.unseen = Some(format!("{name} loads settings by a name of its own, which can't be seen here")),
                         }
                     }
+                }
+                if around.env_files.len() == named {
+                    around.env_files.push(around.dir.join(".env"));
                 }
                 return go(self, rest, around);
             }
@@ -801,12 +817,21 @@ impl Walk<'_> {
             }
             "kubectl" | "oc" => {
                 around.leave("It runs in a cluster, on another computer".into());
-                let inner = match rest.iter().position(|w| w == "--") {
-                    Some(i) => rest[i + 1..].to_vec(),
-                    // An old form without the two dashes.
-                    None if first == "exec" => rest.iter().position(|w| is_known(w)).map_or(vec![], |i| rest[i..].to_vec()),
-                    None => vec![],
+                // An old form has the program in front of the two dashes, or none of them.
+                let program = rest.iter().position(|w| is_known(w)).filter(|_| first == "exec");
+                let inner = match (rest.iter().position(|w| w == "--"), program) {
+                    (Some(i), Some(p)) if p < i => rest[p..].iter().filter(|w| *w != "--").cloned().collect(),
+                    (Some(i), _) => rest[i + 1..].to_vec(),
+                    (None, Some(p)) => rest[p..].to_vec(),
+                    (None, None) => vec![],
                 };
+                return go(self, inner, around);
+            }
+            // Kamal runs commands in the containers of its servers.
+            "kamal" => {
+                around.leave("kamal runs it on another computer".into());
+                let inner =
+                    rest.iter().position(|w| w == "exec").map_or(vec![], |i| skip_options(&rest[i + 1..], &["-d", "-c", "-r", "-p"]));
                 return go(self, inner, around);
             }
             "sshpass" => return go(self, skip_options(&rest, &["-p", "-f", "-d", "-P"]), around),
@@ -862,7 +887,7 @@ impl Walk<'_> {
         if !is_client(&name)
             && !NOT_RUN.contains(&name.as_str())
             && !RULES.iter().any(|r| r.programs.contains(&name.as_str()))
-            && let Some(i) = rest.iter().position(|w| is_client(&plain_name(w)))
+            && let Some(i) = rest.iter().position(|w| is_known(w))
         {
             return go(self, rest[i..].to_vec(), around);
         }
@@ -972,7 +997,7 @@ impl Walk<'_> {
         let files: Vec<PathBuf> = if all || !only.is_empty() {
             parts_of(&top_of(&around.dir), &only)
         } else {
-            around.dir.ancestors().map(|d| d.join("package.json")).filter(|f| f.is_file()).take(4).collect()
+            around.dir.ancestors().map(|d| d.join("package.json")).filter(|f| f.is_file()).take(1).collect()
         };
         let known = self.in_packages(files, &script, &more.join(" "), input.clone(), around, deep);
         // `yarn prisma migrate reset` runs the program if there is no script of that name.
@@ -1029,7 +1054,9 @@ impl Walk<'_> {
         }
         let files = parts_of(&top_of(&around.dir), &only);
         for script in scripts {
-            self.in_packages(files.clone(), &script, "", input.clone(), around, deep);
+            if !self.in_packages(files.clone(), &script, "", input.clone(), around, deep) {
+                self.in_packages(vec![around.dir.join("package.json")], &script, "", input.clone(), around, deep);
+            }
         }
     }
 
@@ -1214,9 +1241,20 @@ impl Walk<'_> {
                 let name: String = value.chars().take_while(|c| c.is_ascii_alphanumeric() || ".-_".contains(*c)).collect();
                 (value.len() < text[i + 4..].len() && !name.is_empty() && !value[name.len()..].starts_with(['(', '['])).then_some(name)
             });
+            // `process.env.DATABASE_URL`, `os.environ["DATABASE_URL"]`, `os.getenv('DATABASE_URL')`, `ENV['DATABASE_URL']`
+            let variable = ["process.env", "environ", "getenv", "ENV"].iter().find_map(|w| {
+                let i = text.find(w)? + w.len();
+                let name = text[i..].trim_start_matches(|c: char| !c.is_ascii_uppercase());
+                let near = text[i..].len() - name.len() < 9;
+                Some(name.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>())
+                    .filter(|n| near && n.len() > 3)
+            });
             let aim = match (found, host) {
                 (Some(a), _) => Aim::Address(a.to_string()),
                 (_, Some(host)) => Aim::Parts { kind: Kind::Unknown, host: Some(host), port: None, database: String::new() },
+                _ if let Some(name) = variable => Aim::Named(name),
+                // Its client reads the project's own settings.
+                _ if text.contains("prisma") => Aim::Tool { tool: "prisma", file: None, stage: None },
                 _ => Aim::Nothing("It is code, and what it connects to can't be seen.".into()),
             };
             self.hit(what, aim, around);
@@ -1320,6 +1358,19 @@ impl Walk<'_> {
             };
             self.hit(r.what, aim, around);
         }
+        // `wp db query`, with its text behind it or on its input
+        if name == "wp" && rest.iter().any(|w| w == "query") {
+            let texts: Vec<String> = rest.iter().cloned().chain(input.clone()).collect();
+            if let Some(what) = texts.iter().find_map(|t| sql::destroys(t)) {
+                let far = rest.iter().any(|w| w.starts_with('@') || w.starts_with("--ssh"));
+                let aim = if far {
+                    Aim::Hidden("It works on another computer.".into())
+                } else {
+                    Aim::Tool { tool: "wordpress", file: None, stage: None }
+                };
+                self.hit(what, aim, around);
+            }
+        }
         // A database at Cloudflare is only there with this word. Without it, the tool works on a file of this computer.
         if name == "wrangler" && rest.iter().any(|w| w == "execute") && o.has(&["--remote"]) {
             let given = Options::read(rest, &["--command", "--file"]);
@@ -1329,11 +1380,12 @@ impl Walk<'_> {
                 self.hit(what, Aim::Nothing("The tool doesn't show in which project or on which server.".into()), around);
             }
         }
-        if name == "mongorestore" && rest.iter().any(|w| w == "--drop") {
-            let given = rest.iter().flat_map(|w| w.split('=')).find(|w| Address::read(w).is_some());
-            let host = Options::read(rest, &["-h", "--host", "--port", "-u", "-p", "-d", "--db"]).value(&["-h", "--host"]);
+        if ["mongorestore", "mongoimport"].contains(&name) && rest.iter().any(|w| w == "--drop") {
+            let o = Options::read(rest, &["-h", "--host", "--port", "-u", "-p", "-d", "--db", "--uri", "-c", "--collection"]);
+            let given = o.value(&["--uri"]).or(rest.iter().find(|w| Address::read(w).is_some()).cloned());
+            let host = o.value(&["-h", "--host"]);
             let aim = match (given, host) {
-                (Some(a), _) => Aim::Address(a.to_string()),
+                (Some(a), _) => Aim::Address(a),
                 (_, Some(host)) => {
                     let (host, port) = host.split_once(':').map_or((host.clone(), None), |(h, p)| (h.into(), Some(p.into())));
                     Aim::Parts { kind: Kind::Mongo, host: Some(host), port, database: String::new() }

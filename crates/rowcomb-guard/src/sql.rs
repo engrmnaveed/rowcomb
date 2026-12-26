@@ -156,7 +156,7 @@ fn one(s: &Statement, deep: usize) -> Option<String> {
             ("DROP", "DATABASE") => "drop a whole database",
             ("DROP", "SCHEMA") => "drop a schema with everything in it",
             ("DROP", "FOREIGN") if after(i + 1) == "KEY" => continue,
-            ("DROP", "TABLE" | "OWNED" | "FOREIGN" | "TEMPORARY" | "COLLECTION" | "KEYSPACE" | "TABLESPACE") => "drop tables",
+            ("DROP", "TABLE" | "OWNED" | "FOREIGN" | "COLLECTION" | "KEYSPACE" | "TABLESPACE") => "drop tables",
             ("DROP", "COLUMN" | "PARTITION") => "drop a column with its data",
             // `ALTER TABLE x DROP y` drops a column too.
             ("DROP", next)
@@ -268,8 +268,10 @@ pub fn destroys_other(text: &str) -> Option<String> {
         ").truncate(",
     ];
     // `DB::table('trees')->delete()`, without a condition.
+    let some = |s: &str| s.contains(".where(") || s.contains("->where(") || s.contains("::where(");
+    let all = |s: &str| (s.contains("deleteall") || s.contains("destroyall")) && !some(s);
     let whole = |s: &str| s.contains("->delete()") && (s.contains("table(") || s.contains("::query()")) && !s.contains("where");
-    if has(&empties) || says(&["deleteall", "destroyall"]) || plain.split(';').any(whole) {
+    if has(&empties) || says(&["deleteall", "destroyall"]) && plain.split(';').any(all) || plain.split(';').any(whole) {
         return Some("delete every row of a table".into());
     }
     None

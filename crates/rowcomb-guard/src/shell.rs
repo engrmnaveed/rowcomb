@@ -436,6 +436,7 @@ fn printed(text: &str, commands: &[Plain]) -> String {
     match commands {
         [one] if one.words == ["cat"] && one.input.is_some() => one.input.as_deref().unwrap().trim_end().to_string(),
         [one] if one.words.len() == 2 && one.words[0] == "cat" => format!("$(cat {})", one.words[1]),
+        [one] if one.words == ["git", "rev-parse", "--show-toplevel"] => "$(top)".to_string(),
         _ if let Some(file) = text.trim().strip_prefix('<') => format!("$(cat {})", file.trim()),
         _ => "$(…)".to_string(),
     }
