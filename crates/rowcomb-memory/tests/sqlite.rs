@@ -1,9 +1,9 @@
 //! Real SQLite files are changed at random. SQLite itself says what is true, through `quote()`, which tells apart every value and its type.
 use rowcomb_drivers::sqlite::Sqlite;
-use rowcomb_memory::{Changes, Kind, Store, What};
+use rowcomb_memory::{Changes, Copy, Kind, Store, What};
 use rusqlite::Connection;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -73,6 +73,19 @@ fn truth(file: &Path) -> Truth {
     Truth { objects, numbers, rows }
 }
 
+/// Rows whose link leads nowhere, worked out without SQLite. `of` says which columns the trees have.
+fn nowhere(t: &Truth, of: &Truth) -> BTreeSet<String> {
+    let column = |table: &str, n: usize| -> Vec<String> {
+        t.rows.get(table).into_iter().flatten().filter_map(|r| r.1.split('|').nth(n).map(|v| v.trim().to_string())).collect()
+    };
+    let (rows, trees) = (column("rows", 0), column("trees", 0));
+    let mut all: BTreeSet<String> = column("harvests", 0).into_iter().filter(|v| !trees.contains(v)).map(|v| format!("tree {v}")).collect();
+    if of.objects.iter().any(|o| o.starts_with("table trees ") && o.contains("row_id")) {
+        all.extend(column("trees", 1).into_iter().filter(|v| !rows.contains(v)).map(|v| format!("row {v}")));
+    }
+    all
+}
+
 struct Dice(u64);
 impl Dice {
     fn roll(&mut self, most: u64) -> u64 {
@@ -112,7 +125,7 @@ impl Orchard {
     fn back(&self, what: &What) -> Result<(), String> {
         let (c, seen) = (self.store.start().unwrap(), self.changes().seen);
         let seen = if *what == What::Everything { Some(seen.as_str()) } else { None };
-        self.store.roll_back(&mut self.db(), &c, what, seen, false).map(|_| ())
+        self.store.roll_back(&mut self.db(), &c, what, seen).map(|_| ())
     }
 }
 
@@ -200,7 +213,7 @@ fn whatever_happened_comes_back() {
                 let o = Orchard::new(n % 2 == 0);
                 for round in 0..6 {
                     let (before, fitted) = (truth(&o.file), fits(&o.file));
-                    o.store.take(&mut o.db(), Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
+                    o.store.take(&mut o.db(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
                     assert!(o.changes().tables.is_empty());
                     let steps: Vec<String> = (0..1 + d.roll(5)).map(|_| step(&mut d)).collect();
                     let what = format!("run {n}, round {round}: {}", steps.join(" / "));
@@ -211,8 +224,24 @@ fn whatever_happened_comes_back() {
                         0 => {
                             let one = o.changes().tables.iter().find(|t| !t.made).map(|t| t.table.clone());
                             if let Some(t) = one {
-                                o.back(&What::Table(t.clone())).unwrap_or_else(|e| panic!("{what}: {e}"));
-                                assert_eq!(truth(&o.file).rows[&t], before.rows[&t], "{t} after {what}");
+                                let now = truth(&o.file);
+                                let done = o.back(&What::Table(t.clone()));
+                                // What there would be if only this table were as before.
+                                let mut alone = now.clone();
+                                alone.rows.insert(t.clone(), before.rows[&t].clone());
+                                let of = if t == "trees" { &before } else { &now };
+                                let broken = nowhere(&alone, of).difference(&nowhere(&now, &now)).count();
+                                match done {
+                                    Ok(()) => {
+                                        assert_eq!(truth(&o.file).rows[&t], before.rows[&t], "{t} after {what}");
+                                        assert_eq!(broken, 0, "{t} left links that lead nowhere after {what}");
+                                    }
+                                    // It may only refuse for this reason, and then it has done nothing.
+                                    Err(why) => {
+                                        assert!(why.contains("would point to rows") && broken > 0, "{t} after {what}: {why}");
+                                        assert_eq!(truth(&o.file), now, "{t} was refused after {what}");
+                                    }
+                                }
                             }
                         }
                         _ => {
@@ -242,7 +271,7 @@ fn a_deleted_file_comes_back() {
     for write_ahead in [false, true] {
         let o = Orchard::new(write_ahead);
         let before = truth(&o.file);
-        o.store.take(&mut o.db(), Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
+        o.store.take(&mut o.db(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
         fs::remove_file(&o.file).unwrap();
         let gone = o.changes();
         assert!(gone.tables.len() == 6 && gone.tables.iter().all(|t| t.dropped));
@@ -261,7 +290,7 @@ fn a_deleted_file_comes_back() {
 fn single_rows_and_a_busy_file() {
     let o = Orchard::new(false);
     let before = truth(&o.file);
-    o.store.take(&mut o.db(), Kind::Start, "Test", false, &mut |_, _, _| {}).unwrap();
+    o.store.take(&mut o.db(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
     o.sql(
         "update trees set kind = 'Plum' where id in (3, 4); delete from trees where id = 5; insert into trees (id, row_id) values (900, 1)",
     );

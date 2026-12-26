@@ -30,10 +30,12 @@ pub struct TableChanges {
     pub dropped: bool,
     /// The rows weren't copied, so only numbers are known.
     pub too_large: bool,
+    /// It was too large to copy, and nothing else tells whether something changed in it. This is no change and no "nothing".
+    pub unknown: bool,
 }
 impl TableChanges {
     pub fn is_any(&self) -> bool {
-        self.new + self.changed + self.gone > 0 || !self.structure.is_empty() || self.made || self.dropped
+        self.new + self.changed + self.gone > 0 || !self.structure.is_empty() || self.made || self.dropped || self.unknown
     }
 }
 
@@ -241,9 +243,11 @@ fn without_key(
 
 /// What is different about a table itself.
 /// Whether an object's full name means this table. Each database writes it in its own way: with a schema or without, in quotes of two kinds.
-fn means(full: &str, table: &str) -> bool {
-    let plain = [table.to_string(), format!("\"{}\"", table.replace('"', "\"\"")), format!("`{}`", table.replace('`', "``"))];
-    plain.iter().any(|p| full == p || full.strip_suffix(p.as_str()).is_some_and(|front| front.ends_with('.')))
+pub(crate) fn means(full: &str, t: &Table) -> bool {
+    let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+    let names = [t.name.clone(), quoted(&t.name), format!("`{}`", t.name.replace('`', "``"))];
+    let bare = ["", "main", "public"].contains(&t.schema.as_str()) && names.iter().any(|n| n == full);
+    bare || [t.schema.clone(), quoted(&t.schema)].iter().any(|s| names.iter().any(|n| format!("{s}.{n}") == full))
 }
 
 fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<String> {
@@ -263,7 +267,7 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
         old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| format!("The column {} is gone", o.name)),
     );
     let of = |all: &[Object], t: &Table| {
-        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| means(n, &t.name))).cloned().collect::<Vec<_>>()
+        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| means(n, t))).cloned().collect::<Vec<_>>()
     };
     all.extend(objects(&of(was, old), &of(is, new)));
     all
@@ -354,7 +358,7 @@ impl Store {
             let trusted = known && sign == k.sign;
             if k.file.is_none() {
                 let (rows, written) = db.count(now, c.mark.as_deref().filter(|_| trusted))?;
-                t.too_large = true;
+                (t.too_large, t.unknown) = (true, !trusted);
                 // Without the old rows, a changed one can't be told from a new one.
                 (t.new, t.gone) = if trusted {
                     (written, (k.rows + written).saturating_sub(rows))
@@ -407,12 +411,8 @@ impl Store {
             let alone = |all: &[Object]| all.iter().filter(|o| o.of.is_none()).cloned().collect::<Vec<_>>();
             objects(&alone(&c.objects), &alone(is)).iter().for_each(|s| seen.add(s.as_bytes()));
             // A table that is listed already, with what is different about it, doesn't have to be named once more.
-            let told: Vec<&str> = all
-                .tables
-                .iter()
-                .filter(|t| t.made || t.dropped || !t.structure.is_empty())
-                .map(|t| t.table.rsplit('.').next().unwrap_or(&t.table))
-                .collect();
+            let listed = |name: &str| all.tables.iter().any(|t| t.table == name && (t.made || t.dropped || !t.structure.is_empty()));
+            let told: Vec<&Table> = c.tables.iter().map(|k| &k.table).chain(&tables).filter(|t| listed(&t.shown())).collect();
             let new = |all: Vec<Object>| {
                 all.into_iter().filter(|o| o.kind != "table" || !told.iter().any(|t| means(&o.name, t))).collect::<Vec<_>>()
             };

@@ -3,7 +3,7 @@
 //! Rows are put back in one step. A change of structure is made final by the server at once, so a roll back with structure in it has several
 //! steps, and [`Keep::caveat`] says so before it begins.
 use super::{Mysql, hex, is_binary, literal, name, quoted};
-use crate::{Back, Counter, Feed, How, Keep, Object, Result, Table, Take, lines};
+use crate::{Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
 
 fn kinds<'a>(t: &'a Table, columns: &[&str]) -> Vec<&'a str> {
     columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("", |x| x.kind.as_str())).collect()
@@ -100,8 +100,44 @@ impl Mysql {
         Ok(())
     }
 
+    /// How many rows have a link that leads nowhere, for every link from or to these tables.
+    fn astray(&mut self, planned: &[String]) -> Result<Vec<(String, String, u64)>> {
+        let mut all = vec![];
+        let tables = Mysql::tables(self)?;
+        let there = |n: &str| tables.iter().any(|t| t.name == n);
+        for (t, l) in tables.iter().flat_map(|t| t.links.iter().map(move |l| (t, l))) {
+            if !there(&l.to) || !planned.contains(&name(&t.name)) && !planned.contains(&name(&l.to)) {
+                continue;
+            }
+            let on: Vec<String> = l.columns.iter().zip(&l.to_columns).map(|(a, b)| format!("c.{} = p.{}", name(a), name(b))).collect();
+            let set: Vec<String> = l.columns.iter().map(|a| format!("c.{} is not null", name(a))).collect();
+            let sql = format!(
+                "select count(*) from {} c left join {} p on {} where {} and p.{} is null",
+                self.full(&t.name),
+                self.full(&l.to),
+                on.join(" and "),
+                set.join(" and "),
+                name(&l.to_columns[0])
+            );
+            let n = self.texts(&sql)?.first().and_then(|r| r[0].as_ref()?.parse().ok()).unwrap_or(0);
+            all.push((t.name.clone(), l.to.clone(), n));
+        }
+        Ok(all)
+    }
+    /// Links are off while rows are put back, so nobody else would notice.
+    fn stop_if_astray(&mut self, planned: &[String], before: &[(String, String, u64)], scope: Scope) -> Result<()> {
+        if scope == Scope::Everything {
+            return Ok(());
+        }
+        let more = |a: &(String, String, u64)| a.2 > before.iter().filter(|b| b.0 == a.0 && b.1 == a.1).map(|b| b.2).max().unwrap_or(0);
+        match self.astray(planned)?.iter().find(|a| more(a)) {
+            Some((from, to, _)) => Err(format!("Rows of {from} would point to rows of {to} that are gone. Roll back both, or everything")),
+            None => Ok(()),
+        }
+    }
+
     /// Tables of old kinds that write every row at once, whatever a transaction says.
-    fn without_steps(&mut self) -> Result<Vec<String>> {
+    pub(super) fn without_steps(&mut self) -> Result<Vec<String>> {
         let sql = format!(
             "select t.table_name from information_schema.tables t left join information_schema.engines e on e.engine = t.engine where t.table_schema = {} and t.table_type = 'BASE TABLE' and coalesce(e.transactions, 'NO') <> 'YES'",
             quoted(&self.db)
@@ -126,7 +162,9 @@ impl Keep for Mysql {
             "select table_name, auto_increment from information_schema.tables where table_schema = {} and auto_increment is not null order by 1",
             quoted(&self.db)
         );
-        let one = |r: Vec<Option<String>>| Some(Counter { name: r[0].clone()?, last: r[1].as_ref()?.parse().ok()?, used: true });
+        let one = |r: Vec<Option<String>>| {
+            Some(Counter { name: r[0].clone()?, of: r[0].clone(), last: r[1].as_ref()?.parse().ok()?, used: true })
+        };
         Ok(self.texts(&sql)?.into_iter().filter_map(one).collect())
     }
     fn hold_still(&mut self) -> Result<()> {
@@ -214,12 +252,23 @@ impl Keep for Mysql {
         Ok(())
     }
 
-    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], all: bool, feed: Feed) -> Result<Vec<Table>> {
+    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
         let now = Mysql::objects(self)?;
+        let planned: Vec<String> = plan.iter().map(|b| name(&b.table.name)).collect();
+        let mine = |o: &Object| match scope {
+            Scope::Everything => true,
+            Scope::Table => planned.contains(o.of.as_ref().unwrap_or(&o.name)),
+            Scope::Rows => false,
+        };
         let mut again: Vec<Table> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.clone()).collect();
         let mut extra = vec![];
-        if all {
-            for t in tables.iter().filter(|t| !again.contains(t)).cloned().collect::<Vec<_>>() {
+        if scope != Scope::Rows {
+            for t in tables
+                .iter()
+                .filter(|t| !again.contains(t) && (scope == Scope::Everything || planned.contains(&name(&t.name))))
+                .cloned()
+                .collect::<Vec<_>>()
+            {
                 let find = |all: &[Object]| all.iter().find(|o| o.kind == "table" && o.name == name(&t.name)).map(|o| o.sql.clone());
                 if find(&now) != find(was) {
                     if !plan.iter().any(|b| b.table == t) {
@@ -232,16 +281,18 @@ impl Keep for Mysql {
         let whole = plan.iter().filter(|b| matches!(b.how, How::Whole { again: false })).map(|b| &b.table).filter(|t| !again.contains(t));
         let whole: Vec<Table> = whole.cloned().collect();
         let touched: Vec<String> = plan.iter().map(|b| name(&b.table.name)).chain(again.iter().map(|t| name(&t.name))).collect();
-        let later: Vec<&Object> = if all {
-            now.iter().filter(|o| !was.contains(o) && !(o.kind == "table" && touched.contains(&o.name))).collect()
-        } else {
-            vec![]
-        };
+        let later: Vec<&Object> =
+            now.iter().filter(|o| mine(o) && !was.contains(o) && !(o.kind == "table" && touched.contains(&o.name))).collect();
         let triggers: Vec<&Object> =
             now.iter().filter(|o| o.of.as_ref().is_some_and(|t| touched.contains(t)) && !later.contains(o)).collect();
-        let missing = all && was.iter().any(|o| !now.contains(o));
+        let missing = was.iter().any(|o| mine(o) && !now.contains(o));
+        let astray = if scope == Scope::Everything { vec![] } else { self.astray(&planned)? };
+        // Tables of old kinds write every row at once.
+        let old = self.without_steps()?;
+        self.half = touched.iter().any(|t| old.iter().any(|o| name(o) == *t));
         if again.is_empty() && later.is_empty() && triggers.is_empty() && !missing {
             self.write(&[], &whole, plan, feed)?;
+            self.stop_if_astray(&planned, &astray, scope)?;
             return Ok(extra);
         }
 
@@ -262,10 +313,11 @@ impl Keep for Mysql {
         self.run("commit")?;
         let there = Mysql::objects(self)?;
         let gone = |o: &&Object| !there.iter().any(|t| t.kind == o.kind && t.name == o.name);
-        let belongs = |o: &&Object| all || now.contains(o) || o.of.as_ref().is_some_and(|t| made.contains(t));
-        let mut left: Vec<&Object> = was.iter().filter(gone).filter(belongs).collect();
-        // What was switched off a moment ago comes back as it was then, if the checkpoint doesn't say something else.
-        left.extend(triggers.iter().filter(|t| !all && !was.iter().any(|w| w.kind == t.kind && w.name == t.name)));
+        // What was only switched off comes back as it was a moment ago. If the checkpoint had something else to say, it stands under `later`.
+        let off = |o: &&Object| triggers.iter().any(|t| t.kind == o.kind && t.name == o.name);
+        let belongs = |o: &&Object| mine(o) || now.contains(o) || o.of.as_ref().is_some_and(|t| made.contains(t));
+        let mut left: Vec<&Object> = was.iter().filter(gone).filter(belongs).filter(|o| !off(o)).collect();
+        left.extend(triggers.iter());
         // A view can need another one, so this goes on for as long as something gets better.
         while !left.is_empty() {
             let before = left.len();
@@ -282,6 +334,7 @@ impl Keep for Mysql {
                 return Err(format!("The {} {} can't be made again. {why}", left[0].kind, left[0].name));
             }
         }
+        self.stop_if_astray(&planned, &astray, scope)?;
         Ok(extra)
     }
 

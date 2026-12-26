@@ -1,11 +1,11 @@
 //! Rolling back.
 use crate::{
-    Changes, Checkpoint, Kept, Kind, Print, Result, Store,
-    compare::{difference, same_columns},
+    Changes, Checkpoint, Copy, Kept, Kind, Print, Result, Store,
+    compare::{difference, means, same_columns},
     short,
     store::is_later,
 };
-use rowcomb_drivers::{Back, How, Keep, Object, Table, lines};
+use rowcomb_drivers::{Back, Counter, How, Keep, Object, Scope, Table, lines};
 use std::collections::HashSet;
 
 /// What shall be rolled back.
@@ -30,8 +30,16 @@ const SINGLE: usize = 200_000;
 
 impl Store {
     /// Rolls back to a checkpoint. `seen` names the changes that the user has looked at. If something else changed meanwhile, nothing is done.
-    pub fn roll_back(&self, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>, large: bool) -> Result<Done> {
-        let before = self.take_beside(db, Kind::Back, "Before rolling back", large, Some(&c.id), &mut |_, _, _| {})?;
+    pub fn roll_back(&self, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Done> {
+        // Whatever can be written over or goes has to be in there, however large it is. Otherwise there would be no way back. Tables that
+        // the checkpoint doesn't hold aren't touched.
+        let left_out = c.left_out();
+        let wanted = |t: &str| match what {
+            What::Everything => !left_out.iter().any(|l| l == t),
+            What::Table(only) | What::Rows(only, _) => only == t,
+        };
+        let copy = Copy::Where(&wanted);
+        let before = self.take_beside(db, Kind::Back, "Before rolling back", copy, Some(&c.id), &mut |_, _, _| {})?;
         let identity = db.identity()?;
         let is = db.objects()?;
         let now: Vec<Table> = db.tables()?.into_iter().filter(|t| t.holds_rows()).collect();
@@ -83,6 +91,11 @@ impl Store {
         if seen.is_some_and(|s| s != changes.seen) {
             return Err("Somebody changed something since you looked, so nothing was rolled back. Look at the changes again".into());
         }
+        let scope = match what {
+            What::Everything => Scope::Everything,
+            What::Table(_) => Scope::Table,
+            What::Rows(..) => Scope::Rows,
+        };
         let mark = db.mark()?;
         let known = c.identity.is_some() && c.identity == *identity && c.mark.as_deref().is_some_and(|m| is_later(mark.as_deref(), m));
         let touched: Vec<&Kept> = c.tables.iter().filter(|k| changes.tables.iter().any(|t| t.table == k.table.shown())).collect();
@@ -114,10 +127,14 @@ impl Store {
                             return Err("Some of these rows aren't different any more. Look at the changes again".into());
                         }
                     }
+                    let around = changes.tables.iter().any(|t| t.table == name && !t.structure.is_empty());
                     if d.counts == (0, 0, 0) {
-                        continue;
-                    }
-                    if d.cut || n.key.is_empty() {
+                        if scope != Scope::Table || !around {
+                            continue;
+                        }
+                        // No row is different, but something that belongs to the table is.
+                        How::Rows { remove: vec![], change: vec![], add: vec![] }
+                    } else if d.cut || n.key.is_empty() {
                         How::Whole { again: false }
                     } else {
                         How::Rows { remove: d.new, change: d.changed, add: d.gone }
@@ -130,7 +147,6 @@ impl Store {
             };
             plan.push(Back { table: k.table.clone(), how });
         }
-        let all = *what == What::Everything;
         let mut feed = |t: &Table, take: &mut dyn FnMut(&[u8]) -> Result<()>| {
             let k = c
                 .tables
@@ -140,18 +156,19 @@ impl Store {
             self.read(c, k, take)
         };
         let tables: Vec<Table> = c.tables.iter().map(|k| k.table.clone()).collect();
-        let extra = db.put_back(&plan, &tables, &c.objects, all, &mut feed)?;
+        let extra = db.put_back(&plan, &tables, &c.objects, scope, &mut feed)?;
         plan.extend(extra.into_iter().map(|table| Back { table, how: How::Whole { again: true } }));
-        // A table that is made again has counters of its own.
-        let made: Vec<&str> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.name.as_str()).collect();
-        let counters: Vec<_> = c.counters.iter().filter(|n| all || made.iter().any(|m| n.name.contains(m))).cloned().collect();
-        db.set_counters(&counters)?;
 
         // Read again and compare, before it is final.
-        if all {
+        if scope != Scope::Rows {
             let is = db.objects()?;
-            let differs = c.objects.iter().find(|o| !is.contains(o));
-            if let Some(o) = differs {
+            let mine = |o: &Object| match scope {
+                Scope::Everything => true,
+                _ => {
+                    plan.iter().any(|b| o.of.as_ref().is_some_and(|n| means(n, &b.table)) || o.kind == "table" && means(&o.name, &b.table))
+                }
+            };
+            if let Some(o) = c.objects.iter().find(|o| mine(o) && !is.contains(o)) {
                 return Err(format!("The {} {} didn't come back as it was, so nothing was rolled back", o.kind, o.name));
             }
         }
@@ -186,6 +203,11 @@ impl Store {
                 ));
             }
         }
+        // Only now, because nobody can take them back. A table that was made again has counters of its own.
+        let made: Vec<String> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.shown()).collect();
+        let own = |n: &&Counter| scope == Scope::Everything || n.of.as_ref().is_some_and(|t| made.contains(t));
+        let counters: Vec<_> = c.counters.iter().filter(own).cloned().collect();
+        db.set_counters(&counters)?;
         Ok(changes)
     }
 

@@ -8,12 +8,12 @@ export interface Db {
 }
 export interface Column { name: string; kind: string; nullable: boolean; default: string | null; generated: boolean }
 export interface Table {
-  name: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number;
+  name: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number; too_large: boolean;
 }
 export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; key?: string[]; milliseconds?: number }
 export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
 export interface TableChanges {
-  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean;
+  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean;
 }
 export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }

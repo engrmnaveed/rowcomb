@@ -315,7 +315,12 @@ impl Driver for Postgres {
         let full = format!("{}.{}", name(&t.schema), name(&t.name));
         self.client.batch_execute("begin").map_err(|e| said(&e))?;
         for e in edits {
-            let mut value = |c: &str, v: &Option<String>| v.as_ref().map_or("null".to_string(), |v| format!("{}::{}", text(v), kind(c)));
+            // A new value has no type of its own, so the table decides whether it fits. With one, PostgreSQL would cut off what is too long.
+            let mut value = |c: &str, v: &Option<String>, new: bool| match v {
+                None => "null".to_string(),
+                Some(v) if new => text(v),
+                Some(v) => format!("{}::{}", text(v), kind(c)),
+            };
             // As text, because some types can't be compared, and because the text is what the person saw.
             let same = |c: &str, v: String| format!("{}::text is not distinct from ({v})::text", name(c));
             let sql = edit::sql(t, e, &full, &|c| name(c), &mut value, &same);

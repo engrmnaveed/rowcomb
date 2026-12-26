@@ -3,7 +3,7 @@ use super::{
     Affinity, Sqlite, decode, name, said,
     values::{is_broken_text, write},
 };
-use crate::{Back, Counter, Feed, How, Keep, Object, Result, Table, Take, lines};
+use crate::{Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
 use rusqlite::{Connection, config::DbConfig, types::Value};
 
 fn affinities(t: &Table, columns: &[&str]) -> Vec<Affinity> {
@@ -25,7 +25,19 @@ fn insert(c: &Connection, t: &Table, columns: &[&str], kinds: &[Affinity], line:
     Ok(())
 }
 
+/// A row with a link that leads nowhere: its table, its number, the table that it points to, and the number of the link.
+type Astray = (String, Option<i64>, String, i64);
+
 impl Sqlite {
+    /// Rows with a link that leads nowhere.
+    fn astray(&mut self) -> Result<std::collections::HashSet<Astray>> {
+        let c = self.now()?;
+        // A link to a table without a fitting key can't be checked, and then nobody can rely on it either.
+        let Ok(mut s) = c.prepare("pragma foreign_key_check") else { return Ok(Default::default()) };
+        let one = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+        Ok(s.query_map([], one).and_then(|rows| rows.collect::<rusqlite::Result<_>>()).unwrap_or_default())
+    }
+
     fn run(&mut self, sql: &str) -> Result<()> {
         self.now()?.execute_batch(sql).map_err(said)
     }
@@ -47,13 +59,15 @@ impl Keep for Sqlite {
         let mut all = vec![];
         for n in ["user_version", "application_id"] {
             let last = c.query_row(&format!("pragma {n}"), [], |r| r.get(0)).map_err(said)?;
-            all.push(Counter { name: n.into(), last, used: true });
+            all.push(Counter { name: n.into(), of: None, last, used: true });
         }
         let has =
             c.query_row("select count(*) from sqlite_master where name = 'sqlite_sequence'", [], |r| r.get::<_, i64>(0)).map_err(said)?;
         if has > 0 {
             let mut s = c.prepare("select name, seq from sqlite_sequence order by name").map_err(said)?;
-            let one = |r: &rusqlite::Row| Ok(Counter { name: format!("sequence {}", r.get::<_, String>(0)?), last: r.get(1)?, used: true });
+            let one = |r: &rusqlite::Row| {
+                Ok(Counter { name: format!("sequence {}", r.get::<_, String>(0)?), of: Some(r.get(0)?), last: r.get(1)?, used: true })
+            };
             all.extend(s.query_map([], one).map_err(said)?.collect::<rusqlite::Result<Vec<_>>>().map_err(said)?);
         }
         Ok(all)
@@ -119,13 +133,24 @@ impl Keep for Sqlite {
         Ok(())
     }
 
-    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], all: bool, feed: Feed) -> Result<Vec<Table>> {
+    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
         let now = Sqlite::objects(self)?;
+        let astray = self.astray()?;
+        let planned: Vec<String> = plan.iter().map(|b| name(&b.table.name)).collect();
+        let mine = |o: &Object| match scope {
+            Scope::Everything => true,
+            Scope::Table => planned.contains(o.of.as_ref().unwrap_or(&o.name)),
+            Scope::Rows => false,
+        };
         let mut again: Vec<Table> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.clone()).collect();
         let mut extra = vec![];
-        if all {
+        if scope != Scope::Rows {
             // A table can have the same columns and still be another one, for example with a check that wasn't there.
-            for t in tables.iter().filter(|t| !plan.iter().any(|b| b.table == **t && matches!(b.how, How::Whole { again: true }))) {
+            for t in tables
+                .iter()
+                .filter(|t| scope == Scope::Everything || planned.contains(&name(&t.name)))
+                .filter(|t| !plan.iter().any(|b| b.table == **t && matches!(b.how, How::Whole { again: true })))
+            {
                 let find = |all: &[Object]| all.iter().find(|o| o.kind == "table" && o.name == name(&t.name)).map(|o| o.sql.clone());
                 if find(&now) != find(was) {
                     if !plan.iter().any(|b| b.table == *t) {
@@ -134,7 +159,7 @@ impl Keep for Sqlite {
                     again.push(t.clone());
                 }
             }
-            for o in now.iter().rev().filter(|o| !was.contains(o)) {
+            for o in now.iter().rev().filter(|o| mine(o) && !was.contains(o)) {
                 self.run(&format!("drop {} if exists {}", o.kind, o.name))?;
             }
         }
@@ -182,17 +207,25 @@ impl Keep for Sqlite {
         // Whatever leans on a table comes last.
         let there = Sqlite::objects(self)?;
         for o in was.iter().filter(|o| !there.iter().any(|t| t.kind == o.kind && t.name == o.name)) {
-            if all || now.contains(o) || o.of.as_ref().is_some_and(|t| made.contains(t)) {
+            if mine(o) || now.contains(o) || o.of.as_ref().is_some_and(|t| made.contains(t)) {
                 self.run(&o.sql)?;
             }
         }
         // A full-text index that belongs to a table is filled by its triggers, and those were off.
         let index = "select name from sqlite_master where sql like 'create virtual table%using fts%content%=%'";
         let c = self.now()?;
-        let mut s = c.prepare(index).map_err(said)?;
-        let found: Vec<String> = s.query_map([], |r| r.get(0)).map_err(said)?.collect::<rusqlite::Result<_>>().map_err(said)?;
+        let found: Vec<String> = {
+            let mut s = c.prepare(index).map_err(said)?;
+            s.query_map([], |r| r.get(0)).map_err(said)?.collect::<rusqlite::Result<_>>().map_err(said)?
+        };
         for n in found.iter().map(|n| name(n)) {
             let _ = c.execute(&format!("insert into {n} ({n}) values ('rebuild')"), []);
+        }
+        // Links were off, so nobody else would notice. Rolling back everything brings back what there was, also if that wasn't right.
+        if scope != Scope::Everything
+            && let Some((from, to)) = self.astray()?.into_iter().find(|a| !astray.contains(a)).map(|a| (a.0, a.2))
+        {
+            return Err(format!("Rows of {from} would point to rows of {to} that are gone. Roll back both, or everything"));
         }
         Ok(extra)
     }

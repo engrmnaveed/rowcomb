@@ -143,6 +143,9 @@ pub struct Object {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counter {
     pub name: String,
+    /// The table whose rows it counts, as [`Table::shown`] writes it.
+    #[serde(default)]
+    pub of: Option<String>,
     pub last: i64,
     pub used: bool,
 }
@@ -160,6 +163,16 @@ pub enum How {
     Rows { remove: Vec<Vec<u8>>, change: Vec<Vec<u8>>, add: Vec<Vec<u8>> },
     /// All of them. `again` means that the table itself has to be made again, because it is gone or has other columns.
     Whole { again: bool },
+}
+
+/// How much is rolled back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Everything,
+    /// The tables of the plan, with their indexes, links, triggers and whatever else belongs to them.
+    Table,
+    /// Single rows, and nothing around them.
+    Rows,
 }
 
 /// Takes one line, which holds one row.
@@ -204,10 +217,12 @@ pub trait Keep {
 
     /// Begins to write. The tables are locked against others who write.
     fn begin(&mut self, tables: &[Table]) -> Result<()>;
-    /// Puts tables back. `feed` sends the lines of a whole table. `was` is everything that there was, and `all` means that whatever came
-    /// later has to go. That can take more tables along than the plan holds, for example when a type has to be made again. `tables` are all
-    /// that can be asked for. Returns those that were filled again without being in the plan.
-    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], all: bool, feed: Feed) -> Result<Vec<Table>>;
+    /// Puts tables back. `feed` sends the lines of a whole table. `was` is everything that there was. What came later has to go, as far as
+    /// the scope reaches, and nothing beyond it may be lost on the way: then this has to fail. Rolling back everything can take more tables
+    /// along than the plan holds, for example when a type has to be made again. `tables` are all that can be asked for. Returns those that
+    /// were filled again without being in the plan.
+    fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>>;
+    /// Comes last, right before `finish`, because some databases can't take it back.
     fn set_counters(&mut self, counters: &[Counter]) -> Result<()>;
     /// Makes final what was written since `begin`.
     fn finish(&mut self) -> Result<()>;

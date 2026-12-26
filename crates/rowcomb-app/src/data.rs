@@ -33,7 +33,7 @@ impl App {
     }
 
     pub fn open(&self, d: &Database) -> Result<Open<'_>> {
-        let open = |line| Open { app: self, identity: d.identity.clone(), line: Some(line) };
+        let open = |line| Open { app: self, identity: d.identity.clone(), line: Some(line), spent: false };
         if let Ok(mut idle) = self.idle.lock()
             && let Some((when, line)) = idle.get_mut(&d.identity).and_then(Vec::pop)
             && when.elapsed() < Duration::from_secs(60)
@@ -134,7 +134,7 @@ impl App {
             Some(t) => vec![self.find_table(&all, t)?],
             None => all,
         };
-        let one = |t: &Table| json!({"name": t.shown(), "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes});
+        let one = |t: &Table| json!({"name": t.shown(), "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
         let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
         let text = if table.is_some() {
             let t = &all[0];

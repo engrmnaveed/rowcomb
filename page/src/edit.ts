@@ -66,12 +66,14 @@ export function dropEdits() {
 
 const short = (v: Value | undefined) => (v == null ? "NULL" : v.length > 60 ? `“${v.slice(0, 60)}…”` : v === "" ? "empty text" : v);
 async function send(name: string, table: string, edits: object[], keys: Value[][]) {
-  const done = await ask<{ before: { id: string } }>("edit", { database: name, table, edits });
-  state.last = { db: name, table, since: done.before.id, keys };
+  const done = await ask<{ before: { id: string }; written: object }>("edit", { database: name, table, edits });
+  const lost = tableOf(name, table)?.too_large;
+  state.last = lost ? null : { db: name, table, since: done.before.id, keys, written: done.written };
   await Promise.all([refreshStart(), loadChanges(name)]);
   for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
-  tell("Written. Ctrl+Alt+Backspace takes it back");
+  tell(lost ? "Written" : "Written. Ctrl+Alt+Backspace takes it back");
 }
+const first = (name: string, table: string) => (tableOf(name, table)?.too_large ? `${table} is too large to copy, so this can't be taken back.` : FIRST);
 const FIRST = "First takes a checkpoint, so this can be taken back.", SAME = "If somebody has changed one of these rows since you looked, nothing is written.";
 
 export function write() {
@@ -82,7 +84,7 @@ export function write() {
   const lines = all.slice(0, 15).map((e) => `${e.key.join(", ")}: ${e.remove ? "the row is removed" : Object.keys(e.now).map((c) => `${c} from ${short(e.was[c])} to ${short(e.now[c])}`).join(", ")}`);
   if (all.length > 15) lines.push(`And ${plural(all.length - 15, "more row")}.`);
   state.confirm = {
-    title: `Write ${plural(all.length, "changed row")} to ${t.table} in ${t.db}?`, points: [...lines, FIRST, SAME], yes: "Write", doing: "Writing…", since: Date.now(), why: "", busy: false,
+    title: `Write ${plural(all.length, "changed row")} to ${t.table} in ${t.db}?`, points: [...lines, first(t.db, t.table), SAME], yes: "Write", doing: "Writing…", since: Date.now(), why: "", busy: false,
     go: async () => {
       const edits = all.map((e) => (e.remove ? { what: "remove", key: e.key, was: e.was } : { what: "set", key: e.key, was: e.was, now: e.now }));
       // A key that was changed itself names another row afterwards, and both have to be taken back.
@@ -107,7 +109,7 @@ export function writeForm() {
   const table = tableOf(f.db, f.table);
   state.confirm = {
     title: `Add a row to ${f.table} in ${f.db}?`, yes: "Add", doing: "Adding…", since: Date.now(), why: "", busy: false,
-    points: [...given.map(([c, v]) => `${c}: ${short(v!)}`), given.length ? "Everything else gets what the table gives by itself." : "Every column gets what the table gives by itself.", FIRST],
+    points: [...given.map(([c, v]) => `${c}: ${short(v!)}`), given.length ? "Everything else gets what the table gives by itself." : "Every column gets what the table gives by itself.", first(f.db, f.table)],
     go: async () => {
       const known = table?.key.every((k) => k in f.values);
       await send(f.db, f.table, [{ what: "add", now: f.values }], known ? [table!.key.map((k) => f.values[k]!)] : []);
@@ -122,9 +124,9 @@ export function takeBack() {
   const l = state.last;
   if (!l) return tell("There is nothing to take back");
   state.confirm = {
-    title: `Take back your last change in ${l.table}?`, points: [`Puts ${plural(l.keys.length, "row")} back as before.`, "First takes a checkpoint of now, so this can be rolled back too."], yes: "Take Back", doing: "Taking back…", since: Date.now(), why: "", busy: false,
+    title: `Take back your last change in ${l.table}?`, points: [`Puts ${plural(l.keys.length, "row")} back as before.`, "First takes a checkpoint of now, so this can be rolled back too.", "If somebody has changed one of these rows since, nothing is taken back."], yes: "Take Back", doing: "Taking back…", since: Date.now(), why: "", busy: false,
     go: async () => {
-      await ask("take-back", { database: l.db, table: l.table, since: l.since, keys: l.keys });
+      await ask("take-back", { database: l.db, table: l.table, since: l.since, keys: l.keys, written: l.written });
       state.last = null;
       await Promise.all([refreshStart(), loadChanges(l.db)]);
       for (const o of state.tabs) if (o.kind === "table" && o.db === l.db) void reload(o);
@@ -140,14 +142,14 @@ export async function runChange() {
   if (t.kind !== "question" || t.busy || !t.text.trim() || !mayChange(t.db)) return;
   t.busy = true;
   draw();
-  let rows: number | null = null;
-  try { rows = (await ask<{ rows: number | null }>("try", { database: t.db, statement: t.text })).rows; t.why = ""; } catch (e) { t.why = e instanceof Error ? e.message : String(e); }
+  let rows: number | null = null, large: string[] = [];
+  try { ({ rows, too_large: large } = await ask<{ rows: number | null; too_large: string[] }>("try", { database: t.db, statement: t.text })); t.why = ""; } catch (e) { t.why = e instanceof Error ? e.message : String(e); }
   t.busy = false;
   if (t.why) return draw();
   if (rows === 0) { t.why = "It would change no row, so nothing was written."; return draw(); }
   state.confirm = {
     title: rows === null ? `Run this in ${t.db}?` : `Change ${plural(rows, "row")} in ${t.db}?`, yes: "Run", doing: "Running…", since: Date.now(), why: "", busy: false,
-    points: [rows === null ? "This database can't try it without doing it, so how much it changes isn't known." : "It was tried, and taken back again. If it is about another number of rows now, nothing is written.", FIRST],
+    points: [rows === null ? "This database can't try it without doing it, so how much it changes isn't known." : "It was tried, and taken back again. If it is about another number of rows now, nothing is written.", FIRST, ...(large.length ? [`But not there, because it is too large to copy: ${large.join(", ")}.`] : [])],
     go: async () => {
       await ask("change", { database: t.db, statement: t.text, rows });
       t.answer = null;

@@ -6,7 +6,7 @@
 mod reply;
 
 use crate::{
-    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Result, Rows, Run, Table, Take, Way, Window, edit, lines,
+    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Result, Rows, Run, Scope, Table, Take, Way, Window, edit, lines,
     wire::{Need, Wire},
 };
 use reply::{Reply, words};
@@ -393,7 +393,7 @@ impl Keep for Redis {
         }
         Ok(())
     }
-    fn put_back(&mut self, plan: &[Back], _: &[Table], _: &[Object], _: bool, feed: Feed) -> Result<Vec<Table>> {
+    fn put_back(&mut self, plan: &[Back], _: &[Table], _: &[Object], _: Scope, feed: Feed) -> Result<Vec<Table>> {
         let mut all: Vec<Vec<Vec<u8>>> = vec![vec![b"MULTI".to_vec()]];
         for b in plan {
             match &b.how {
@@ -532,7 +532,17 @@ impl Driver for Redis {
         if watched.iter().any(Vec::is_empty) {
             return Err("A new key needs a name".into());
         }
-        self.send(&[[b"WATCH".to_vec()].into_iter().chain(watched.iter().cloned()).collect()])?;
+        // New names of keys that are there already.
+        let moved: Vec<Vec<u8>> = edits
+            .iter()
+            .filter(|e| e.what == Do::Set)
+            .filter_map(|e| of(&e.now, "key").flatten().filter(|n| Some(n) != e.key.first()))
+            .map(|n| bytes(&n))
+            .collect();
+        self.send(&[[b"WATCH".to_vec()].into_iter().chain(watched.iter().chain(&moved).cloned()).collect()])?;
+        if self.details(&moved, false)?.iter().any(Option::is_some) {
+            return self.leave("There is a key with this name already");
+        }
         let there = self.details(&watched, true)?;
         let mut all: Vec<Vec<Vec<u8>>> = vec![vec![b"MULTI".to_vec()]];
         for (e, is) in edits.iter().zip(&there) {

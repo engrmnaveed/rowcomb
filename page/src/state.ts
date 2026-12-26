@@ -54,7 +54,7 @@ export const state = {
   /** A new row that is being typed. */
   form: null as { db: string; table: string; values: Record<string, string> } | null,
   /** What was written last, so that it can be taken back. */
-  last: null as { db: string; table: string; since: string; keys: Value[][] } | null,
+  last: null as { db: string; table: string; since: string; keys: Value[][]; written: object } | null,
   told: "",
   narrow: false,
   /** Production rows can be read by an agent that shares this page. The user has been told so. */
