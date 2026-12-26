@@ -1,0 +1,20 @@
+[package]
+name = "rowcomb-reach"
+description = "Finds the databases that a project can reach, and says how careful to be with each"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+listeners = "0.6.1"
+serde_json = "1.0.157"
+yaml-rust2 = { version = "0.13.2", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"

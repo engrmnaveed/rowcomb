@@ -1,0 +1,458 @@
+//! Reading the address of a database.
+//!
+//! Programs disagree about odd addresses, and an address that is read wrongly could make a production server look local.
+//! So this reads what is plain, and calls everything else unclear. It never guesses.
+use std::{fmt, net::IpAddr};
+
+/// The families of databases, by the language they speak.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum Kind {
+    Postgres,
+    MySql,
+    Sqlite,
+    Redis,
+    Mongo,
+    SqlServer,
+    ClickHouse,
+    /// The project says that there is a database, but not which kind.
+    Unknown,
+}
+
+impl Kind {
+    /// The word used in answers and in addresses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Postgres => "postgresql",
+            Kind::MySql => "mysql",
+            Kind::Sqlite => "sqlite",
+            Kind::Redis => "redis",
+            Kind::Mongo => "mongodb",
+            Kind::SqlServer => "sqlserver",
+            Kind::ClickHouse => "clickhouse",
+            Kind::Unknown => "unknown",
+        }
+    }
+
+    pub fn port(self) -> u16 {
+        match self {
+            Kind::Postgres => 5432,
+            Kind::MySql => 3306,
+            Kind::Redis => 6379,
+            Kind::Mongo => 27017,
+            Kind::SqlServer => 1433,
+            Kind::ClickHouse => 8123,
+            Kind::Sqlite | Kind::Unknown => 0,
+        }
+    }
+
+    /// From a word that a project uses, such as the start of an address, a driver's name or a container's image.
+    pub fn from_word(word: &str) -> Option<Kind> {
+        let word = word.to_ascii_lowercase();
+        // `postgresql+asyncpg`, `mysql2`, `django.db.backends.postgresql`, `Npgsql.EntityFrameworkCore`
+        let has = |all: &[&str]| all.iter().any(|w| word.contains(w));
+        Some(match () {
+            _ if has(&["postg", "pgsql", "cockroach", "timescale", "pgvector", "neon"]) || word == "pg" => Kind::Postgres,
+            _ if has(&["mysql", "mariadb", "percona", "tidb", "trilogy"]) => Kind::MySql,
+            _ if has(&["sqlite", "libsql"]) => Kind::Sqlite,
+            _ if has(&["redis", "valkey", "garnet", "dragonfly"]) => Kind::Redis,
+            _ if has(&["mongo"]) => Kind::Mongo,
+            _ if has(&["sqlserver", "sqlsrv", "mssql"]) => Kind::SqlServer,
+            _ if has(&["clickhouse"]) => Kind::ClickHouse,
+            _ => return None,
+        })
+    }
+}
+
+/// Text that may hold a password. It can't be printed by accident.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Secret(String);
+impl Secret {
+    pub fn new(text: impl Into<String>) -> Secret {
+        Secret(text.into())
+    }
+    /// Only for connecting. Never for an answer, a log or an error message.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+/// Where an address leads, as far as its text says.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum At {
+    /// A database that is a file.
+    File(String),
+    /// A socket in the file system, or the one that the database's own library picks when the address names no host.
+    Socket(String),
+    Host(String, u16),
+    /// The text doesn't say it with certainty. The reason is a sentence for people.
+    Unclear(String),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Address {
+    pub kind: Kind,
+    pub at: At,
+    /// The name of the database. Empty if the address names none.
+    pub database: String,
+    pub user: Option<String>,
+    /// The address as it was written, with everything that is needed to connect.
+    pub whole: Secret,
+}
+
+impl Address {
+    /// Reads an address such as `postgres://user:password@host:5432/name`. `None` if the text isn't an address of a database.
+    pub fn read(text: &str) -> Option<Address> {
+        let text = text.trim();
+        let (scheme, rest) = match text.strip_prefix("jdbc:") {
+            Some(java) => java.split_once(':')?,
+            None => text.split_once(':')?,
+        };
+        if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+            return None;
+        }
+        let whole = Secret::new(text);
+        let plain = scheme.to_ascii_lowercase();
+        let hosted = |kind| Address {
+            kind,
+            at: At::Unclear("Its maker's own service decides where it leads".into()),
+            database: String::new(),
+            user: None,
+            whole: whole.clone(),
+        };
+        match plain.as_str() {
+            "file" => return Some(Address { kind: Kind::Sqlite, at: file(rest), database: String::new(), user: None, whole }),
+            "prisma" | "prisma+postgres" => return Some(hosted(Kind::Postgres)),
+            "libsql" => return Some(hosted(Kind::Sqlite)),
+            "http" | "https" | "ws" | "wss" | "tcp" | "ssh" => return None,
+            _ => {}
+        }
+        let kind = Kind::from_word(&plain).filter(|_| {
+            // `redis-cache:6379` is a host and a port, and `mysql:8` an image. An address has slashes.
+            rest.starts_with("//") || text.starts_with("jdbc:") || plain.starts_with("sqlite")
+        })?;
+        if kind == Kind::Sqlite {
+            return Some(Address { kind, at: file(rest), database: String::new(), user: None, whole });
+        }
+        let rest = rest.strip_prefix("//")?;
+        if kind == Kind::SqlServer {
+            return Some(semicolons(rest, whole));
+        }
+        Some(Address::with_slashes(kind, plain.ends_with("+srv"), rest, whole))
+    }
+
+    fn with_slashes(kind: Kind, looked_up: bool, rest: &str, whole: Secret) -> Address {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (front, tail) = rest.split_at(end);
+        let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+        let database = decode(path.trim_start_matches('/').split('#').next().unwrap_or("")).unwrap_or_default();
+        let unclear =
+            |why: &str| Address { kind, at: At::Unclear(why.into()), database: database.clone(), user: None, whole: whole.clone() };
+
+        // Libraries disagree about which @ ends the password, so more than one could mean two different servers.
+        if front.matches('@').count() > 1 || (!front.contains('@') && tail.contains('@')) {
+            return unclear("Its password holds a character that programs read differently, such as @, / or #");
+        }
+        let (user, hosts) = match front.split_once('@') {
+            Some((who, hosts)) => (decode(who.split(':').next().unwrap_or("")).filter(|u| !u.is_empty()), hosts),
+            None => (None, front),
+        };
+        let mut at = match read_hosts(kind, looked_up, hosts) {
+            Ok(at) => at,
+            Err(why) => return unclear(&why),
+        };
+
+        // What stands after the question mark can lead somewhere else than the host in front of it.
+        for (name, value) in query.split('#').next().unwrap_or("").split('&').filter_map(|p| p.split_once('=')) {
+            let value = decode(value).unwrap_or_else(|| value.to_string());
+            match name.to_ascii_lowercase().as_str() {
+                "host" | "socket" | "unixsocket" | "unix_socket" | "unix_sock" if value.starts_with('/') => {
+                    if value.contains("cloudsql") {
+                        return unclear("It goes through a cloud provider's proxy");
+                    }
+                    at = At::Socket(value);
+                }
+                "host" | "hostaddr" if matches!(&at, At::Host(h, _) if *h == value.to_ascii_lowercase()) => {}
+                "host" | "hostaddr" | "service" | "servicefile" | "port" | "dbname" | "database" if !value.is_empty() => {
+                    return unclear("What stands after its question mark can lead somewhere else than its host");
+                }
+                _ => {}
+            }
+        }
+        Address { kind, at, database, user, whole }
+    }
+
+    /// From single settings, such as `DB_HOST` and `DB_PORT`.
+    pub fn from_parts(kind: Kind, host: &str, port: Option<&str>, database: &str, user: Option<&str>, password: Option<&str>) -> Address {
+        let port = port.map(str::trim).filter(|p| !p.is_empty());
+        let at = match host.trim() {
+            "" => At::Socket(String::new()),
+            h if h.starts_with('/') && h.contains("cloudsql") => At::Unclear("It goes through a cloud provider's proxy".into()),
+            h if h.starts_with('/') => At::Socket(h.to_string()),
+            h if h.contains(['@', '/', '?']) => At::Unclear("Its host holds more than a name".into()),
+            h => {
+                let joined = match port {
+                    Some(p) if !h.starts_with('[') && h.matches(':').count() > 1 => format!("[{h}]:{p}"),
+                    Some(p) if !h.ends_with(|c: char| c.is_ascii_digit()) || !h.contains(':') => format!("{h}:{p}"),
+                    _ => h.to_string(),
+                };
+                read_hosts(kind, false, &joined).unwrap_or_else(At::Unclear)
+            }
+        };
+        let escape = |s: &str| {
+            s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()
+        };
+        let who = user.filter(|u| !u.is_empty()).map(|u| match password {
+            Some(p) if !p.is_empty() => format!("{}:{}@", escape(u), escape(p)),
+            _ => format!("{}@", escape(u)),
+        });
+        let place = match &at {
+            At::Host(h, p) if h.contains(':') => format!("[{h}]:{p}"),
+            At::Host(h, p) => format!("{h}:{p}"),
+            _ => String::new(),
+        };
+        let query = if let At::Socket(s) = &at
+            && !s.is_empty()
+        {
+            format!("?host={}", escape(s))
+        } else {
+            String::new()
+        };
+        let whole = format!("{}://{}{place}/{}{query}", kind.word(), who.unwrap_or_default(), escape(database));
+        Address { kind, at, database: database.to_string(), user: user.map(String::from), whole: Secret::new(whole) }
+    }
+
+    /// The address for people and agents. It never holds a password, and no name of a user either.
+    pub fn shown(&self) -> String {
+        let name = if self.database.is_empty() { String::new() } else { format!("/{}", self.database) };
+        match &self.at {
+            At::File(path) => path.clone(),
+            At::Socket(path) if path.is_empty() => format!("{}://{name}", self.kind.word()),
+            At::Socket(path) => format!("{}://{path}{name}", self.kind.word()),
+            At::Host(h, p) if h.contains(':') => format!("{}://[{h}]:{p}{name}", self.kind.word()),
+            At::Host(h, p) => format!("{}://{h}:{p}{name}", self.kind.word()),
+            At::Unclear(_) => format!("{}://…{name}", self.kind.word()),
+        }
+    }
+}
+
+/// Whether this name always means the computer that Rowcomb runs on. Odd spellings of the same address are not on the list, on purpose.
+pub fn is_this_computer(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()),
+        Err(_) => host == "localhost" || host.ends_with(".localhost") || host == "host.docker.internal",
+    }
+}
+
+fn file(rest: &str) -> At {
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    // Three slashes and a relative path, as Python's libraries write it. Four slashes mean an absolute one.
+    let path = path.strip_prefix("///").or_else(|| path.strip_prefix("//")).unwrap_or(path);
+    match path {
+        "" | ":memory:" | "/:memory:" => At::Unclear("It only exists in the memory of the program that opens it".into()),
+        p if p.contains(['$', '{', '<', '%']) => At::Unclear("A part of its path is filled in later".into()),
+        p => At::File(p.to_string()),
+    }
+}
+
+/// `server:1433;database=orchard;user=…`, as Java and Prisma write it for SQL Server.
+fn semicolons(rest: &str, whole: Secret) -> Address {
+    let mut parts = rest.split(';');
+    let mut hosts = parts.next().unwrap_or("").to_string();
+    let (mut database, mut user) = (String::new(), None);
+    for (name, value) in parts.filter_map(|p| p.split_once('=')) {
+        match name.trim().to_ascii_lowercase().replace(' ', "").as_str() {
+            "database" | "databasename" | "initialcatalog" => database = value.trim().to_string(),
+            "user" | "username" | "uid" | "userid" => user = Some(value.trim().to_string()),
+            "server" | "servername" if hosts.is_empty() => hosts = value.trim().to_string(),
+            "server" | "servername" => hosts.push('?'),
+            _ => {}
+        }
+    }
+    let hosts = hosts.split(['/', '\\']).next().unwrap_or("").to_string();
+    let at = read_hosts(Kind::SqlServer, false, &hosts).unwrap_or_else(At::Unclear);
+    Address { kind: Kind::SqlServer, at, database, user, whole }
+}
+
+/// One host or several. With several, the one furthest away counts.
+fn read_hosts(kind: Kind, looked_up: bool, hosts: &str) -> Result<At, String> {
+    let mut found: Option<(String, u16)> = None;
+    for one in hosts.split(',') {
+        let one = decode(one).ok_or("Its host can't be read")?;
+        if one.starts_with('/') {
+            return if hosts.contains(',') || one.contains("cloudsql") {
+                Err("It names several ways to a server".into())
+            } else {
+                Ok(At::Socket(one))
+            };
+        }
+        let (name, port) = match one.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            Some((ip, port)) => (ip.to_string(), port.strip_prefix(':').unwrap_or(port).to_string()),
+            None if one.matches(':').count() > 1 => (one.clone(), String::new()),
+            None => one.split_once(':').map(|(h, p)| (h.to_string(), p.to_string())).unwrap_or((one.clone(), String::new())),
+        };
+        if name.is_empty() {
+            if !hosts.contains(',') && port.is_empty() {
+                return Ok(At::Socket(String::new()));
+            }
+            return Err("It names no host".into());
+        }
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) {
+            return Err("A part of its host is filled in later, or can't be read".into());
+        }
+        let port = if port.is_empty() { kind.port() } else { port.parse().map_err(|_| "Its port is filled in later, or can't be read")? };
+        if found.as_ref().is_none_or(|(h, _)| is_this_computer(h) && !is_this_computer(&name)) {
+            found = Some((name.to_ascii_lowercase(), port));
+        }
+    }
+    let (name, port) = found.ok_or("It names no host")?;
+    if looked_up && is_this_computer(&name) {
+        return Err("Its hosts are looked up on the network".into());
+    }
+    Ok(At::Host(name, port))
+}
+
+/// `%40` becomes `@`. `None` if that doesn't work out.
+fn decode(text: &str) -> Option<String> {
+    let (mut out, mut from) = (vec![], text.bytes());
+    while let Some(b) = from.next() {
+        if b == b'%' {
+            let pair = [from.next()?, from.next()?];
+            out.push(u8::from_str_radix(std::str::from_utf8(&pair).ok()?, 16).ok()?);
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> At {
+        Address::read(text).unwrap_or_else(|| panic!("{text} is an address")).at
+    }
+    fn host(name: &str, port: u16) -> At {
+        At::Host(name.into(), port)
+    }
+
+    #[test]
+    fn plain_addresses_are_read() {
+        let a = Address::read("postgres://ann:s3cret@DB.Orchard.example:6000/orchard?sslmode=require").unwrap();
+        assert_eq!(
+            (a.kind, a.at.clone(), a.database.as_str(), a.user.as_deref()),
+            (Kind::Postgres, host("db.orchard.example", 6000), "orchard", Some("ann"))
+        );
+        assert_eq!(a.shown(), "postgresql://db.orchard.example:6000/orchard");
+        for (text, kind, port) in [
+            ("postgresql+asyncpg://localhost/orchard", Kind::Postgres, 5432),
+            ("mysql2://localhost/orchard", Kind::MySql, 3306),
+            ("mariadb://localhost/orchard", Kind::MySql, 3306),
+            ("rediss://localhost/0", Kind::Redis, 6379),
+            ("mongodb://localhost/orchard", Kind::Mongo, 27017),
+            ("jdbc:postgresql://localhost/orchard", Kind::Postgres, 5432),
+            ("jdbc:sqlserver://localhost;databaseName=orchard;encrypt=true", Kind::SqlServer, 1433),
+            ("sqlserver://localhost:1433;database=orchard;user=SA;password=x;", Kind::SqlServer, 1433),
+        ] {
+            let a = Address::read(text).unwrap();
+            assert_eq!((a.kind, a.at), (kind, host("localhost", port)), "{text}");
+        }
+        assert_eq!(at("postgres://u:p@[::1]:5433/x"), host("::1", 5433));
+        assert_eq!(at("postgres:///orchard"), At::Socket(String::new()));
+        assert_eq!(at("postgres://u@%2Fvar%2Frun%2Fpostgresql/x"), At::Socket("/var/run/postgresql".into()));
+        assert_eq!(at("postgres://u@localhost/x?host=/tmp"), At::Socket("/tmp".into()));
+        assert_eq!(at("file:./dev.db"), At::File("./dev.db".into()));
+        assert_eq!(at("sqlite:///orchard.db"), At::File("orchard.db".into()));
+        assert_eq!(at("sqlite:////srv/orchard.db"), At::File("/srv/orchard.db".into()));
+    }
+
+    /// Each of these can make a server on another computer look like this one, if it is read carelessly.
+    #[test]
+    fn an_address_that_could_mislead_is_never_this_computer() {
+        for text in [
+            "postgres://localhost/orchard?host=db.orchard.example",
+            "postgres://localhost/orchard?hostaddr=203.0.113.7",
+            "postgres://localhost/orchard?service=live",
+            "postgres://localhost,db.orchard.example/orchard",
+            "postgres://db.orchard.example,localhost/orchard",
+            "postgres://user:p@localhost@db.orchard.example/orchard",
+            "postgres://user:p@db.orchard.example@localhost/orchard",
+            "postgres://localhost:pa/ss@db.orchard.example/orchard",
+            "postgres://localhost#@db.orchard.example/orchard",
+            "postgres://localhost?x@db.orchard.example/orchard",
+            "postgres://${DB_HOST}/orchard",
+            "postgres://$DB_HOST/orchard",
+            "postgres://<host>/orchard",
+            "postgres://localhost:${PORT}/orchard",
+            "postgres://localhost.orchard.example/orchard",
+            "postgres://127.0.0.1.orchard.example/orchard",
+            "postgres://2130706433/orchard",
+            "postgres://user@/orchard?host=/cloudsql/orchard:europe:live",
+            "mongodb+srv://localhost/orchard",
+            "mongodb://localhost,db.orchard.example:27017/orchard",
+            "prisma://accelerate.example/?api_key=x",
+            "libsql://orchard.example",
+        ] {
+            match at(text) {
+                At::Unclear(_) => {}
+                At::Host(h, _) => assert!(!is_this_computer(&h), "{text} was read as {h}"),
+                other => panic!("{text} was read as {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_no_address_is_left_alone() {
+        for text in [
+            "",
+            "orchard",
+            "https://orchard.example",
+            "redis-cache:6379",
+            "mysql:8.4",
+            "postgres",
+            "C:\\orchard",
+            "smtp://mail.example",
+            "note: postgres://x",
+        ] {
+            assert_eq!(Address::read(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_password_never_shows() {
+        for text in [
+            "postgres://ann:s3cret@db.example/x",
+            "postgres://ann:s3cret@${HOST}/x",
+            "postgres://ann:s3cr@et@db.example/x",
+            "sqlserver://db;user=ann;password=s3cret",
+        ] {
+            let a = Address::read(text).unwrap();
+            for shown in [a.shown(), format!("{a:?}")] {
+                assert!(!shown.contains("s3cr"), "{shown}");
+            }
+        }
+        let a = Address::from_parts(Kind::Postgres, "db.example", Some("5432"), "x", Some("ann"), Some("s3cr/@et"));
+        assert!(!format!("{a:?} {}", a.shown()).contains("s3cr"));
+        assert_eq!(Address::read(a.whole.reveal()).unwrap().at, host("db.example", 5432), "what connects must lead to the same place");
+    }
+
+    #[test]
+    fn single_settings_are_read() {
+        let parts = |h, p| Address::from_parts(Kind::MySql, h, p, "orchard", None, None).at;
+        assert_eq!(parts("127.0.0.1", None), host("127.0.0.1", 3306));
+        assert_eq!(parts("localhost", Some("3307")), host("localhost", 3307));
+        assert_eq!(parts("localhost:3308", None), host("localhost", 3308));
+        assert_eq!(parts("::1", Some("3307")), host("::1", 3307));
+        assert_eq!(parts("/tmp/mysql.sock", None), At::Socket("/tmp/mysql.sock".into()));
+        assert_eq!(parts("", None), At::Socket(String::new()));
+        assert!(matches!(parts("${HOST}", None), At::Unclear(_)));
+        assert!(matches!(parts("localhost@db.example", None), At::Unclear(_)));
+    }
+}

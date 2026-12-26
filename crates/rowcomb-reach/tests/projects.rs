@@ -1,0 +1,241 @@
+//! Made-up projects, as their frameworks lay them out, and what Rowcomb finds in them.
+use rowcomb_reach::{
+    Database, Reach,
+    labels::{Label, Labels, Said},
+    listening::{Listener, Listening},
+    text::Vars,
+};
+use std::{collections::BTreeMap, fs, path::Path};
+
+/// Ports with somebody behind them. Everywhere else, nobody listens.
+struct Ports(Vec<(u16, Listener)>);
+impl Listening for Ports {
+    fn who(&self, port: u16) -> Listener {
+        self.0.iter().find(|p| p.0 == port).map_or(Listener::Nobody, |p| p.1.clone())
+    }
+}
+fn postgres_on(port: u16) -> Ports {
+    Ports(vec![(port, Listener::Database("postgres".into()))])
+}
+
+struct Orchard(tempfile::TempDir);
+impl Orchard {
+    fn new(files: &[(&str, &str)]) -> Orchard {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        Orchard(dir)
+    }
+    fn look(&self, here: &Ports) -> Reach {
+        self.look_with(here, &[], Labels::default())
+    }
+    fn look_with(&self, here: &Ports, shell: &[(&str, &str)], labels: Labels) -> Reach {
+        let shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Reach::look(self.0.path(), &shell, labels, here)
+    }
+}
+
+/// Name, address and label of everything that was found, sorted by name.
+fn all(r: &Reach) -> Vec<(String, String, &'static str)> {
+    let mut all: Vec<_> = r.databases.iter().map(|d| (d.name.clone(), d.address.shown(), d.label.map_or("none", Label::word))).collect();
+    all.sort();
+    all
+}
+fn want(all: &[(&str, &str, &'static str)]) -> Vec<(String, String, &'static str)> {
+    all.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), *c)).collect()
+}
+fn one<'a>(r: &'a Reach, name: &str) -> &'a Database {
+    r.databases.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", all(r)))
+}
+
+#[test]
+fn a_node_project_with_several_env_files_and_compose() {
+    let o = Orchard::new(&[
+        (".env", "DATABASE_URL=\"postgresql://ann:s3cret@localhost:5433/orchard_dev?schema=public\"\nREDIS_URL=redis://localhost:6379\n"),
+        (".env.production", "DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard\n"),
+        (".env.staging", "DATABASE_URL=postgres://ann:s3cret@staging-db.orchard.example/orchard\n"),
+        (".env.example", "DATABASE_URL=postgres://user:password@nowhere.example/no\n"),
+        (
+            "docker-compose.yml",
+            "services:\n  db:\n    image: postgres:${PG:-17}\n    ports: ['127.0.0.1:5433:5432']\n    environment:\n      POSTGRES_DB: orchard_dev\n      POSTGRES_PASSWORD: s3cret\n  cache:\n    image: docker.io/valkey/valkey:8\n    ports:\n      - target: 6379\n        published: 6379\n  admin:\n    image: dpage/pgadmin4\n  app:\n    build: .\n",
+        ),
+        (
+            "prisma/schema.prisma",
+            "// url = \"postgres://no.example/x\"\ngenerator client { provider = \"prisma-client\" }\ndatasource db {\n  provider = \"postgresql\"\n  url      = env(\"DATABASE_URL\")\n}\n",
+        ),
+        ("node_modules/x/.env", "DATABASE_URL=postgres://no.example/x\n"),
+    ]);
+    let r = o.look(&Ports(vec![(5433, Listener::Database("a container".into())), (6379, Listener::Database("a container".into()))]));
+    assert_eq!(
+        all(&r),
+        want(&[
+            ("cache", "redis://localhost:6379", "local"),
+            ("orchard@db.orchard.example:5432", "postgresql://db.orchard.example:5432/orchard", "none"),
+            ("orchard@staging-db.orchard.example:5432", "postgresql://staging-db.orchard.example:5432/orchard", "none"),
+            ("orchard_dev", "postgresql://localhost:5433/orchard_dev", "local"),
+        ])
+    );
+    let dev = one(&r, "orchard_dev");
+    assert_eq!(dev.found, [(".env".into(), "DATABASE_URL".into()), ("docker-compose.yml".into(), "services.db".to_string())]);
+    assert_eq!(one(&r, "orchard@db.orchard.example:5432").hint.as_deref(), Some("production"));
+    assert_eq!(one(&r, "orchard@staging-db.orchard.example:5432").hint.as_deref(), Some("staging"));
+    assert!(!format!("{:?}", r.databases).contains("s3cret"));
+    let prisma = r.project.tools.iter().find(|t| t.tool == "prisma").unwrap();
+    assert_eq!(prisma.url.as_deref(), Some("${DATABASE_URL}"));
+}
+
+#[test]
+fn a_rails_project_has_a_database_for_each_environment() {
+    let yml = "default: &default\n  adapter: postgresql\n  host: <%= ENV.fetch(\"DB_HOST\") { \"localhost\" } %>\n  pool: <%= ENV.fetch(\"MAX\") { 5 } %>\n\ndevelopment:\n  <<: *default\n  database: orchard_development\n\ntest:\n  <<: *default\n  database: orchard_test<%= ENV['N'] %>\n\nproduction:\n  primary:\n    <<: *default\n    host: db.orchard.example\n    database: orchard\n  cache:\n    adapter: sqlite3\n    database: storage/cache.sqlite3\n    url: <%= ENV['NOT_SET'] %>\n";
+    let r = Orchard::new(&[("config/database.yml", yml)]).look(&postgres_on(5432));
+    let found = all(&r);
+    assert!(
+        found.contains(&("orchard_development".into(), "postgresql://localhost:5432/orchard_development".into(), "local")),
+        "{found:?}"
+    );
+    assert!(found.contains(&("orchard".into(), "postgresql://db.orchard.example:5432/orchard".into(), "none")), "{found:?}");
+    let stages: Vec<_> = r.project.tools.iter().map(|t| t.stage.clone().unwrap()).collect();
+    assert_eq!(stages, ["development", "test", "production", "production"]);
+}
+
+#[test]
+fn other_frameworks() {
+    type Found = [(&'static str, &'static str, &'static str)];
+    let cases: [(&str, &str, &Found); 9] = [
+        (
+            ".env",
+            "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=orchard\nDB_USERNAME=ann\nDB_PASSWORD=s3cret\nMAIL_HOST=mail.example\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n",
+            &[("orchard", "mysql://127.0.0.1:3306/orchard", "local"), ("redis", "redis://127.0.0.1:6379", "local")],
+        ),
+        (
+            "src/main/resources/application-prod.yml",
+            "spring:\n  datasource:\n    url: jdbc:postgresql://${DB_HOST:db.orchard.example}:5432/orchard\n    username: ann\n",
+            &[("orchard", "postgresql://db.orchard.example:5432/orchard", "none")],
+        ),
+        (
+            "src/main/resources/application.properties",
+            "spring.datasource.url=jdbc:mysql://localhost:3306/orchard?useSSL=false\n",
+            &[("orchard", "mysql://localhost:3306/orchard", "local")],
+        ),
+        (
+            "appsettings.json",
+            "{ // the usual\n \"ConnectionStrings\": { \"Main\": \"Server=tcp:db.orchard.example,1433;Initial Catalog=orchard;User ID=ann;Password=s3cret\", \"Second\": \"Host=localhost;Database=other;Username=ann\" } }",
+            &[("orchard", "sqlserver://db.orchard.example:1433/orchard", "none"), ("other", "postgresql://localhost:5432/other", "local")],
+        ),
+        (
+            "orchard/settings.py",
+            "# HOST = 'no.example'\nDATABASES = {\n    'default': {\n        'ENGINE': 'django.db.backends.postgresql',\n        'NAME': os.environ.get('DB_NAME', 'orchard'),\n        'HOST': os.environ.get('DB_HOST', 'localhost'),\n        'PORT': '5432',\n    }\n}\n",
+            &[("orchard", "postgresql://localhost:5432/orchard", "local")],
+        ),
+        (
+            "alembic.ini",
+            "[alembic]\nsqlalchemy.url = postgresql+psycopg://ann:s3cret@localhost/orchard\n",
+            &[("orchard", "postgresql://localhost:5432/orchard", "local")],
+        ),
+        (
+            "drizzle.config.ts",
+            "export default defineConfig({\n  dialect: 'postgresql',\n  dbCredentials: { host: process.env.DB_HOST ?? 'localhost', port: 5432, database: 'orchard' },\n});\n",
+            &[("orchard", "postgresql://localhost:5432/orchard", "local")],
+        ),
+        (
+            "config/config.json",
+            r#"{"development": {"username": "root", "password": null, "database": "orchard_dev", "host": "127.0.0.1", "dialect": "mysql"}, "production": {"use_env_variable": "NOT_SET", "dialect": "mysql"}}"#,
+            &[("orchard_dev", "mysql://127.0.0.1:3306/orchard_dev", "local")],
+        ),
+        (
+            "knexfile.js",
+            "module.exports = {\n  development: { client: 'better-sqlite3', connection: { filename: './dev.sqlite3' } },\n  production: { client: 'pg', connection: 'postgres://ann:s3cret@db.orchard.example/orchard' },\n};\n",
+            &[("dev.sqlite3", "dev.sqlite3", "local"), ("orchard", "postgresql://db.orchard.example:5432/orchard", "none")],
+        ),
+    ];
+    for (file, text, found) in cases {
+        let r = Orchard::new(&[(file, text)]).look(&Ports(vec![]));
+        let found: Vec<_> = found.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), *c)).collect();
+        let got: Vec<_> = all(&r).into_iter().collect();
+        assert_eq!(got.iter().map(|g| (g.0.clone(), g.1.clone(), g.2)).collect::<Vec<_>>(), found, "{file}");
+    }
+}
+
+/// The reason this product exists: production behind a local address.
+#[test]
+fn a_tunnel_is_never_local() {
+    let o = Orchard::new(&[(".env", "DATABASE_URL=postgres://localhost:5433/orchard\n")]);
+    for (who, label) in [
+        (Listener::Database("postgres".into()), "local"),
+        (Listener::Nobody, "local"),
+        (Listener::Tunnel("ssh".into()), "none"),
+        (Listener::Unknown("node".into()), "none"),
+        (Listener::Unknown(String::new()), "none"),
+    ] {
+        let r = o.look(&Ports(vec![(5433, who.clone())]));
+        assert_eq!(all(&r)[0].2, label, "{who:?}");
+    }
+    // Settings for production that name this computer are probably waiting for a tunnel.
+    let o = Orchard::new(&[(".env.production", "DATABASE_URL=postgres://localhost:5433/orchard\n")]);
+    assert_eq!(all(&o.look(&Ports(vec![])))[0].2, "none");
+    // Without a host, the shell decides.
+    let o = Orchard::new(&[(".env", "DATABASE_URL=postgres:///orchard\n")]);
+    assert_eq!(all(&o.look(&Ports(vec![])))[0].2, "local");
+    assert_eq!(
+        all(&o.look_with(&Ports(vec![]), &[("PGHOST", "db.orchard.example")], Labels::default()))
+            .iter()
+            .find(|d| d.1 == "postgresql:///orchard")
+            .unwrap()
+            .2,
+        "none"
+    );
+}
+
+#[test]
+fn what_the_user_says_counts_until_somebody_else_listens() {
+    let o = Orchard::new(&[(".env", "A_URL=postgres://localhost:5433/orchard\nB_URL=postgres://db.orchard.example/orchard\n")]);
+    let node = || Listener::Unknown("node".into());
+    let first = o.look(&Ports(vec![(5433, node())]));
+    let id = |r: &Reach, shown: &str| r.databases.iter().find(|d| d.address.shown().contains(shown)).unwrap().identity.clone();
+    let said = |label, behind: Option<&str>| Said { label, rows: false, behind: behind.map(String::from) };
+    let labels = Labels(BTreeMap::from([
+        (id(&first, "localhost"), said(Label::Development, Some("unknown node"))),
+        (id(&first, "db.orchard"), said(Label::Staging, None)),
+    ]));
+    let label = |who, shown: &str| {
+        o.look_with(&Ports(vec![(5433, who)]), &[], labels.clone())
+            .databases
+            .iter()
+            .find(|d| d.address.shown().contains(shown))
+            .unwrap()
+            .label
+    };
+    assert_eq!(label(node(), "localhost"), Some(Label::Development));
+    assert_eq!(label(Listener::Tunnel("ssh".into()), "localhost"), None, "a tunnel took the port over");
+    assert_eq!(label(node(), "db.orchard"), Some(Label::Staging));
+}
+
+#[test]
+fn files_that_are_databases_are_found_and_links_are_not_followed() {
+    let o = Orchard::new(&[
+        ("data/notes.db", "SQLite format 3\0 and more"),
+        ("data/other.db", "not a database"),
+        ("prisma/schema.prisma", "datasource db {\n provider = \"sqlite\"\n url = \"file:./dev.db\"\n}"),
+    ]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/", o.0.path().join("everything")).unwrap();
+    assert_eq!(all(&o.look(&Ports(vec![]))), want(&[("dev.db", "prisma/dev.db", "local"), ("notes.db", "data/notes.db", "local")]));
+}
+
+/// Looking must be harmless and quick, also in a project made to be neither.
+#[test]
+fn nothing_in_a_project_is_run_or_changed() {
+    let trap = "require('fs').writeFileSync('sprung', '')\n$(touch sprung)\n`touch sprung`\n";
+    let names =
+        ["drizzle.config.ts", "knexfile.js", "prisma.config.ts", ".env", "app/settings.py", "config/database.yml", "docker-compose.yml"];
+    let o = Orchard::new(&names.map(|n| (n, trap)));
+    o.look(&Ports(vec![]));
+    fn count(dir: &Path) -> usize {
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).map(|p| if p.is_dir() { count(&p) } else { 1 }).sum()
+    }
+    assert_eq!(count(o.0.path()), names.len());
+}
