@@ -36,8 +36,16 @@ impl Place {
         let mut s = TcpStream::connect(("127.0.0.1", self.server.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let _ = s.write_all(request.as_bytes());
-        let mut said = vec![];
-        let _ = s.read_to_end(&mut said);
+        // An answer that never ends is one as well, such as the news.
+        let (mut said, mut part, start) = (vec![], [0; 4096], std::time::Instant::now());
+        while let Ok(n) = s.read(&mut part)
+            && n > 0
+        {
+            said.extend(&part[..n]);
+            if start.elapsed().as_secs() > 5 {
+                break;
+            }
+        }
         let said = String::from_utf8_lossy(&said).into_owned();
         (said.split(' ').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0), said)
     }
