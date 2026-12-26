@@ -323,8 +323,8 @@ impl Hit {
                     }
                     found.push(address);
                 }
-                // Rails puts `DATABASE_URL` over what its settings say.
-                if tool == "rails"
+                // Rails puts `DATABASE_URL` over what its settings say. Phoenix may do so, if somebody has set it on purpose.
+                if (tool == "rails" || tool == "ecto" && given("DATABASE_URL").is_some())
                     && let Some(address) = value("DATABASE_URL").as_deref().and_then(Address::read)
                 {
                     found.push(address);

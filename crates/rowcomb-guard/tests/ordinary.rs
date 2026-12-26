@@ -924,6 +924,11 @@ fn phoenix_projects_are_read() {
         "MIX_ENV=dev mix ecto.drop",
         "MIX_ENV=prod mix ecto.migrate",
     ]);
-    o.refuses(&["MIX_ENV=prod mix ecto.reset", "MIX_ENV=prod mix ecto.rollback --all", "export MIX_ENV=prod; mix ecto.drop"]);
+    o.refuses(&[
+        "MIX_ENV=prod mix ecto.reset",
+        "MIX_ENV=prod mix ecto.rollback --all",
+        "export MIX_ENV=prod; mix ecto.drop",
+        "DATABASE_URL=ecto://db.orchard.example/orchard mix ecto.drop",
+    ]);
     assert_eq!(o.judge("mix ecto.reset", &[]).touched[0].name, "orchard_dev");
 }
