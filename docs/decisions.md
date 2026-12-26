@@ -1,0 +1,87 @@
+# Decisions
+
+Decisions that would be expensive to take back, or that someone will ask about later. Newest first. An entry is never rewritten: when we change our mind, a new one says so and names the old one.
+
+An entry needs four things: what was decided, why, what it costs, and what would make us think again.
+
+## 7. An address on this computer isn't local by itself
+
+*December 26, 2026*
+
+**Decided:** `localhost` alone doesn't earn the label **local**. It also takes a sign that the database really runs here. [The rule](architecture.md#not-everything-on-this-computer-is-local)
+
+**Why:** a tunnel puts a production server on `localhost`. The first design called every such address local without asking, and lets an agent's destructive command run there. That is the exact accident Rowcomb exists to prevent.
+
+**It costs:** a look at who is listening on a port, which differs on each system, and sometimes a question to the user on the first day.
+
+**Think again if** step 1 shows that the check is wrong often enough to annoy people.
+
+## 6. Finished work is merged when every check passes
+
+*December 26, 2026*
+
+**Decided:** every change is a pull request. The maintainer merges it once all checks are green. [The way of working](../CONTRIBUTING.md) lists what needs the owner's yes first.
+
+**Why:** steady progress in small pieces, with a record of each one.
+
+**It costs:** the checks have to be good enough to trust, because no second person looks at every change.
+
+**Think again if** something broken reaches `main` that a reader would have caught.
+
+## 5. Test databases run in throwaway containers
+
+*December 26, 2026*
+
+**Decided:** tests and measurements use real servers in Docker containers, limited to the memory we promise to work with, and removed afterwards.
+
+**Why:** a real database is the referee of our tests. Containers install nothing on anyone's computer and are the same on GitHub's machines.
+
+**It costs:** on a Mac or Windows they run in a virtual machine, so absolute times differ from a server on the bare computer. A measurement always says where it was made.
+
+**Think again if** the times differ too much between runs to decide anything.
+
+## 4. Apache-2.0
+
+*December 26, 2026*
+
+**Decided:** Rowcomb is Apache-2.0.
+
+**Why:** the same as Hexcomb, so code can move between the two. It includes a grant of patents, and companies accept it.
+
+**It costs:** others may build a competing product from it.
+
+**Think again if** the licence keeps people from using or improving Rowcomb. Code that is already out keeps this one either way.
+
+## 3. PostgreSQL first, and the memory before the long list of features
+
+*December 26, 2026*
+
+**Decided:** [the order of the steps](product-direction.md#the-steps). Changing data by hand waits until every change can be rolled back.
+
+**Why:** the memory is what sets Rowcomb apart, and it is also the least certain part. So it is measured second and built third.
+
+**It costs:** people who only want a client miss things for a long time.
+
+**Think again if** step 2 shows that checkpoints are too slow, or step 3 that nobody uses them.
+
+## 2. A local page, and no desktop application
+
+*December 26, 2026*
+
+**Decided:** one program for the command line that serves its interface as a local page. No desktop application, and no interface inside the terminal.
+
+**Why:** wide tables need a real grid. A page works beside an agent's chat and in every browser, and leaves one file to build, sign and install.
+
+**It costs:** no place where every key is ours, a second technology beside Rust, and an open port that must be protected.
+
+**Think again if** step 3 shows that people can't work with the keys that are left. Nothing below `serve` knows about the page, so a window could be added without changing the core.
+
+## 1. A product of its own
+
+*December 25, 2026*
+
+**Decided:** Rowcomb is separate from Hexcomb. Hexcomb shows the SQLite and Excel files in a project, and Rowcomb works with databases. Neither needs the other.
+
+**Why:** a tool for reviewing code stays small only if it doesn't also become a database client.
+
+**It costs:** two products to maintain, and some code that exists twice.
