@@ -21,9 +21,21 @@ impl App {
         Store::new(&self.places.state, &self.here(d))
     }
 
+    /// Files of this project that have checkpoints and are gone.
+    pub(crate) fn lost(&self) -> Vec<String> {
+        let top = crate::top_of(&self.folder);
+        let all = std::fs::read_dir(self.places.state.join("checkpoints")).into_iter().flatten().flatten();
+        let one = |e: std::fs::DirEntry| {
+            let about: Value = serde_json::from_slice(&std::fs::read(e.path().join("file.json")).ok()?).ok()?;
+            let file = about["file"].as_str().filter(|_| about["folder"] == json!(top))?;
+            (!top.join(file).exists()).then(|| file.to_string())
+        };
+        all.filter_map(one).collect()
+    }
+
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        if ![address::Kind::Postgres, address::Kind::MySql, address::Kind::Sqlite].contains(&d.address.kind) {
+        if ![address::Kind::Postgres, address::Kind::MySql, address::Kind::Redis, address::Kind::Sqlite].contains(&d.address.kind) {
             return Err(format!("Rowcomb can't remember {} yet", d.address.kind.word()));
         }
         match d.label {
@@ -44,7 +56,13 @@ impl App {
 
     pub fn take(&self, d: &Database, kind: Kind, why: &str, large: bool, news: rowcomb_memory::News) -> Result<Checkpoint> {
         self.remembers(d)?;
-        let c = self.store(d).take(&mut *self.open(d)?, kind, why, large, news)?;
+        let store = self.store(d);
+        let c = store.take(&mut *self.open(d)?, kind, why, large, news)?;
+        if let address::At::File(file) = &d.address.at {
+            // Once the file is deleted, nothing else may say that there was one.
+            let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
+            std::fs::write(store.folder().join("file.json"), text).map_err(|e| format!("The checkpoint can't be finished: {e}"))?;
+        }
         self.note("checkpoint", Some(&d.name), None, why);
         Ok(c)
     }

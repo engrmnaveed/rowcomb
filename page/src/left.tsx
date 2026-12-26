@@ -94,7 +94,8 @@ export function Left() {
               {items.filter((i) => i.kind === "change" && i.db === d.name).map((i) => {
                 const t = changesOf(d.name, i.table!)!;
                 const done = t.rows.length > 0 && t.rows.every((r) => r.reviewed);
-                return <div {...props(i)} class={cls(i, "l1")} key={i.table}><span title={done ? "Reviewed" : "Not reviewed"}>{done ? "☑" : "☐"}</span><span class="name">{i.table}</span><span class="end">{t.dropped ? <span class="g">gone</span> : t.made ? <span class="n">new</span> : <Count n={t.new} c={t.changed} g={t.gone} />}</span></div>;
+                const line = <div {...props(i)} class={cls(i, "l1")} key={i.table}><span title={done ? "Reviewed" : "Not reviewed"}>{done ? "☑" : "☐"}</span><span class="name">{i.table}</span><span class="end">{t.dropped ? <span class="g">gone</span> : t.made ? <span class="n">new</span> : <Count n={t.new} c={t.changed} g={t.gone} />}</span></div>;
+                return <>{line}{t.structure.map((s) => <div class="l2 quiet wrap" key={s}>{s}</div>)}</>;
               })}
               {typeof c === "object" && c.others.map((o) => <div class="l1 quiet wrap" key={o}>{o}</div>)}
               {d.checkpoints.length > 0 && <div class="grp">Checkpoints of {d.name}</div>}
@@ -103,7 +104,7 @@ export function Left() {
                 const on = typeof c === "object" && c.since.id === p.id;
                 return <div {...props(i)} class={cls(i, "l1")} key={p.id} title={p.why}><span class={on ? "honey" : "faint"}>{on ? "●" : "○"}</span><span>{time(p.taken)}</span><span class="end quiet cut">{p.why.toLowerCase()}</span></div>;
               })}
-              {d.space > 0 && <div class="l1 faint">{d.checkpoints.length} kept, {(d.space / 1e6).toFixed(1)} MB on disk</div>}
+              {d.space > 0 && <div class="l1 faint">{d.checkpoints.length} kept, {d.space < 1e6 ? `${Math.ceil(d.space / 1e3)} KB` : `${(d.space / 1e6).toFixed(1)} MB`} on disk</div>}
             </div>
           );
         })}

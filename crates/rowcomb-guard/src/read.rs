@@ -840,7 +840,9 @@ impl Walk<'_> {
         let host = o.value(&["-h", "--host", "-S", "--socket"]);
         let port = o.value(if kind == Kind::MySql { &["-P", "--port"] } else { &["-p", "--port"] });
         let aim = match given {
-            _ if texts.iter().any(|t| sql::moves_on(t)) => Aim::Nothing("It moves on to another database.".into()),
+            _ if texts.iter().any(|t| sql::moves_on(t) || kind == Kind::Redis && sql::selects(t)) => {
+                Aim::Nothing("It moves on to another database.".into())
+            }
             Some(a) if a.contains("://") => Aim::Address(a),
             // `host=… dbname=…`, as PostgreSQL's own programs take it.
             Some(a) if kind == Kind::Postgres && a.contains('=') => {
@@ -862,6 +864,8 @@ impl Walk<'_> {
             }
             Some(a) if a.contains('$') => Aim::Address(a),
             Some(a) => Aim::Parts { kind, host, port, database: a },
+            // Redis has numbers instead of names.
+            None if kind == Kind::Redis => Aim::Parts { kind, host, port, database: o.value(&["-n"]).unwrap_or_default() },
             None => Aim::Parts { kind, host, port, database: String::new() },
         };
         self.hit(what, aim, around);

@@ -174,6 +174,9 @@ fn a_deleted_sqlite_file_comes_back() {
     }
     assert_eq!(fs::read(&file).unwrap(), before, "a checkpoint changes nothing");
     fs::remove_file(&file).unwrap();
+    // Also when no setting names it any more, and only the file itself had told about it.
+    fs::remove_file(dir.path().join(".env")).unwrap();
+    assert!(app.list().unwrap().text.contains("a checkpoint"));
     let changes = app.changes(None, None, None).unwrap();
     assert!(changes.text.contains("the table is gone"), "{}", changes.text);
     app.rollback("dev.db", None, None, &mut Types("dev.db", String::new())).unwrap();

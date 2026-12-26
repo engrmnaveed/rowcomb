@@ -5,6 +5,7 @@
 pub mod lines;
 pub mod mysql;
 pub mod postgres;
+pub mod redis;
 pub mod sqlite;
 pub mod tls;
 mod wire;
@@ -109,6 +110,10 @@ pub struct Window {
 }
 
 impl Table {
+    /// Whether its rows can be remembered. A view holds none of its own.
+    pub fn holds_rows(&self) -> bool {
+        ["table", "keys"].contains(&self.kind.as_str())
+    }
     /// The columns whose values are kept: all but those that the database works out itself.
     pub fn kept(&self) -> Vec<&Column> {
         self.columns.iter().filter(|c| !c.generated).collect()
@@ -181,6 +186,10 @@ pub trait Keep {
     /// Sends rows, sorted by key, with the given columns. With a mark, only those written since.
     fn lines(&mut self, t: &Table, columns: &[&str], since: Option<&str>, take: Take) -> Result<()>;
 
+    /// Whether a row, as a whole line, would be gone by now without anybody deleting it. Such a row counts neither before nor afterwards.
+    fn is_over(&self, _line: &[u8]) -> bool {
+        false
+    }
     /// What a person has to know before a roll back begins, if it can't be done in one step. `structure` means that more than rows differ,
     /// and `tables` are those that differ.
     fn caveat(&mut self, _structure: bool, _tables: &[String]) -> Result<Option<String>> {

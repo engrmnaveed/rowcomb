@@ -158,7 +158,7 @@ impl App {
     }
 
     pub fn reach(&self) -> Result<Reach> {
-        Ok(Reach::look(&self.folder, &self.shell, self.labels()?, &self.added()?, &*self.here))
+        Ok(Reach::look(&self.folder, &self.shell, self.labels()?, &self.added()?, &self.lost(), &*self.here))
     }
 
     /// The database that a word means: its name, or its address as `rowcomb list` shows it.

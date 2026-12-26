@@ -14,7 +14,7 @@ use std::{
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
 
-This is an early version. It works with PostgreSQL on this computer.
+This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
 Usage: rowcomb [command]
@@ -27,7 +27,7 @@ Without a command, it opens its page in your browser. In the same way:
   list                            The databases that this project's settings lead to
   structure <database> [table]    Its tables and columns
   rows <database> <table>         Some rows. --limit <n>, --after <key>, --sort <column>, --down, --find <text>
-  ask <database> <question>       Asks in SQL. It can only read. --limit <n>
+  ask <database> <question>       Asks in SQL, or a command of Redis. It can only read. --limit <n>
 
   checkpoint <database>           Remembers what it holds now. --large copies tables above 1 GB as well
   changes [database] [table]      What changed since the checkpoint. --since <checkpoint>

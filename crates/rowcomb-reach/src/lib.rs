@@ -12,7 +12,11 @@ use address::{Address, At, Kind, is_this_computer};
 use labels::{Label, Labels};
 use listening::{Listener, Listening};
 use project::{Find, Project, identity};
-use std::{cell::RefCell, collections::BTreeMap, path::Path};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Component, Path, PathBuf},
+};
 use text::Vars;
 
 /// One database, with every place in the project that leads to it.
@@ -49,6 +53,8 @@ pub struct Added {
 }
 /// Where these are found, in the place of a file's name.
 const BY_HAND: &str = "added by you";
+/// A database that is a file, and that is only known from its checkpoints, because somebody has deleted it.
+const BY_CHECKPOINT: &str = "a checkpoint";
 
 impl Database {
     /// Whether it has to be treated as production.
@@ -75,17 +81,37 @@ pub struct Reach {
 /// What a database is known by, also outside of this project. Two projects can both have a `dev.db`, and those are not the same.
 fn known_as(address: &Address, services: &BTreeMap<String, Option<u16>>, top: &Path) -> String {
     match &address.at {
-        At::File(f) => format!("{} file:{}", address.kind.word(), top.join(f).display()),
+        At::File(f) => {
+            // `./a.db` and `b/../a.db` are the same file as `a.db`.
+            let mut path = PathBuf::new();
+            for part in top.join(f).components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::ParentDir => drop(path.pop()),
+                    part => path.push(part),
+                }
+            }
+            format!("{} file:{}", address.kind.word(), path.display())
+        }
         _ => identity(address, services),
     }
 }
 
 impl Reach {
-    pub fn look(folder: &Path, outside: &Vars, labels: Labels, added: &[Added], here: &dyn Listening) -> Reach {
+    pub fn look(folder: &Path, outside: &Vars, labels: Labels, added: &[Added], lost: &[String], here: &dyn Listening) -> Reach {
         let mut project = project::look(folder, outside);
         for a in added {
             let stage = project::stage_of(&a.name).map(String::from);
             project.finds.push(Find { address: a.address.clone(), file: BY_HAND.into(), name: a.name.clone(), stage, service: None });
+        }
+        for file in lost {
+            project.finds.push(Find {
+                address: Address::file(file),
+                file: BY_CHECKPOINT.into(),
+                name: String::new(),
+                stage: None,
+                service: None,
+            });
         }
         let port = |f: &Find| match &f.address.at {
             At::Host(h, p) if is_this_computer(h) => Some(*p),

@@ -225,7 +225,7 @@ function StructureTab({ t }: { t: Extract<Tab, { kind: "structure" }> }) {
   return (
     <div class="pane pad">
       <h1>{table.name}</h1>
-      <p class="quiet">A {table.kind}{table.about_rows != null && ` with about ${table.about_rows.toLocaleString("en")} rows`}, {(table.bytes / 1e6).toFixed(1)} MB</p>
+      <p class="quiet">{table.kind === "keys" ? "All keys of this database" : `A ${table.kind}`}{table.about_rows != null && ` with about ${table.about_rows.toLocaleString("en")} ${table.kind === "keys" ? "keys" : "rows"}`}, {(table.bytes / 1e6).toFixed(1)} MB</p>
       {c && c.structure.length > 0 && <div class="box wait"><h2 class="honey">Since the checkpoint</h2><ul>{c.structure.map((s) => <li key={s}>{s}</li>)}</ul></div>}
       <table class="plain"><thead><tr><th>Column</th><th>Type</th><th></th><th>Default</th></tr></thead><tbody>
         {table.columns.map((c) => <tr key={c.name}><td><b>{c.name}</b>{table.key.includes(c.name) && <small class="honey"> key</small>}</td><td><code>{c.kind}</code></td><td class="quiet">{c.nullable ? "may be empty" : ""}{c.generated ? "worked out by the database" : ""}</td><td class="quiet"><code>{c.default}</code></td></tr>)}
