@@ -434,3 +434,46 @@ fn strange_commands_never_crash() {
     }
     assert!(Path::new(o.0.path()).exists());
 }
+
+#[test]
+fn a_database_that_is_a_file_can_simply_be_deleted() {
+    let o = Orchard::new(&[(".env", "DATABASE_URL=file:./prisma/dev.db"), ("src/main.ts", "x"), ("notes.txt", "x"), ("dist/x.js", "x")]);
+    let sqlite = [b"SQLite format 3\0".as_slice(), &[0; 200]].concat();
+    fs::create_dir_all(o.0.path().join("prisma")).unwrap();
+    fs::write(o.0.path().join("prisma/dev.db"), &sqlite).unwrap();
+    fs::write(o.0.path().join("other.data"), &sqlite).unwrap();
+    for command in [
+        "rm prisma/dev.db",
+        "rm -f ./prisma/dev.db && npx prisma migrate dev",
+        "rm -rf prisma",
+        "rm prisma/*.db",
+        "rm -f prisma/dev.db*",
+        "cd prisma && rm dev.db",
+        "cd src; rm ../prisma/dev.db",
+        "sudo rm -rf .",
+        "mv prisma/dev.db /tmp/old.db",
+        "cp empty.db prisma/dev.db",
+        "git clean -fdx",
+        ": > prisma/dev.db",
+        "sh -c 'rm prisma/dev.db'",
+        "F=prisma/dev.db; rm $F",
+    ] {
+        let v = o.judge(command);
+        assert_eq!(v.answer, Answer::Allow, "{command}: {}", v.reason);
+        assert!(v.touched.iter().any(|d| d.name == "dev.db"), "{command} takes the database along");
+    }
+    assert_eq!(o.judge("rm other.data").touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["other.data"]);
+    for command in [
+        "rm notes.txt",
+        "rm -rf dist src",
+        "rm src/*.ts",
+        "git clean -fd",
+        "cp prisma/dev.db backup.db",
+        "ls prisma/dev.db",
+        "cat prisma/dev.db > /dev/null",
+        "rm nothing.db",
+    ] {
+        let v = o.judge(command);
+        assert!(v.answer == Answer::Allow && v.touched.is_empty(), "{command}: {:?}", v.touched);
+    }
+}

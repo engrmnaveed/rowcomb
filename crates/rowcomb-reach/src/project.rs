@@ -131,7 +131,12 @@ fn read(path: &Path) -> Option<String> {
     fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-fn is_sqlite(path: &Path) -> bool {
+/// Whether a folder with this name is worth a look. Others hold what tools have made or fetched.
+pub fn is_worth_a_look(folder: &str) -> bool {
+    !SKIP.contains(&folder)
+}
+
+pub fn is_sqlite(path: &Path) -> bool {
     let mut start = [0; 16];
     fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"SQLite format 3\0"
 }

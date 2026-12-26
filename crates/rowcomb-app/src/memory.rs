@@ -18,8 +18,8 @@ impl App {
 
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        if d.address.kind != address::Kind::Postgres {
-            return Err(format!("Rowcomb can't remember {} yet, only PostgreSQL", d.address.kind.word()));
+        if ![address::Kind::Postgres, address::Kind::Sqlite].contains(&d.address.kind) {
+            return Err(format!("Rowcomb can't remember {} yet", d.address.kind.word()));
         }
         match d.label {
             Some(Label::Local | Label::Development) if d.is_elsewhere() && !d.copies => Err(format!(

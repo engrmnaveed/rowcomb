@@ -74,7 +74,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 
 | Piece | Proof |
 |---|---|
-| **5.1** SQLite | The same tests as for PostgreSQL, without a change to the core |
+| **5.1** (done) SQLite | The same tests as for PostgreSQL, without a change to the core |
 | **5.2** MySQL and MariaDB | The same. Where structure can't be taken back, Rowcomb says so before it starts |
 | **5.3** Redis: keys of every kind, with their time to live | A key fits beside a table without pretending to be one |
 

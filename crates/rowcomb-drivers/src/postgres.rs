@@ -3,7 +3,7 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Object, Refused, Result, Rows, Table, Way, Window};
+use crate::{Driver, Object, Refused, Result, Rows, Table, Way, Window};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -289,5 +289,20 @@ impl Postgres {
             rows.truncate(limit);
             Ok(Rows { columns: names, kinds, rows, more })
         })
+    }
+}
+
+impl Driver for Postgres {
+    fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        Postgres::rows(self, t, w)
+    }
+    fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        Postgres::ask(self, question, limit)
+    }
+    fn pulse(&mut self) -> Result<String> {
+        Postgres::pulse(self)
+    }
+    fn is_closed(&self) -> bool {
+        Postgres::is_closed(self)
     }
 }

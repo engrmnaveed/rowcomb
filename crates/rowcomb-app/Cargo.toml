@@ -27,5 +27,6 @@ keyring-core = "1.1.1"
 windows-native-keyring-store = "1.1.0"
 
 [dev-dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rowcomb-testing = { path = "../rowcomb-testing" }
 tempfile = "3.27.0"
