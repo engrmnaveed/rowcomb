@@ -117,6 +117,7 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Putting everything back** makes the indexes and links again afterwards, which is more than four times faster than keeping them
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
 - **Before every roll back** a checkpoint is taken, so that it can be taken back too
+- **Checkpoints belong to a project.** Two projects can have a database with the same name on the same port, one after the other, and the rows of one must never get into the other
 - **A checkpoint holds the structure as well:** schemas, extensions, types, sequences, functions, tables with their constraints, indexes and links, views, triggers, policies, owners, rights and comments. What isn't there any more is made again
 - **What isn't covered:** aggregates, publications, foreign servers, statistics objects, and rights on single columns. A roll back of everything compares what it knows, so these can be missing without a warning
 - **What changed is shown since the last start,** which is a checkpoint by hand or at the beginning of an agent's session, and not since the last single command. Five starts, four from before a command and two from before a roll back are kept for each database

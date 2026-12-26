@@ -171,3 +171,34 @@ fn a_deleted_sqlite_file_comes_back() {
     let rows = app.rows("dev.db", "trees", &Window { limit: 5, ..Window::default() }, Who::Somebody).unwrap();
     assert_eq!(rows.json["rows"], json!([["1", "Apple"], ["2", "Pear"]]));
 }
+
+#[test]
+fn two_projects_never_share_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home").to_string_lossy().into_owned();
+    let project = |name: &str| {
+        let folder = dir.path().join(name);
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        fs::write(folder.join(".env"), "DATABASE_URL=file:./dev.db\n").unwrap();
+        rusqlite::Connection::open(folder.join("dev.db"))
+            .unwrap()
+            .execute_batch(&format!("create table t (a); insert into t values ('{name}')"))
+            .unwrap();
+        App::new(folder, [("ROWCOMB_HOME".to_string(), home.clone())].into_iter().collect()).unwrap()
+    };
+    let (one, two) = (project("one"), project("two"));
+    one.checkpoint("dev.db", false, &mut Nobody, &mut |_, _, _| {}).unwrap();
+    assert!(two.changes(Some("dev.db"), None, None).unwrap_err().contains("There is no checkpoint"));
+    one.label("dev.db", "production", &mut Nobody).unwrap();
+    assert!(one.database("dev.db").unwrap().is_production() && !two.database("dev.db").unwrap().is_production());
+
+    // The same address on the same computer, which another project uses today.
+    for app in [&one, &two] {
+        fs::write(app.folder.join(".env"), "DATABASE_URL=postgres://localhost:5432/dev\n").unwrap();
+    }
+    let (a, b) = (one.database("dev").unwrap(), two.database("dev").unwrap());
+    assert_eq!(a.identity, b.identity);
+    let state = dir.path().join("home/state/checkpoints");
+    let place = |app: &App, d| format!("{:?}", app.store(d).folder().strip_prefix(&state));
+    assert_ne!(place(&one, &a), place(&two, &b));
+}

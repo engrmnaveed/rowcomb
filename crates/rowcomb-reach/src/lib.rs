@@ -72,6 +72,14 @@ pub struct Reach {
     asked: RefCell<BTreeMap<u16, Listener>>,
 }
 
+/// What a database is known by, also outside of this project. Two projects can both have a `dev.db`, and those are not the same.
+fn known_as(address: &Address, services: &BTreeMap<String, Option<u16>>, top: &Path) -> String {
+    match &address.at {
+        At::File(f) => format!("{} file:{}", address.kind.word(), top.join(f).display()),
+        _ => identity(address, services),
+    }
+}
+
 impl Reach {
     pub fn look(folder: &Path, outside: &Vars, labels: Labels, added: &[Added], here: &dyn Listening) -> Reach {
         let mut project = project::look(folder, outside);
@@ -91,7 +99,7 @@ impl Reach {
             let id = if let At::Unclear(_) = f.address.at {
                 format!("unclear {} {}", f.file, f.address.shown())
             } else {
-                identity(&f.address, &reach.services)
+                known_as(&f.address, &reach.services, &reach.project.top)
             };
             match groups.iter_mut().find(|g| g.0 == id) {
                 Some(g) => g.1.push(f),
@@ -119,7 +127,7 @@ impl Reach {
 
     /// Judges a database that a command names, which may be one that no file mentions.
     pub fn of(&self, address: &Address, here: &dyn Listening) -> Database {
-        let id = identity(address, &self.services);
+        let id = known_as(address, &self.services, &self.project.top);
         if !matches!(address.at, At::Unclear(_))
             && let Some(d) = self.databases.iter().find(|d| d.identity == id)
         {

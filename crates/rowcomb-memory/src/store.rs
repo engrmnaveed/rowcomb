@@ -81,10 +81,17 @@ fn private(dir: &Path) -> std::io::Result<()> {
 }
 
 impl Store {
-    /// `name` is the database's identity in the user's settings.
+    /// `name` says which database this is, and in which project. Its last line is the part that people would recognise.
     pub fn new(state: &Path, name: &str) -> Store {
-        let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(60).collect();
-        Store { dir: state.join("checkpoints").join(format!("{plain}-{}", &blake3::hash(name.as_bytes()).to_hex()[..8])) }
+        let last = name.lines().last().unwrap_or("");
+        let plain: String = last.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let plain = &plain[plain.len().saturating_sub(60)..];
+        Store { dir: state.join("checkpoints").join(format!("{plain}-{}", &blake3::hash(name.as_bytes()).to_hex()[..16])) }
+    }
+
+    /// Where its checkpoints are.
+    pub fn folder(&self) -> &Path {
+        &self.dir
     }
 
     /// All checkpoints, the newest first. One that can't be read is left out.
