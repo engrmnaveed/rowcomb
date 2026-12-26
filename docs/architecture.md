@@ -50,7 +50,7 @@ These hold as well, and get their test with the part they belong to:
 
 5. **Reading only is enforced by the database** ([test](../crates/rowcomb-drivers/tests/postgres.rs)), through a login or a transaction that can't write, never by checking the text of a question. Checks of the text have been beaten again and again in similar tools
 6. **When in doubt, it is production.** An address that can't be read with certainty gets no label, and no label is treated as production
-7. **A password is never in an answer, a log or an error message**
+7. **A password is never in an answer, a log or an error message.** Commands are kept without the passwords that stand in them. There is no complete list of the ways to write one, so [this](../crates/rowcomb-app/src/hide.rs) rather hides too much, and agents only get to see the first words of a command
 8. **Nothing on the page loosens a label, lets a blocked command through, or changes production.** An agent may be able to click there
 
 ## Labels
@@ -78,11 +78,13 @@ These hold as well, and get their test with the part they belong to:
 | `postgres://localhost/orchard?host=db.orchard.example` | PostgreSQL's own library follows the `host` after the question mark |
 | `postgres://${DB_HOST}/orchard` | Whatever the environment says when the command runs |
 
-So **local** needs more than the address: a service from the project's own compose file, a file or a socket on this computer, or a port where a database's own program, or a container made from a database's image, is seen listening. A known tunnel gets no label, and neither does a program that Rowcomb doesn't know or a system that doesn't tell. On Linux, a port that belongs to a user such as `postgres` counts as a database.
+So **local** needs more than the address: a service that the project's own compose file gives a port on this computer, a file or a socket on this computer, or a port where a database's own program, or a container made from a database's image, is seen listening. A known tunnel gets no label, and neither does a program that Rowcomb doesn't know or a system that doesn't tell. On Linux, a port that belongs to a user such as `postgres` counts as a database.
 
 **When nobody listens,** the database is most likely just switched off, so it stays local. The exception is an address that only stands in settings for production, because that is probably waiting for a tunnel.
 
-**A label that the user has loosened holds as long as the same program listens.** If somebody else takes the port over, it is gone. A tunnel can be called staging or production, but not development, because tomorrow it can lead somewhere else.
+**The name of a service** such as `db` only means the project's own database to other containers. On this computer it could be a server of your company's network, so without a port it has no label here. A service whose name has a dot is never taken for the host of the same name, or a file in the project could make a real server local.
+
+**What you say about a label holds as long as the same program listens.** If somebody else takes the port over, only the stricter of the two counts, what you said or what Rowcomb sees, and what you allowed is over. A tunnel can be called staging or production, but not development, because tomorrow it can lead somewhere else.
 
 ## Reach: finding the databases
 
@@ -116,7 +118,9 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Where the server doesn't know,** all rows are read and compared with the copy. Of each row, only two short numbers stay in memory. SQLite's file tells at least whether anything was written at all
 - **Putting everything back** makes the indexes and links again afterwards, which is more than four times faster than keeping them
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
-- **Before every roll back** a checkpoint is taken, so that it can be taken back too
+- **Before every roll back** a checkpoint is taken, so that it can be taken back too. It holds every table that the roll back can touch, however large
+- **Rolling back one table** brings back what belongs to it as well: its columns, indexes, links and triggers. It is refused if rows of another table would point nowhere afterwards, or if something that was made since, such as a view, can't be made again. **Rolling back single rows** touches nothing else
+- **Tables above 1 GB** are only copied if you say so, with `rowcomb checkpoint <database> --large`. Without a copy, Rowcomb says that it doesn't know what changed in them, if the server can't tell either. Everything can't be rolled back then, but the other tables one by one
 - **Checkpoints belong to a project.** Two projects can have a database with the same name on the same port, one after the other, and the rows of one must never get into the other
 - **A checkpoint holds the structure as well:** schemas, extensions, types, sequences, functions, tables with their constraints, indexes and links, views, triggers, policies, owners, rights and comments. What isn't there any more is made again
 - **What isn't covered in PostgreSQL:** aggregates, publications, foreign servers, statistics objects, and rights on single columns. A roll back of everything compares what it knows, so these can be missing without a warning
@@ -125,6 +129,12 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 **It is fast enough:** 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](measurements.md) say on which machine, and what they don't show.
 
 **Who changed a row can't be read from the database.** Rowcomb shows which commands ran in that time, and says plainly that this is all it knows.
+
+### PostgreSQL
+
+- **Reading only:** a question runs in a transaction that can't write, as one single statement, and as a cursor, which only a question can be. [A test](../crates/rowcomb-drivers/tests/postgres.rs) tries 43 ways past it
+- **A login that may do everything** could do more than read even there. So its questions run with the rights of `pg_read_all_data`, in a function that never becomes final, because in there PostgreSQL lets nobody take rights back. Before version 14 that isn't possible, and questions by such a login are refused. The same goes for databases with an extension or a language that can write past all of this, such as `dblink`
+- **What isn't kept back:** a question can end other connections of its own login, and a login with the right to replicate can leave a replication slot behind or remove one. PostgreSQL has no way to forbid either. No row changes by it
 
 ### SQLite
 
@@ -160,13 +170,13 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 
 1. It listens on the local address only
 2. Every request is checked for its host name, which stops a website from reaching it by pointing its own name at this computer
-3. Every start makes a new secret. The page gets it once through a link and keeps it as a cookie that scripts can't read and other sites can't send
-4. A request that changes something must come from our own page and carry a header that only our page sets
+3. Every page gets two secrets, once, through a link. One is a cookie that scripts can't read and other sites can't send. The other never is in a cookie: only our own page can read it, and it sends it along with every request
+4. A request must come from our own page
 5. The page loads nothing from elsewhere and sends nothing elsewhere, and the browser enforces it
 6. It stops ten minutes after the last page closed, unless a checkpoint is running
 7. A link works once and carries no other secret, so it is of no use to whoever finds it in a history. `rowcomb page --link` prints a new one. That is also how an agent opens the page in its own pane
 
-[A test](../crates/rowcomb-serve/tests/port.rs) tries every wrong way in. Browsers send the cookie of one port to every port of `127.0.0.1`, so another local page's server can see it. It can't use it, because a request must also come from our own page.
+[A test](../crates/rowcomb-serve/tests/port.rs) tries every wrong way in. Browsers send the cookie of one port to every port of `127.0.0.1`, so another local page's server can see it. It can't use it without the second secret.
 
 **Who opened the page decides what it shows.** A link that a person got in a terminal shows rows of production, after a warning. Any other link shows them only if the user has allowed rows.
 
@@ -174,9 +184,11 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 
 - **Nothing is written before it was looked at.** Rows that are changed on the page wait, and are shown once more with their old and new values. A statement is tried first, taken back, and the number of rows that it would change is shown. If that number is another one when it runs for real, nothing is written
 - **A checkpoint comes first,** so each change can be taken back
-- **Nobody is written over.** A row is only changed if it still holds what was on the screen. Several rows are written together, or none is
+- **Nobody is written over.** A row is only changed if it still holds what was on the screen, and only taken back if it still holds what you wrote. Several rows are written together, or none is
+- **A value that doesn't fit is refused,** and never cut off
+- **A statement gets a connection of its own,** because it can leave it in another database or with other settings
 - **Links and triggers work as they do for everybody.** Only a roll back switches them off
-- **What can't be tried:** Redis commands, and changes of structure in MySQL and MariaDB. Trying a statement can move a counter on, and functions that reach out of the database do so
+- **What can't be tried:** Redis commands, changes of structure in MySQL and MariaDB, and every statement in a database there that has a table of an old kind such as MyISAM, because those write at once. Trying a statement can move a counter on, and functions that reach out of the database do so
 - **Staging and production are never changed from the page,** because an agent may be able to press its buttons. `rowcomb change <database>` opens a sitting in the user's own terminal: it begins with typing the name of the database, asks before each statement, and ends with an empty line. The guard refuses that command when an agent runs it
 
 [A test](../crates/rowcomb-app/tests/change.rs) does this in every family of databases.
@@ -233,7 +245,7 @@ AI agents write most of the code. The danger we most want to avoid is an agent c
 It is a seat belt, not a wall:
 
 - It can't see what a program does inside itself, such as a test that empties a table
-- It can't know that a call to a hosting company will remove a database
+- It knows the usual tools of hosting companies, and not a click on their page or a call of their interface that will remove a database
 - It asks whether a person is typing before it loosens a label, but a determined program can pretend to be one
 - An agent that may read rows can be misled by text inside them. Rowcomb marks rows as data, which helps and guarantees nothing
 - What you look at in an agent's own pane, the agent can read too
