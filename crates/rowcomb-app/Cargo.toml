@@ -12,9 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rowcomb-drivers = { version = "0.0.0", path = "../rowcomb-drivers" }
+rowcomb-memory = { version = "0.0.0", path = "../rowcomb-memory" }
 rowcomb-guard = { version = "0.0.0", path = "../rowcomb-guard" }
 rowcomb-reach = { version = "0.0.0", path = "../rowcomb-reach" }
 serde_json = "1.0.157"
 
 [dev-dependencies]
+rowcomb-testing = { path = "../rowcomb-testing" }
 tempfile = "3.27.0"

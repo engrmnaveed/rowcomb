@@ -1,0 +1,396 @@
+//! What changed since a checkpoint.
+use crate::{Checkpoint, Kept, Print, Result, Store, short, store::is_later};
+use rowcomb_drivers::{Keep, Object, Table, lines};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+/// One row that isn't the same any more. New rows have no `before`, and gone ones no `now`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Row {
+    pub key: Vec<Option<String>>,
+    pub before: Option<Vec<Option<String>>>,
+    pub now: Option<Vec<Option<String>>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TableChanges {
+    pub table: String,
+    /// The columns that both have, in the order in which the rows show them.
+    pub columns: Vec<String>,
+    pub key: Vec<String>,
+    pub new: u64,
+    pub changed: u64,
+    pub gone: u64,
+    /// Some of the rows, as many as were asked for.
+    pub rows: Vec<Row>,
+    /// What changed about the table itself, in sentences.
+    pub structure: Vec<String>,
+    /// The table is new since the checkpoint, or it is gone.
+    pub made: bool,
+    pub dropped: bool,
+    /// The rows weren't copied, so only numbers are known.
+    pub too_large: bool,
+}
+impl TableChanges {
+    pub fn is_any(&self) -> bool {
+        self.new + self.changed + self.gone > 0 || !self.structure.is_empty() || self.made || self.dropped
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Changes {
+    pub tables: Vec<TableChanges>,
+    /// Other things than tables: views, functions, types.
+    pub others: Vec<String>,
+    /// Names exactly these changes. If somebody changes something meanwhile, it is another one.
+    pub seen: String,
+}
+
+/// How a comparison is done. Rolling back needs whole lines, and showing needs some rows.
+pub(crate) struct Difference {
+    /// Keys of rows that are new, as lines.
+    pub new: Vec<Vec<u8>>,
+    /// Rows as they were.
+    pub changed: Vec<Vec<u8>>,
+    pub gone: Vec<Vec<u8>>,
+    /// The same rows as they are now, by the short number of their key.
+    pub now: HashMap<u64, Vec<u8>>,
+    pub counts: (u64, u64, u64),
+    /// Names the rows that differ, as they are now.
+    pub seen: Print,
+    /// There were more than could be kept, so the lists aren't complete.
+    pub cut: bool,
+}
+
+/// Where the values of these columns stand in a line of the table.
+fn places(t: &Table, columns: &[String]) -> Vec<usize> {
+    let kept = t.kept();
+    columns.iter().filter_map(|c| kept.iter().position(|k| k.name == *c)).collect()
+}
+
+/// Compares a table with its copy. `most` is how many rows of each kind are kept as lines.
+pub(crate) fn difference(
+    db: &mut dyn Keep,
+    store: &Store,
+    c: &Checkpoint,
+    k: &Kept,
+    now: &Table,
+    trusted: bool,
+    most: usize,
+) -> Result<Difference> {
+    let columns: Vec<String> =
+        now.kept().iter().filter(|n| k.table.kept().iter().any(|o| o.name == n.name)).map(|n| n.name.clone()).collect();
+    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let same_columns = k.table.kept().iter().map(|c| &c.name).eq(columns.iter());
+    let key: Vec<String> = if k.table.key == now.key && now.key.iter().all(|n| columns.contains(n)) { now.key.clone() } else { vec![] };
+    let by: Vec<usize> = key.iter().filter_map(|n| columns.iter().position(|c| c == n)).collect();
+    let old_places = places(&k.table, &columns);
+    let mut d = Difference {
+        new: vec![],
+        changed: vec![],
+        gone: vec![],
+        now: HashMap::new(),
+        counts: (0, 0, 0),
+        seen: Print::default(),
+        cut: false,
+    };
+
+    // The server may know which rows were written since. If it does, only they are looked at.
+    let mark = c.mark.as_deref().filter(|_| trusted && same_columns);
+    let (rows, written) = db.count(now, mark)?;
+    if mark.is_some() && written == 0 && rows == k.rows {
+        return Ok(d);
+    }
+    if key.is_empty() {
+        return without_key(db, store, c, k, now, &names, &old_places, most, d);
+    }
+
+    // Every row that may be new or changed, as two short numbers: its key and all of it.
+    let mut open: HashMap<u64, u64> = HashMap::new();
+    db.lines(now, &names, mark, &mut |line| {
+        open.insert(short(&lines::pick(line, &by)), short(line));
+        Ok(())
+    })?;
+    // Whether rows are gone shows in the numbers. Only then are all keys worth asking for.
+    let mut there: Option<HashSet<u64>> = None;
+    if mark.is_some() {
+        let mut fresh = open.clone();
+        store.read(c, k, &mut |line| {
+            fresh.remove(&short(&lines::pick(line, &by)));
+            Ok(())
+        })?;
+        if k.rows + fresh.len() as u64 != rows {
+            let mut all = HashSet::with_capacity(rows as usize);
+            db.lines(now, &key.iter().map(String::as_str).collect::<Vec<_>>(), None, &mut |line| {
+                all.insert(short(line));
+                Ok(())
+            })?;
+            there = Some(all);
+        }
+    }
+    let mut wanted: HashSet<u64> = HashSet::new();
+    store.read(c, k, &mut |line| {
+        let line = if same_columns { line.to_vec() } else { lines::pick(line, &old_places) };
+        let id = short(&lines::pick(&line, &by));
+        match open.remove(&id) {
+            Some(now) if now == short(&line) => {}
+            Some(now) => {
+                d.counts.1 += 1;
+                d.seen.add(&now.to_le_bytes());
+                if d.changed.len() < most {
+                    d.changed.push(line);
+                    wanted.insert(id);
+                } else {
+                    d.cut = true;
+                }
+            }
+            None => {
+                let gone = match &there {
+                    Some(all) => !all.contains(&id),
+                    // Everything was looked at, or nothing is gone.
+                    None => mark.is_none(),
+                };
+                if gone {
+                    d.counts.2 += 1;
+                    d.seen.add(&[&b"gone"[..], &id.to_le_bytes()].concat());
+                    if d.gone.len() < most {
+                        d.gone.push(line);
+                    } else {
+                        d.cut = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    // What is left was never in the checkpoint.
+    d.counts.0 = open.len() as u64;
+    open.values().for_each(|now| d.seen.add(&now.to_le_bytes()));
+    if !open.is_empty() || !wanted.is_empty() {
+        db.lines(now, &names, mark, &mut |line| {
+            let id_line = lines::pick(line, &by);
+            let id = short(&id_line);
+            if wanted.contains(&id) {
+                d.now.insert(id, line.to_vec());
+            } else if open.contains_key(&id) {
+                if d.new.len() < most {
+                    d.new.push(id_line);
+                    d.now.insert(id, line.to_vec());
+                } else {
+                    d.cut = true;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(d)
+}
+
+/// Without a key nothing says that two rows are the same one, so there are only new and gone rows.
+#[allow(clippy::too_many_arguments)]
+fn without_key(
+    db: &mut dyn Keep,
+    store: &Store,
+    c: &Checkpoint,
+    k: &Kept,
+    now: &Table,
+    names: &[&str],
+    old: &[usize],
+    most: usize,
+    mut d: Difference,
+) -> Result<Difference> {
+    // How often each row is there now, less how often it was there before.
+    let mut more: HashMap<u64, i64> = HashMap::new();
+    db.lines(now, names, None, &mut |line| {
+        *more.entry(short(line)).or_default() += 1;
+        Ok(())
+    })?;
+    store.read(c, k, &mut |line| {
+        let line = lines::pick(line, old);
+        let n = more.entry(short(&line)).or_default();
+        *n -= 1;
+        if *n < 0 {
+            *n = 0;
+            d.counts.2 += 1;
+            d.seen.add(&[&b"gone"[..], &line].concat());
+            if d.gone.len() < most { d.gone.push(line) } else { d.cut = true }
+        }
+        Ok(())
+    })?;
+    more.retain(|_, n| *n > 0);
+    d.counts.0 = more.values().sum::<i64>() as u64;
+    if d.counts.0 > 0 {
+        more.iter().for_each(|(id, n)| (0..*n).for_each(|_| d.seen.add(&id.to_le_bytes())));
+        db.lines(now, names, None, &mut |line| {
+            if let Some(n) = more.get_mut(&short(line)).filter(|n| **n > 0) {
+                *n -= 1;
+                if d.new.len() < most { d.new.push(line.to_vec()) } else { d.cut = true }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(d)
+}
+
+/// What is different about a table itself.
+fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<String> {
+    let mut all = vec![];
+    for c in &new.columns {
+        match old.columns.iter().find(|o| o.name == c.name) {
+            None => all.push(format!("The column {} is new", c.name)),
+            Some(o) if o.kind != c.kind => all.push(format!("The column {} was {} and is {}", c.name, o.kind, c.kind)),
+            Some(o) if o.nullable != c.nullable => {
+                all.push(format!("The column {} {} be empty now", c.name, if c.nullable { "may" } else { "may not" }))
+            }
+            Some(o) if o != c => all.push(format!("The default of the column {} changed", c.name)),
+            _ => {}
+        }
+    }
+    all.extend(
+        old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| format!("The column {} is gone", o.name)),
+    );
+    let of = |all: &[Object], t: &Table| {
+        let ends = [format!(".{}", t.name), format!(".\"{}\"", t.name.replace('"', "\"\""))];
+        all.iter()
+            .filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| *n == t.name || ends.iter().any(|e| n.ends_with(e))))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    all.extend(objects(&of(was, old), &of(is, new)));
+    all
+}
+
+/// Which things are new, gone or different, in sentences.
+fn objects(was: &[Object], is: &[Object]) -> Vec<String> {
+    let find = |all: &[Object], o: &Object| all.iter().find(|x| x.kind == o.kind && x.name == o.name).cloned();
+    let short = |o: &Object| {
+        o.name.strip_prefix(&format!("{} ", o.of.as_deref().unwrap_or(""))).unwrap_or(&o.name).trim_start_matches("public.").to_string()
+    };
+    let mut all = vec![];
+    // That something new or gone has an owner goes without saying.
+    let telling = |o: &&Object| o.kind != "owner" || (find(was, o).is_some() && find(is, o).is_some());
+    for o in is.iter().filter(telling) {
+        match find(was, o) {
+            None => all.push(format!("The {} {} is new", o.kind, short(o))),
+            Some(w) if w.sql != o.sql && o.kind == "owner" => all.push(format!("{} has another owner", short(o))),
+            Some(w) if w.sql != o.sql => all.push(format!("The {} {} changed", o.kind, short(o))),
+            _ => {}
+        }
+    }
+    all.extend(was.iter().filter(telling).filter(|o| find(is, o).is_none()).map(|o| format!("The {} {} is gone", o.kind, short(o))));
+    all
+}
+
+/// Whether two tables are made of the same columns, so that rows fit from one into the other.
+pub(crate) fn same_columns(a: &Table, b: &Table) -> bool {
+    a.columns == b.columns && a.key == b.key
+}
+
+impl Store {
+    /// Compares the database with a checkpoint. `most` is how many rows of each kind and table are shown. `only` looks at one table.
+    pub fn changes(&self, db: &mut dyn Keep, c: &Checkpoint, only: Option<&str>, most: usize) -> Result<Changes> {
+        let identity = db.identity()?;
+        db.hold_still()?;
+        let done = db.objects().and_then(|is| self.changes_now(db, c, &identity, &is, only, most));
+        db.rest()?;
+        done
+    }
+
+    /// The same inside of something that has begun already.
+    pub(crate) fn changes_now(
+        &self,
+        db: &mut dyn Keep,
+        c: &Checkpoint,
+        identity: &Option<String>,
+        is: &[Object],
+        only: Option<&str>,
+        most: usize,
+    ) -> Result<Changes> {
+        let mark = db.mark()?;
+        // The server's own knowledge about new rows only counts for the same server, the same database and the same history.
+        let known = c.identity.is_some() && c.identity == *identity && c.mark.as_deref().is_some_and(|m| is_later(mark.as_deref(), m));
+        let tables: Vec<Table> = db.tables()?.into_iter().filter(|t| t.kind == "table").collect();
+        let mut all = Changes::default();
+        let mut seen = Print::default();
+        for k in c.tables.iter().filter(|k| only.is_none_or(|o| k.table.shown() == o)) {
+            let mut t = TableChanges { table: k.table.shown(), key: k.table.key.clone(), ..TableChanges::default() };
+            let Some(now) = tables.iter().find(|n| n.schema == k.table.schema && n.name == k.table.name) else {
+                (t.dropped, t.gone) = (true, k.rows);
+                t.columns = k.table.kept().iter().map(|c| c.name.clone()).collect();
+                if k.file.is_some() {
+                    let by = places(&k.table, &k.table.key);
+                    self.read(c, k, &mut |line| {
+                        if t.rows.len() < most {
+                            t.rows.push(Row { key: lines::texts(&lines::pick(line, &by)), before: Some(lines::texts(line)), now: None });
+                        }
+                        Ok(())
+                    })?;
+                }
+                seen.add(format!("dropped {}", t.table).as_bytes());
+                all.tables.push(t);
+                continue;
+            };
+            t.structure = structure(&k.table, now, &c.objects, is);
+            t.columns = now.kept().iter().filter(|n| k.table.kept().iter().any(|o| o.name == n.name)).map(|n| n.name.clone()).collect();
+            let sign = db.sign(now)?;
+            let trusted = known && sign == k.sign;
+            if k.file.is_none() {
+                let (rows, written) = db.count(now, c.mark.as_deref().filter(|_| trusted))?;
+                t.too_large = true;
+                // Without the old rows, a changed one can't be told from a new one.
+                (t.new, t.gone) = if trusted {
+                    (written, (k.rows + written).saturating_sub(rows))
+                } else {
+                    (rows.saturating_sub(k.rows), k.rows.saturating_sub(rows))
+                };
+                seen.add(format!("large {} {rows} {written}", t.table).as_bytes());
+            } else {
+                let d = difference(db, self, c, k, now, trusted, most)?;
+                (t.new, t.changed, t.gone) = d.counts;
+                if d.counts != (0, 0, 0) {
+                    seen.add(format!("{} {}", t.table, d.seen.text()).as_bytes());
+                }
+                let by: Vec<usize> = t.key.iter().filter_map(|n| t.columns.iter().position(|c| c == n)).collect();
+                let key = |line: &[u8]| if by.is_empty() { vec![] } else { lines::texts(&lines::pick(line, &by)) };
+                let id = |line: &[u8]| short(&lines::pick(line, &by));
+                for old in &d.changed {
+                    t.rows.push(Row { key: key(old), before: Some(lines::texts(old)), now: d.now.get(&id(old)).map(|l| lines::texts(l)) });
+                }
+                for new in &d.new {
+                    let line = if by.is_empty() { Some(new) } else { d.now.get(&short(new)) };
+                    t.rows.push(Row { key: line.map_or(vec![], |l| key(l)), before: None, now: line.map(|l| lines::texts(l)) });
+                }
+                for old in &d.gone {
+                    t.rows.push(Row { key: key(old), before: Some(lines::texts(old)), now: None });
+                }
+            }
+            t.structure.iter().for_each(|s| seen.add(format!("{} {s}", t.table).as_bytes()));
+            if t.is_any() {
+                all.tables.push(t);
+            }
+        }
+        for n in tables
+            .iter()
+            .filter(|n| !c.tables.iter().any(|k| k.table.schema == n.schema && k.table.name == n.name))
+            .filter(|n| only.is_none_or(|o| n.shown() == o))
+        {
+            let (rows, _) = db.count(n, None)?;
+            seen.add(format!("made {} {rows}", n.shown()).as_bytes());
+            all.tables.push(TableChanges {
+                table: n.shown(),
+                columns: n.kept().iter().map(|c| c.name.clone()).collect(),
+                key: n.key.clone(),
+                new: rows,
+                made: true,
+                ..TableChanges::default()
+            });
+        }
+        if only.is_none() {
+            let alone = |all: &[Object]| all.iter().filter(|o| o.of.is_none()).cloned().collect::<Vec<_>>();
+            all.others = objects(&alone(&c.objects), &alone(is));
+            all.others.iter().for_each(|s| seen.add(s.as_bytes()));
+        }
+        all.seen = seen.text();
+        Ok(all)
+    }
+}

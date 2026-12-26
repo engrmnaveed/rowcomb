@@ -5,7 +5,7 @@
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
-        "hooks": [{ "type": "command", "command": "rowcomb", "args": ["guard", "--event", "--can-ask"], "timeout": 10 }]
+        "hooks": [{ "type": "command", "command": "rowcomb", "args": ["guard", "--event", "--can-ask"], "timeout": 120 }]
       }
     ]
   }

@@ -149,32 +149,59 @@ pub fn stage_of(word: &str) -> Option<&'static str> {
     }
 }
 
+/// The folders and the files in a folder that are worth a look.
+fn list(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut folders, mut files) = (vec![], vec![]);
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Links aren't followed: they can lead out of the project, or in circles.
+        match entry.file_type() {
+            Ok(t) if t.is_dir() && (!name.starts_with('.') || name == ".devcontainer") && !SKIP.contains(&name.as_str()) => {
+                folders.push(entry.path())
+            }
+            Ok(t) if t.is_file() || t.is_symlink() && name.starts_with(".env") => files.push(entry.path()),
+            _ => {}
+        }
+    }
+    folders.sort();
+    (folders, files)
+}
+
+/// Every file that is worth a look, level by level. If there are too many folders, those near the top have been seen.
+///
+/// The guard waits for this before a command runs, so many folders are read at the same time.
+fn walk(top: &Path) -> Vec<PathBuf> {
+    let (mut level, mut files, mut left) = (vec![top.to_path_buf()], vec![], MOST_FOLDERS);
+    let most = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    for _ in 0..=DEEP {
+        level.truncate(left);
+        left -= level.len();
+        // A thread costs about as much as a few folders.
+        let each = level.len().div_ceil(most).max(12);
+        let found: Vec<_> = std::thread::scope(|s| {
+            let mut parts = level.chunks(each);
+            let own = parts.next().unwrap_or_default();
+            let others: Vec<_> = parts.map(|part| s.spawn(|| part.iter().map(|d| list(d)).collect::<Vec<_>>())).collect();
+            let mut all: Vec<_> = own.iter().map(|d| list(d)).collect();
+            all.extend(others.into_iter().flat_map(|o| o.join().unwrap_or_default()));
+            all
+        });
+        level.clear();
+        for (folders, more) in found {
+            level.extend(folders);
+            files.extend(more);
+        }
+        if level.is_empty() || left == 0 {
+            break;
+        }
+    }
+    files
+}
+
 pub fn look(folder: &Path, outside: &Vars) -> Project {
     let top = top_of(folder);
     let mut p = Project { top: top.clone(), outside: outside.clone(), ..Project::default() };
-    let (mut open, mut files, mut seen) = (vec![(top.clone(), 0)], vec![], 0);
-    while let Some((dir, deep)) = open.pop() {
-        seen += 1;
-        if seen > MOST_FOLDERS {
-            break;
-        }
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // Links aren't followed: they can lead out of the project, or in circles.
-            match entry.file_type() {
-                Ok(t)
-                    if t.is_dir()
-                        && deep < DEEP
-                        && (!name.starts_with('.') || name == ".devcontainer")
-                        && !SKIP.contains(&name.as_str()) =>
-                {
-                    open.push((entry.path(), deep + 1))
-                }
-                Ok(t) if t.is_file() || t.is_symlink() && name.starts_with(".env") => files.push(entry.path()),
-                _ => {}
-            }
-        }
-    }
+    let mut files = walk(&top);
     files.sort();
     // `.env` files first, because the others take their variables from them.
     for f in &files {

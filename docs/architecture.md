@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** `reach`, `guard`, and the commands `list`, `label` and `guard`. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** everything but `serve` and the page, for PostgreSQL on this computer. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -48,7 +48,7 @@ Four of them are checked by [a test](../crates/rowcomb/tests/rules.rs) on every 
 
 These hold as well, and get their test with the part they belong to:
 
-5. **Reading only is enforced by the database,** through a login or a transaction that can't write, never by checking the text of a question. Checks of the text have been beaten again and again in similar tools
+5. **Reading only is enforced by the database** ([test](../crates/rowcomb-drivers/tests/postgres.rs)), through a login or a transaction that can't write, never by checking the text of a question. Checks of the text have been beaten again and again in similar tools
 6. **When in doubt, it is production.** An address that can't be read with certainty gets no label, and no label is treated as production
 7. **A password is never in an answer, a log or an error message**
 8. **Nothing on the page loosens a label, lets a blocked command through, or changes production.** An agent may be able to click there
@@ -63,7 +63,7 @@ These hold as well, and get their test with the part they belong to:
 | **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
 | **no label** | As production | As production | As production | No |
 
-**In step 1 there are no checkpoints yet.** A destructive command on a local database then simply runs, and nothing may suggest that a copy exists.
+**A checkpoint before a destructive command** is only possible for PostgreSQL so far. On another local database the command simply runs, and the agent isn't told that a copy exists.
 
 - **A label is made stricter on the page** with one key, and **loosened only in the user's own terminal** with `rowcomb label <database> <label>`. The guard refuses that command when an agent runs it
 - A name such as `.env.production`, or "staging" in an address, is shown as a hint. It never loosens anything
@@ -117,6 +117,9 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Putting everything back** makes the indexes and links again afterwards, which is more than four times faster than keeping them
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
 - **Before every roll back** a checkpoint is taken, so that it can be taken back too
+- **A checkpoint holds the structure as well:** schemas, extensions, types, sequences, functions, tables with their constraints, indexes and links, views, triggers, policies, owners, rights and comments. What isn't there any more is made again
+- **What isn't covered:** aggregates, publications, foreign servers, statistics objects, and rights on single columns. A roll back of everything compares what it knows, so these can be missing without a warning
+- **What changed is shown since the last start,** which is a checkpoint by hand or at the beginning of an agent's session, and not since the last single command. Five starts, four from before a command and two from before a roll back are kept for each database
 
 **It is fast enough:** 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](measurements.md) say on which machine, and what they don't show.
 

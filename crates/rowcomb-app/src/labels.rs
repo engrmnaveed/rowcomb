@@ -74,9 +74,37 @@ impl App {
             None => labels.0.remove(&d.identity),
         };
         labels.write(&self.places.labels()).map_err(|e| format!("The label can't be saved: {e}"))?;
+        self.note("label", Some(&d.name), None, word);
         let reach = self.reach()?;
         let d = reach.databases.into_iter().find(|n| n.identity == d.identity).unwrap_or(d);
         let text = format!("{} is now: {}", d.name, d.label.map_or("no label, so it is treated as production", Label::word));
         Ok(Answer { json: json!({"version": VERSION, "database": describe(&d)}), text })
+    }
+
+    /// Agents may see rows of a production database, or not any more.
+    pub fn allow_rows(&self, name: &str, yes: bool, person: &mut dyn Person) -> Result<Answer> {
+        let reach = self.reach()?;
+        let d = self.find(&reach, name)?;
+        if let At::Unclear(why) = &d.address.at {
+            return Err(format!("It isn't clear where {} leads. {why}", d.name));
+        }
+        if !d.is_production() {
+            return Err(format!("{} is no production database, so agents see its rows already", d.name));
+        }
+        if yes {
+            let what =
+                format!("Agents will be able to read every row of {} at {}, which is treated as production.", d.name, d.address.shown());
+            confirm(person, &what, &d, &format!("rowcomb allow-rows {}", d.name))?;
+        }
+        let mut labels = self.labels()?;
+        labels.0.insert(d.identity.clone(), Said { label: Label::Production, rows: yes, behind: d.listener.as_ref().and_then(behind) });
+        labels.write(&self.places.labels()).map_err(|e| format!("This can't be saved: {e}"))?;
+        self.note(if yes { "allowed rows" } else { "refused rows" }, Some(&d.name), None, "");
+        let text = if yes {
+            format!("Agents may read rows of {0} now. To end that: rowcomb allow-rows {0} no", d.name)
+        } else {
+            format!("Agents get no rows of {} any more", d.name)
+        };
+        Ok(Answer { json: json!({"version": VERSION, "database": d.name, "agents_see_rows": yes}), text })
     }
 }

@@ -17,7 +17,7 @@ It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-c
 
 ## Where it stands
 
-Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. The guard for coding agents works and [can be tried](docs/beside-your-agent.md) by those who build it themselves. PostgreSQL is next. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
+Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. For PostgreSQL on your own computer, the commands work: look, ask, remember, see what changed, and roll back. So does [the guard for coding agents](docs/beside-your-agent.md). There is no release yet, so you have to build it yourself. The page is next. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
 
 [The product direction](docs/product-direction.md) has all the steps, what each must prove, and when we would stop.
 

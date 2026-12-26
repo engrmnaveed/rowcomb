@@ -1,0 +1,249 @@
+//! PostgreSQL, and what speaks its language.
+mod memory;
+mod structure;
+
+use crate::{Object, Result, Rows, Table, Window};
+use ::postgres::{Client, Config, NoTls, SimpleQueryMessage};
+use rowcomb_reach::{
+    address::{Address, At, is_this_computer},
+    text::Vars,
+};
+use std::{path::Path, time::Duration};
+
+pub struct Postgres {
+    pub(crate) client: Client,
+    pub version: u32,
+    /// This login may do everything, so the server stops it from nothing.
+    pub all_rights: bool,
+    /// How long one question may take, in milliseconds.
+    pub patience: u32,
+}
+
+/// The names of the columns, and rows of values as text.
+type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
+
+/// A name in SQL, whatever it holds.
+pub fn name(n: &str) -> String {
+    format!("\"{}\"", n.replace('"', "\"\""))
+}
+/// A text in SQL. The backslash has no meaning, because every connection sets `standard_conforming_strings`.
+pub fn text(t: &str) -> String {
+    format!("'{}'", t.replace('\'', "''"))
+}
+
+/// What the server said, without the question, because that can hold anything.
+pub fn said(e: &::postgres::Error) -> String {
+    match e.as_db_error() {
+        Some(d) => {
+            let more = d.detail().map(|t| format!(" {t}")).unwrap_or_default();
+            let hint = d.hint().map(|t| format!(" {t}")).unwrap_or_default();
+            format!("PostgreSQL says: {}.{more}{hint}", d.message())
+        }
+        None => {
+            let why = std::error::Error::source(e).map(|s| format!("{e}: {s}")).unwrap_or(e.to_string());
+            format!("The connection to PostgreSQL failed: {why}")
+        }
+    }
+}
+
+/// The line for this server in the user's own password file.
+fn pass_file(shell: &Vars, host: &str, port: u16, database: &str, user: &str) -> Option<String> {
+    let file = shell.get("PGPASSFILE").map(Into::into).or_else(|| shell.get("HOME").map(|h| Path::new(h).join(".pgpass")))?;
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
+        let part: Vec<&str> = l.splitn(5, ':').collect();
+        let fits = |i: usize, v: &str| part.get(i).is_some_and(|p| *p == "*" || *p == v);
+        (fits(0, host) && fits(1, &port.to_string()) && fits(2, database) && fits(3, user))
+            .then(|| part.get(4).map(|p| p.replace("\\:", ":")))?
+    })
+}
+
+impl Postgres {
+    pub fn connect(address: &Address, shell: &Vars) -> Result<Postgres> {
+        let (user, password) = address.login();
+        let set = |n: &str| shell.get(n).filter(|v| !v.is_empty()).cloned();
+        let user = user.or_else(|| set("PGUSER")).or_else(|| set("USER")).or_else(|| set("USERNAME")).unwrap_or("postgres".into());
+        let database = if address.database.is_empty() { user.clone() } else { address.database.clone() };
+        let mut c = Config::new();
+        c.user(&user).dbname(&database).application_name("rowcomb").connect_timeout(Duration::from_secs(10));
+        let (host, port) = match &address.at {
+            At::Host(h, p) if is_this_computer(h) => {
+                // `localhost` can be two addresses, and a server may listen on only one of them.
+                if h == "localhost" {
+                    c.host("127.0.0.1").host("::1").port(*p).port(*p)
+                } else {
+                    c.host(h).port(*p)
+                };
+                (h.clone(), *p)
+            }
+            At::Host(..) => return Err("Servers on other computers can't be opened yet. That comes with encryption and tunnels".into()),
+            #[cfg(unix)]
+            At::Socket(path) => {
+                let usual = ["/var/run/postgresql", "/tmp", "/private/tmp"];
+                let found = usual.iter().find(|d| Path::new(d).join(".s.PGSQL.5432").exists()).unwrap_or(&usual[0]);
+                c.host_path(if path.is_empty() { found } else { path.as_str() });
+                ("localhost".into(), 5432)
+            }
+            At::Unclear(why) => return Err(why.clone()),
+            _ => return Err("This is no address of a server".into()),
+        };
+        if let Some(p) = password
+            .map(|p| p.reveal().to_string())
+            .or_else(|| set("PGPASSWORD"))
+            .or_else(|| pass_file(shell, &host, port, &database, &user))
+        {
+            c.password(p);
+        }
+        let mut client = c.connect(NoTls).map_err(|e| said(&e))?;
+        // The same text for a value, whatever the server or the user's own settings say.
+        let own = "set standard_conforming_strings = on; set datestyle = 'ISO'; set intervalstyle = 'postgres'; set extra_float_digits = 1; \
+            set bytea_output = 'hex'; set client_min_messages = 'warning'; set lock_timeout = '10s'; set idle_in_transaction_session_timeout = '10min'";
+        client.batch_execute(own).map_err(|e| said(&e))?;
+        let ask = "select current_setting('server_version_num')::int, (select rolsuper from pg_roles where rolname = current_user)";
+        let row = client.query_one(ask, &[]).map_err(|e| said(&e))?;
+        Ok(Postgres { client, version: row.get::<_, i32>(0) as u32, all_rights: row.get(1), patience: 30_000 })
+    }
+
+    /// Runs our own SQL and returns every value as text.
+    fn texts(&mut self, sql: &str) -> Result<Texts> {
+        let (mut columns, mut rows) = (vec![], vec![]);
+        for m in self.client.simple_query(sql).map_err(|e| said(&e))? {
+            match m {
+                SimpleQueryMessage::RowDescription(c) => columns = c.iter().map(|c| c.name().to_string()).collect(),
+                SimpleQueryMessage::Row(r) => rows.push((0..r.len()).map(|i| r.get(i).map(String::from)).collect()),
+                _ => {}
+            }
+        }
+        Ok((columns, rows))
+    }
+
+    pub fn tables(&mut self) -> Result<Vec<Table>> {
+        structure::tables(self)
+    }
+
+    /// Everything that can be made again, in an order in which that mostly works.
+    pub fn objects(&mut self) -> Result<Vec<Object>> {
+        structure::objects(self)
+    }
+
+    /// One window of a table's rows.
+    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let is_table = t.kind == "table";
+        // Without a key, the place of a row in the file is the next best thing. It holds until the row changes.
+        let by_place = t.key.is_empty() && is_table;
+        let key: Vec<String> = if by_place { vec!["ctid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
+        let from = format!("{}.{}", name(&t.schema), name(&t.name));
+        let mut wanted: Vec<String> = vec![];
+        if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
+            let like = text(&format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+            let any: Vec<_> = t.columns.iter().map(|c| format!("{}::text ilike {like}", name(&c.name))).collect();
+            wanted.push(format!("({})", any.join(" or ")));
+        }
+        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("text".to_string(), |x| x.kind.clone());
+        let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
+        let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
+        let mut skip = String::new();
+        if let Some((column, falling)) = &w.sort {
+            if !t.columns.iter().any(|c| c.name == *column) {
+                return Err(format!("{} has no column {column}", t.name));
+            }
+            // Sorted by something else than the key, windows can only be counted. That is slow far down in a large table.
+            order.insert(0, format!("{} {}", name(column), if *falling != w.back { "desc nulls last" } else { "asc nulls first" }));
+            let n: u64 = w.after.first().and_then(|n| n.parse().ok()).unwrap_or(0);
+            skip = format!(" offset {n}");
+        } else if !w.after.is_empty() {
+            if w.after.len() != key.len() {
+                return Err(format!("The key of {} has {} parts", t.name, key.len()));
+            }
+            let values: Vec<String> = if by_place {
+                vec![format!("{}::tid", text(&w.after[0]))]
+            } else {
+                t.key.iter().zip(&w.after).map(|(k, v)| format!("{}::{}", text(v), kind(k))).collect()
+            };
+            wanted.push(format!("({}) {up} ({})", key.join(", "), values.join(", ")));
+        }
+        let columns: Vec<String> = t.columns.iter().map(|c| name(&c.name)).collect();
+        let place = if by_place { ", ctid as rowcomb_place" } else { "" };
+        let mut sql = format!("select {}{place} from {from}", columns.join(", "));
+        if !wanted.is_empty() {
+            sql += &format!(" where {}", wanted.join(" and "));
+        }
+        if !order.is_empty() {
+            sql += &format!(" order by {}", order.join(", "));
+        }
+        sql += &format!(" limit {}{skip}", w.limit + 1);
+        self.reading(|p| {
+            let (_, mut rows) = p.texts(&sql)?;
+            let more = rows.len() > w.limit;
+            rows.truncate(w.limit);
+            if w.back {
+                rows.reverse();
+            }
+            Ok(Rows {
+                columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+                kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
+                rows,
+                more,
+            })
+        })
+    }
+
+    /// Does something in a transaction that can't write, and always leaves it.
+    fn reading<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let most = self.patience;
+        self.client.batch_execute(&format!("begin transaction read only; set local statement_timeout = {most}")).map_err(|e| said(&e))?;
+        let done = f(self);
+        let left = self.client.batch_execute("rollback").map_err(|e| said(&e));
+        done.and_then(|d| left.map(|_| d))
+    }
+
+    /// One question by somebody else. The server keeps it from writing:
+    ///
+    /// - It runs in a transaction that can't write, and that is always taken back
+    /// - It goes to the server as one single statement, so nothing can follow it
+    /// - It becomes a cursor, which only a question can be, so `COPY … TO PROGRAM` and `SET` can't be asked at all
+    /// - A login with all rights gives most of them up first
+    pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        let question = question.trim().trim_end_matches(';').trim_end();
+        if question.is_empty() {
+            return Err("There is no question".into());
+        }
+        if self.all_rights {
+            let sql = "select string_agg(name, ', ') from (select extname::text name from pg_extension where extname in ('dblink', 'postgres_fdw', 'file_fdw', 'adminpack') \
+                union select lanname::text from pg_language where not lanpltrusted and lanname not in ('internal', 'c')) x";
+            let found: Option<String> = self.client.query_one(sql, &[]).map_err(|e| said(&e))?.get(0);
+            if let Some(found) = found {
+                return Err(format!(
+                    "This login may do everything, and this database has {found}, which can write past every protection. Use a login with fewer rights for questions"
+                ));
+            }
+        }
+        let give_up = self.all_rights && self.version >= 140_000;
+        self.reading(|p| {
+            if give_up {
+                p.client.batch_execute("set local role pg_read_all_data").map_err(|e| said(&e))?;
+            }
+            // These answer with text and can't be a cursor.
+            let first = question.split_whitespace().next().unwrap_or("").to_lowercase();
+            if first == "explain" || first == "show" {
+                let rows = p.client.query(question, &[]).map_err(|e| said(&e))?;
+                let columns: Vec<String> =
+                    rows.first().map(|r| r.columns().iter().map(|c| c.name().to_string()).collect()).unwrap_or_default();
+                let all = rows
+                    .iter()
+                    .take(limit)
+                    .map(|r| (0..r.len()).map(|i| r.try_get::<_, Option<String>>(i).unwrap_or(Some("…".into()))).collect())
+                    .collect();
+                return Ok(Rows { kinds: vec!["text".into(); columns.len()], columns, rows: all, more: rows.len() > limit });
+            }
+            let plan = p.client.prepare(question).map_err(|e| said(&e))?;
+            let kinds = plan.columns().iter().map(|c| c.type_().name().to_string()).collect();
+            let names: Vec<String> = plan.columns().iter().map(|c| c.name().to_string()).collect();
+            p.client.execute(&format!("declare rowcomb no scroll cursor for {question}"), &[]).map_err(|e| said(&e))?;
+            let (_, mut rows) = p.texts(&format!("fetch forward {} from rowcomb", limit + 1))?;
+            let more = rows.len() > limit;
+            rows.truncate(limit);
+            Ok(Rows { columns: names, kinds, rows, more })
+        })
+    }
+}
