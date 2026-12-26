@@ -1,15 +1,22 @@
 //! Finds the commands that destroy data in what an agent wants to run, and what each says about its target.
+mod clients;
+mod lands;
+mod options;
+
+use self::{
+    clients::{CANT_SEE, UNSEEN, conninfo, is_client},
+    options::{Options, skip_options},
+};
 use crate::{
-    Landing, Own,
+    Own,
     rules::{HOST, RULES},
     shell::{Plain, split},
     sql,
 };
 use rowcomb_reach::{
     Reach,
-    address::{Address, At, Kind},
-    listening::Listening,
-    project::{Tool, databases_in, is_sqlite, is_worth_a_look, top_of},
+    address::{Address, Kind},
+    project::{is_sqlite, is_worth_a_look, top_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -31,6 +38,12 @@ pub enum Aim {
     Files(Vec<PathBuf>),
     /// The volumes of the project's own containers.
     Volumes,
+    /// The variable that holds the address.
+    Named(String),
+    /// A whole command that names something. Only what is production in it counts.
+    Mentions(String),
+    /// It names a target, but nobody can see here which one that is.
+    Hidden(String),
     /// Nothing at all.
     Nothing(String),
 }
@@ -40,16 +53,32 @@ pub enum Aim {
 struct Around {
     dir: PathBuf,
     set: Vars,
-    /// `.env` files that a helper such as `dotenv -e` loads.
+    /// Files with settings that the command brings. The last one counts most.
     env_files: Vec<PathBuf>,
-    /// Somebody who brings settings that can't be seen here, such as a store for secrets or another computer.
+    /// The other computer that the command runs on. Nothing of this one counts there.
     elsewhere: Option<String>,
+    /// Somebody who brings settings that can't be seen here, such as a store for secrets. What the command itself names still counts.
+    unseen: Option<String>,
     /// The container that the command runs in.
     container: Option<String>,
+    /// Ways to other computers that the line itself has opened: the ports, as far as they are known, and the program.
+    tunnels: Vec<(Vec<String>, String)>,
+    /// Files that the line itself has written, with their text if it is known.
+    written: BTreeMap<PathBuf, Option<String>>,
 }
-
-/// The value of a variable, for a folder and a part of the settings such as `production`.
-type Lookup<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<String> + 'a;
+impl Around {
+    /// What a file holds when the command runs, which isn't always what it holds now.
+    fn text_of(&self, path: &Path) -> Option<String> {
+        match self.written.get(path) {
+            Some(text) => Some(text.clone().unwrap_or(UNSEEN.into())),
+            None => read_file(path),
+        }
+    }
+    /// From here on, it runs on another computer.
+    fn leave(&mut self, why: String) {
+        *self = Around { dir: self.dir.clone(), elsewhere: Some(why), ..Around::default() };
+    }
+}
 
 /// A command that destroys something.
 #[derive(Clone, Debug)]
@@ -73,7 +102,7 @@ const MOST_BYTES: u64 = 2 << 20;
 pub fn hits(command: &str, dir: &Path, own: &Own, outside: &Vars) -> Found {
     let mut w = Walk { found: Found::default(), own, outside };
     let mut around = Around { dir: dir.to_path_buf(), ..Around::default() };
-    w.run(split(command), &mut around, 0);
+    w.run(split(command), None, &mut around, 0);
     w.found
 }
 
@@ -95,82 +124,17 @@ fn read_file(path: &Path) -> Option<String> {
     (meta.is_file() && meta.len() <= MOST_BYTES).then(|| fs::read(path).ok()).flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// Options with their values, and the words that stand alone. `valued` are the options that take the next word.
-struct Options {
-    flags: Vec<(String, Option<String>)>,
-    alone: Vec<String>,
-}
-impl Options {
-    fn read(words: &[String], valued: &[&str]) -> Options {
-        let (mut flags, mut alone, mut i) = (vec![], vec![], 0);
-        while i < words.len() {
-            let w = &words[i];
-            i += 1;
-            if w == "--" {
-                alone.extend(words[i..].iter().cloned());
-                break;
-            }
-            if let Some((name, value)) = w.split_once('=').filter(|_| w.starts_with("--")) {
-                flags.push((name.to_string(), Some(value.to_string())));
-            } else if valued.contains(&w.as_str()) {
-                flags.push((w.clone(), words.get(i).cloned()));
-                i += 1;
-            } else if w.starts_with('-') && w.len() > 2 && !w.starts_with("--") {
-                // `-hlocalhost`, or several short ones together such as `-Atc`, of which the last may take a value.
-                let short: String = w.chars().take(2).collect();
-                let last = format!("-{}", w.chars().last().unwrap());
-                if valued.contains(&short.as_str()) {
-                    flags.push((short, Some(w.chars().skip(2).collect())));
-                } else if valued.contains(&last.as_str()) {
-                    flags.push((last, words.get(i).cloned()));
-                    i += 1;
-                } else {
-                    w.chars().skip(1).for_each(|c| flags.push((format!("-{c}"), None)));
-                }
-            } else if w.starts_with('-') && w.len() > 1 {
-                flags.push((w.clone(), None));
-            } else {
-                alone.push(w.clone());
-            }
-        }
-        Options { flags, alone }
-    }
-    fn value(&self, names: &[&str]) -> Option<String> {
-        self.flags.iter().rev().find(|(n, _)| names.contains(&n.as_str())).and_then(|(_, v)| v.clone())
-    }
-    fn values(&self, names: &[&str]) -> Vec<String> {
-        self.flags.iter().filter(|(n, _)| names.contains(&n.as_str())).filter_map(|(_, v)| v.clone()).collect()
-    }
-    fn has(&self, names: &[&str]) -> bool {
-        self.flags.iter().any(|(n, _)| names.contains(&n.as_str()))
-    }
-}
-
-/// Drops options at the front, together with the values of those that take one.
-fn skip_options(words: &[String], valued: &[&str]) -> Vec<String> {
-    let mut i = 0;
-    while let Some(w) = words.get(i).filter(|w| w.starts_with('-') && w.len() > 1) {
-        i += 1;
-        if w == "--" {
-            break;
-        }
-        if valued.contains(&w.as_str()) {
-            i += 1;
-        }
-    }
-    words[i.min(words.len())..].to_vec()
-}
-
 impl Walk<'_> {
-    fn run(&mut self, commands: Vec<Plain>, around: &mut Around, deep: usize) {
+    /// `given` is what all of them get on their input, if they don't have one of their own.
+    fn run(&mut self, commands: Vec<Plain>, given: Option<String>, around: &mut Around, deep: usize) {
         if deep > MOST_DEEP {
             return;
         }
         // What stands in brackets changes nothing outside of them.
         let mut kept: Vec<(usize, Around)> = vec![];
         let mut level = commands.first().map_or(0, |c| c.deep);
-        // The text that the command before sends on, if it can be known.
-        let mut sent: Option<String> = None;
+        // What each command prints, if it can be known.
+        let mut printed: Vec<Option<String>> = vec![];
         for c in commands {
             if c.deep > level {
                 kept.push((level, around.clone()));
@@ -181,16 +145,104 @@ impl Walk<'_> {
             level = c.deep;
             let input = match (&c.input, &c.input_file) {
                 (Some(t), _) => Some(t.clone()),
-                (_, Some(f)) => Some(read_file(&self.path(f, around)).unwrap_or_else(|| "$(…)".into())),
-                _ if c.piped => sent.take().or(Some("$(…)".into())),
-                _ => None,
+                (_, Some(f)) => Some(self.file(&self.path(f, around), around).unwrap_or(UNSEEN.into())),
+                _ if c.piped => {
+                    let all = &printed[printed.len().saturating_sub(c.from.max(1))..];
+                    let all: Vec<String> = all.iter().map(|t| t.clone().unwrap_or(UNSEEN.into())).filter(|t| !t.is_empty()).collect();
+                    Some(all.join("\n"))
+                }
+                _ => given.clone(),
             };
-            sent = self.one(&c, input, around, deep);
+            let out = self.one(&c, input, around, deep);
+            for f in &c.output_files {
+                let path = self.path(f, around);
+                let before = if c.added_to.contains(f) { self.file(&path, around).unwrap_or_default() } else { String::new() };
+                self.write(path, out.as_ref().map(|t| format!("{before}{t}\n")), around);
+            }
+            printed.push(out);
+        }
+    }
+
+    fn file(&self, path: &Path, around: &Around) -> Option<String> {
+        around.text_of(path)
+    }
+
+    /// Remembers what a file will hold. Files with settings that everybody loads by themselves count from now on.
+    fn write(&self, path: PathBuf, text: Option<String>, around: &mut Around) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if [".env", ".env.local", ".env.development", ".env.development.local"].contains(&name.as_str()) {
+            around.env_files.push(path.clone());
+        }
+        around.written.insert(path, text);
+    }
+
+    /// Takes over the settings in a file, as `source .env` does. `false` if it can't be read.
+    fn load(&self, file: &str, around: &mut Around) -> bool {
+        let Some(text) = self.file(&self.path(file, around), around).filter(|t| !t.contains(UNSEEN)) else { return false };
+        let vars = env_file(&text, &around.set);
+        around.set.extend(vars.into_iter().map(|v| (v.name, v.value)));
+        true
+    }
+
+    /// The words behind `export` and `env` that set something. `$(cat .env | xargs)` is one of them.
+    fn take_settings(&self, word: &str, around: &mut Around) -> bool {
+        if let Some(file) = word.strip_prefix("$(env ").and_then(|w| w.strip_suffix(')')) {
+            if !self.load(file, around) {
+                around.unseen = Some(format!("It takes its settings from {file}, which can't be read here"));
+            }
+        } else if word == UNSEEN {
+            around.unseen = Some("It takes settings from another command, which can't be seen here".into());
+        } else if let Some((k, v)) = word.split_once('=').filter(|(k, _)| k.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+            let v = self.word(v, around);
+            around.set.insert(k.to_string(), v);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// What a command changes for the ones behind it, beyond its own output.
+    fn leaves_behind(&mut self, words: &[String], around: &mut Around) {
+        let words =
+            if ["sudo", "command", "nohup"].contains(&words[0].as_str()) { skip_options(&words[1..], &["-u"]) } else { words.to_vec() };
+        let Some(first) = words.first() else { return };
+        let (name, has) = (plain_name(first), |w: &str| words.iter().any(|x| x == w));
+        let named: Vec<&str> = words[1..].iter().filter(|w| !w.starts_with('-')).map(String::as_str).collect();
+        match (name.as_str(), named.as_slice()) {
+            ("cp" | "mv" | "ln" | "install", [from, to]) => {
+                let (from, mut to) = (self.path(from, around), self.path(to, around));
+                if to.is_dir() {
+                    to = to.join(from.file_name().unwrap_or_default());
+                }
+                let text = self.file(&from, around);
+                self.write(to, text, around);
+            }
+            ("sed" | "perl", files) if words.iter().any(|w| w.starts_with("-i") || w == "--in-place") => {
+                for f in files.iter().map(|f| self.path(f, around)).filter(|f| f.is_file()).collect::<Vec<_>>() {
+                    self.write(f, None, around);
+                }
+            }
+            ("docker", ["context", "use", to]) => drop(around.set.insert("DOCKER_CONTEXT".into(), to.to_string())),
+            _ => {}
+        }
+        let opens = match name.as_str() {
+            "ssh" | "autossh" => words.iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('L')),
+            "kubectl" | "oc" => has("port-forward"),
+            "fly" | "flyctl" | "railway" | "pscale" => has("proxy") || has("connect"),
+            "aws" => has("start-session"),
+            "gcloud" => has("start-iap-tunnel") || has("connect"),
+            "cloud-sql-proxy" | "cloud_sql_proxy" | "chisel" | "socat" | "boundary" | "teleport" | "tsh" => true,
+            _ => false,
+        };
+        if opens {
+            // `5433:db.internal:5432`, `127.0.0.1:5433:…`, `--port=5433`, `orchard?port=5433`
+            let port = |w: &String| w.split([':', '=']).find(|p| p.len() > 1 && p.bytes().all(|b| b.is_ascii_digit())).map(String::from);
+            around.tunnels.push((words.iter().filter_map(port).collect(), name));
         }
     }
 
     fn set(&self, name: &str, around: &Around) -> Option<String> {
-        around.set.get(name).or_else(|| self.outside.get(name)).cloned()
+        around.set.get(name).or_else(|| self.outside.get(name).filter(|_| around.elsewhere.is_none())).cloned()
     }
 
     /// A word with the variables filled in that the shell itself knows. `.env` files are not among them.
@@ -200,7 +252,16 @@ impl Walk<'_> {
             (Some(rest), Some(h)) if rest.is_empty() || rest.starts_with('/') => format!("{h}{rest}"),
             _ => word.to_string(),
         };
-        fill(&word, &|n| self.set(n, around).or_else(|| home.clone().filter(|_| n == "HOME")))
+        let word = fill(&windows_variables(&word), &|n| self.set(n, around).or_else(|| home.clone().filter(|_| n == "HOME")));
+        // `$(cat file)` is the text of that file.
+        let (mut out, mut rest) = (String::new(), word.as_str());
+        while let Some((front, (kind, back))) = rest.split_once("$(").and_then(|(f, b)| Some((f, b.split_once(' ')?))) {
+            let Some((file, more)) = back.split_once(')').filter(|_| kind == "cat" || kind == "env") else { break };
+            out += front;
+            out += self.file(&around.dir.join(file), around).as_deref().map_or(UNSEEN, |t| t.trim_end());
+            rest = more;
+        }
+        out + rest
     }
 
     fn path(&self, word: &str, around: &Around) -> PathBuf {
@@ -220,6 +281,13 @@ impl Walk<'_> {
             "rm" | "unlink" | "shred" | "trash" | "rimraf" | "truncate" | "mv" => self.gone(&named, around),
             "cp" => self.gone(&named[named.len().saturating_sub(1)..], around),
             // With an x it also takes what Git ignores, and that is where databases are.
+            // `find . -name '*.db' -delete`
+            "find" if rest.iter().any(|w| w == "-delete") => {
+                let name = rest.iter().position(|w| w == "-name" || w == "-iname").and_then(|i| rest.get(i + 1));
+                if name.is_none_or(|n| n.contains("db") || n.contains("sqlite")) {
+                    self.gone(&named[..1.min(named.len())], around);
+                }
+            }
             "git" if named.first() == Some(&"clean") && short('x') && !short('n') => {
                 self.gone(if named.len() > 1 { &named[1..] } else { &["."] }, around)
             }
@@ -245,65 +313,127 @@ impl Walk<'_> {
         self.guard_own(c, around);
         self.gone(&c.output_files.iter().map(String::as_str).collect::<Vec<_>>(), around);
         let set: Vars = c.set.iter().map(|(k, v)| (k.clone(), self.word(v, around))).collect();
+        // These print nothing, and that is known.
+        let silent = Some(String::new());
         if c.words.is_empty() {
             around.set.extend(set);
-            return None;
+            return silent;
         }
         // What stands in front of a command only holds for this one.
         let mut here = around.clone();
         here.set.extend(set);
         let words = c.words.clone();
+        // PowerShell: `$env:NAME="value"` and `$env:NAME = "value"`.
+        if let Some(rest) = words[0].get(..5).filter(|f| f.eq_ignore_ascii_case("$env:")).map(|_| words.join(" ")[5..].to_string()) {
+            if let Some((k, v)) = rest.split_once('=') {
+                let v = self.word(v.trim(), around);
+                around.set.insert(k.trim().to_string(), v);
+            }
+            return silent;
+        }
         match words[0].as_str() {
             "cd" | "pushd" => {
                 if let Some(d) = words.iter().skip(1).find(|w| !w.starts_with('-')) {
                     around.dir = self.path(d, around);
                 }
-                return None;
+                return silent;
             }
             "export" | "declare" | "typeset" | "readonly" | "local" => {
-                for (k, v) in words.iter().filter_map(|w| w.split_once('=')) {
-                    let v = self.word(v, around);
-                    around.set.insert(k.to_string(), v);
+                for w in &words[1..] {
+                    self.take_settings(w, around);
                 }
-                return None;
+                return silent;
+            }
+            // Windows: `set NAME=value`.
+            "set" => {
+                if words.len() > 1 && !words[1].starts_with(['-', '+']) {
+                    self.take_settings(&words[1..].join(" "), around);
+                }
+                return silent;
             }
             "unset" => {
                 words.iter().skip(1).for_each(|w| drop(around.set.insert(w.clone(), String::new())));
-                return None;
+                return silent;
             }
             "source" | "." => {
                 if let Some(f) = words.get(1) {
-                    let path = self.path(f, around);
                     if plain_name(f).contains(".env") {
-                        let vars = read_file(&path).map(|t| env_file(&t, &around.set)).unwrap_or_default();
-                        around.set.extend(vars.into_iter().map(|v| (v.name, v.value)));
-                    } else if let Some(text) = read_file(&path) {
-                        self.run(split(&text), around, deep + 1);
+                        if !self.load(f, around) {
+                            around.unseen = Some(format!("It takes its settings from {f}, which can't be read here"));
+                        }
+                    } else if let Some(text) = self.file(&self.path(f, around), around) {
+                        self.run(split(&text), None, around, deep + 1);
                     }
                 }
-                return None;
+                return silent;
             }
             "echo" | "printf" => {
-                return Some(words[1..].iter().filter(|w| !w.starts_with('-')).cloned().collect::<Vec<_>>().join(" ").replace("\\n", "\n"));
+                let all: Vec<String> = words[1..].iter().filter(|w| !w.starts_with('-')).map(|w| self.word(w, around)).collect();
+                return Some(all.join(" ").replace("\\n", "\n"));
             }
             "cat" => {
-                let all: Vec<_> = words[1..]
-                    .iter()
-                    .filter(|w| !w.starts_with('-'))
-                    .map(|f| read_file(&self.path(f, around)).unwrap_or("$(…)".into()))
+                let named = words[1..].iter().filter(|w| !w.starts_with('-') || *w == "-");
+                let all: Vec<_> = named
+                    .map(|f| if f == "-" { input.clone() } else { self.file(&self.path(f, around), around) })
+                    .map(|t| t.unwrap_or(UNSEEN.into()))
                     .collect();
                 return if all.is_empty() { input } else { Some(all.join("\n")) };
             }
-            // These pass on what they get.
-            "tee" | "sed" | "envsubst" | "head" | "tail" | "grep" => return input,
+            // These pass on what they get, or what stands in a file, mostly as it is.
+            "tee" | "sed" | "envsubst" | "head" | "tail" | "grep" | "egrep" | "awk" | "sort" | "uniq" | "tr" | "cut" | "perl" => {
+                self.leaves_behind(&words, around);
+                let files: Vec<PathBuf> = words[1..].iter().filter(|w| !w.starts_with('-')).map(|w| self.path(w, around)).collect();
+                if words[0] == "tee" {
+                    files.into_iter().for_each(|f| self.write(f, input.clone(), around));
+                    return input;
+                }
+                let all: Vec<String> =
+                    files.iter().filter(|f| f.is_file() || around.written.contains_key(*f)).filter_map(|f| self.file(f, around)).collect();
+                return if all.is_empty() { input } else { Some(all.join("\n")) };
+            }
             _ => {}
         }
+        self.second_look(c, &input, &here);
         self.program(words, input, &mut here, deep);
+        self.leaves_behind(&c.words, around);
         None
     }
 
-    fn script(&mut self, text: &str, around: &Around, deep: usize) {
-        self.run(split(text), &mut around.clone(), deep + 1);
+    /// Looks at a command once more, whatever its options and wrappers are. If it holds something that destroys, and names a program for
+    /// databases and production, then it is stopped even if the first look has understood it in another way.
+    fn second_look(&mut self, c: &Plain, input: &Option<String>, around: &Around) {
+        const ONLY_TALKS: [&str; 18] = [
+            "git", "gh", "glab", "grep", "rg", "ag", "ack", "ls", "less", "more", "code", "vim", "nano", "touch", "mkdir", "jq", "man",
+            "which",
+        ];
+        let name = plain_name(&c.words[0]);
+        if ONLY_TALKS.contains(&name.as_str()) {
+            return;
+        }
+        let words: Vec<String> = c.words.iter().map(|w| self.word(w, around)).collect();
+        // A word can be a whole command of its own, as behind `ssh` or `sh -c`.
+        let known = |n: &String| is_client(&plain_name(n)) || RULES.iter().any(|r| r.programs.contains(&plain_name(n).as_str()));
+        let nested = |w: &String| {
+            let inner: Vec<String> = if w.contains(' ') { split(w).into_iter().flat_map(|p| p.words).collect() } else { vec![] };
+            if inner.iter().any(known) { inner } else { vec![] }
+        };
+        let all: Vec<String> = words.iter().flat_map(|w| std::iter::once(w.clone()).chain(nested(w))).chain(input.clone()).collect();
+        let destroys = |t: &String| sql::destroys(t).or_else(|| sql::destroys_other(t));
+        let names: Vec<String> = all.iter().map(|w| plain_name(w)).collect();
+        // An address of a database says the same as the name of a program for one.
+        let about = |w: &String| is_client(&plain_name(w)) || w.contains("://") && Address::read(w).is_some();
+        let what = if all.iter().any(about) { all.iter().find_map(destroys) } else { None };
+        let ruled = |i: usize| RULES.iter().find(|r| r.tool != HOST && r.fits(&names[i], &all[i + 1..])).map(|r| r.what.to_string());
+        if let Some(what) = what.or_else(|| (0..all.len()).find_map(ruled)) {
+            let set = c.set.iter().map(|(_, v)| self.word(v, around));
+            let mut text: Vec<String> = words.iter().cloned().chain(set).collect();
+            text.extend(input.clone());
+            self.hit(what, Aim::Mentions(text.join(" ")), around);
+        }
+    }
+
+    fn script(&mut self, text: &str, input: Option<String>, around: &Around, deep: usize) {
+        self.run(split(text), input, &mut around.clone(), deep + 1);
     }
 
     /// Takes away what only surrounds a command, and looks at the program inside.
@@ -311,8 +441,17 @@ impl Walk<'_> {
         if deep > MOST_DEEP || words.is_empty() {
             return;
         }
-        let name = plain_name(&self.word(&words[0], around));
-        let rest = words.split_off(1);
+        let mut name = plain_name(&self.word(&words[0], around));
+        // `python3.12` and `php8.3`
+        let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if ["python", "php", "ruby", "node"].contains(&base) {
+            name = base.to_string();
+        }
+        let mut rest = words.split_off(1);
+        if ["node", "tsx", "ts-node", "bun", "deno", "uv", "docker", "podman", "docker-compose", "podman-compose"].contains(&name.as_str())
+        {
+            rest = self.take_env_files(rest, around);
+        }
         let first = rest.iter().find(|w| !w.starts_with('-')).cloned().unwrap_or_default();
         // What follows the first word that stands alone.
         let after = |word: &str| rest.iter().position(|w| w == word).map_or(vec![], |i| rest[i + 1..].to_vec());
@@ -324,7 +463,47 @@ impl Walk<'_> {
         }
         let go = |s: &mut Self, words: Vec<String>, around: &mut Around| s.program(words, input.clone(), around, deep + 1);
         match name.as_str() {
-            "sudo" | "doas" => return go(self, skip_options(&rest, &["-u", "-g", "-h", "-p", "-C", "-T"]), around),
+            "sudo" | "doas" => {
+                let valued = [
+                    "-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-D", "-R", "-U", "--user", "--group", "--chdir", "--host", "--prompt",
+                ];
+                let mut inner = skip_options(&rest, &valued);
+                while let Some(w) = inner.first().filter(|w| w.contains('=') && !w.starts_with('-')).cloned() {
+                    self.take_settings(&w, around);
+                    inner.remove(0);
+                }
+                return go(self, inner, around);
+            }
+            "su" | "runuser" => {
+                if let Some(text) = rest.iter().position(|w| w == "-c" || w == "--command").and_then(|i| rest.get(i + 1)) {
+                    self.script(text, input, around, deep);
+                }
+                return;
+            }
+            "find" => {
+                if let Some(i) = rest.iter().position(|w| ["-exec", "-execdir", "-ok", "-okdir"].contains(&w.as_str())) {
+                    let inner = rest[i + 1..].iter().take_while(|w| *w != ";" && *w != "+").cloned().collect();
+                    return self.program(inner, None, around, deep + 1);
+                }
+                return;
+            }
+            "direnv" => {
+                around.unseen = Some("direnv brings settings of its own, which can't be seen here".into());
+                return go(self, after("exec").into_iter().skip(1).collect(), around);
+            }
+            "mise" | "asdf" | "rtx" => {
+                let inner = match rest.iter().position(|w| w == "--") {
+                    Some(i) => rest[i + 1..].to_vec(),
+                    None => after(&first).into_iter().skip_while(|w| w.contains('@') || w.starts_with('-')).collect(),
+                };
+                return go(self, inner, around);
+            }
+            "nix-shell" | "nix" => {
+                if let Some(i) = rest.iter().position(|w| ["--run", "--command", "-c"].contains(&w.as_str())) {
+                    return self.script(&rest[i + 1..].join(" "), input, around, deep);
+                }
+                return;
+            }
             "command" | "exec" | "nohup" | "builtin" | "caffeinate" | "setsid" | "winpty" | "noglob" => {
                 return go(self, skip_options(&rest, &["-a"]), around);
             }
@@ -332,12 +511,15 @@ impl Walk<'_> {
             "timeout" | "gtimeout" => return go(self, skip_options(&rest, &["-s", "-k"]).into_iter().skip(1).collect(), around),
             "xargs" => return go(self, skip_options(&rest, &["-n", "-I", "-P", "-L", "-d", "-a", "-E", "-s"]), around),
             "script" => return go(self, skip_options(&rest, &["-c"]).into_iter().skip(1).collect(), around),
-            "env" => {
+            "env" | "cross-env" | "cross-env-shell" => {
                 let mut rest = skip_options(&rest, &["-u", "-C", "--unset", "--chdir"]);
-                while let Some((k, v)) = rest.first().and_then(|w| w.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())) {
-                    let v = self.word(&v, around);
-                    around.set.insert(k, v);
+                while !rest.is_empty() && self.take_settings(&rest[0], around) {
                     rest.remove(0);
+                }
+                if let [one] = rest.as_slice()
+                    && one.contains(' ')
+                {
+                    return self.script(&one.clone(), input, around, deep);
                 }
                 return go(self, rest, around);
             }
@@ -345,32 +527,36 @@ impl Walk<'_> {
                 let code =
                     rest.iter().position(|w| w.starts_with('-') && !w.starts_with("--") && w.ends_with('c')).and_then(|i| rest.get(i + 1));
                 match code {
-                    Some(text) => self.script(text, around, deep),
-                    None if first.is_empty() => self.script(&input.unwrap_or_default(), around, deep),
+                    Some(text) => self.script(text, input, around, deep),
+                    None if first.is_empty() || first == "-" => self.script(&input.unwrap_or_default(), None, around, deep),
                     None => {
-                        let text = read_file(&self.path(&first, around)).unwrap_or_default();
-                        self.script(&text, around, deep)
+                        let text = self.file(&self.path(&first, around), around).unwrap_or_default();
+                        self.script(&text, input, around, deep)
                     }
                 }
                 return;
             }
-            "eval" => return self.script(&rest.join(" "), around, deep),
+            "eval" => return self.script(&rest.join(" "), input, around, deep),
             // These type or run what they are given as text.
             "expect" | "osascript" | "tmux" | "screen" | "watch" | "concurrently" | "parallel" => {
                 for text in rest.iter().filter(|w| w.contains(' ')) {
-                    self.script(text, around, deep);
+                    self.script(text, None, around, deep);
                 }
-                return;
+                // Some also take a command word by word.
+                let inner = skip_options(&rest, &["-n", "-d", "-j", "-t", "-s", "-c", "--interval"]);
+                return if ["watch", "parallel"].contains(&name.as_str()) && inner.len() > 1 {
+                    go(self, inner, around)
+                };
             }
             "spawn" => return go(self, rest, around),
             "pwsh" | "powershell" => {
                 let code =
                     rest.iter().position(|w| ["-c", "-command"].contains(&w.to_lowercase().as_str())).map(|i| rest[i + 1..].join(" "));
-                return self.script(&code.unwrap_or_default(), around, deep);
+                return self.script(&code.or(input).unwrap_or_default(), None, around, deep);
             }
             "npx" | "bunx" | "pnpx" | "uvx" => {
                 if let Some(i) = rest.iter().position(|w| w == "-c" || w == "--call") {
-                    return self.script(rest.get(i + 1).map_or("", |s| s), around, deep);
+                    return self.script(rest.get(i + 1).map_or("", |s| s), input, around, deep);
                 }
                 let mut inner = skip_options(&rest, &["-p", "--package"]);
                 // `prisma@6` is `prisma`.
@@ -383,7 +569,7 @@ impl Walk<'_> {
             "bundle" | "poetry" | "pipenv" | "pdm" | "hatch" | "rye" | "uv" => {
                 return go(self, skip_options(&after(&first), &["--with", "--env-file", "-p"]), around);
             }
-            "python" | "python3" | "py" | "ruby" | "php" | "node" | "ts-node" | "tsx" => {
+            "python" | "py" | "ruby" | "php" | "node" | "ts-node" | "tsx" => {
                 if let Some(i) = rest.iter().position(|w| ["-c", "-e", "-r", "-p", "--eval", "--print", "-pe"].contains(&w.as_str()))
                     && name != "tsx"
                 {
@@ -392,8 +578,12 @@ impl Walk<'_> {
                 if let Some(i) = rest.iter().position(|w| w == "-m") {
                     return go(self, rest[i + 1..].to_vec(), around);
                 }
-                if first.is_empty() {
+                if first.is_empty() || first == "-" {
                     return self.code(&input.unwrap_or_default(), around);
+                }
+                // What a program of the project does isn't read. One that this very line has written is.
+                if let Some(Some(text)) = around.written.get(&self.path(&first, around)).cloned() {
+                    return self.code(&text, around);
                 }
                 return go(self, std::iter::once(first.clone()).chain(after(&first)).collect(), around);
             }
@@ -407,11 +597,13 @@ impl Walk<'_> {
                 );
             }
             "dotenv" | "env-cmd" | "dotenvx" | "dotenv-cli" => {
-                let mut rest = if first == "run" { after("run") } else { rest };
-                while let Some(w) = rest.first().filter(|w| w.starts_with('-') || w.contains('=')).cloned() {
+                while let Some(w) = rest.first().filter(|w| w.starts_with('-') || w.contains('=') || *w == "run").cloned() {
                     rest.remove(0);
                     if w == "--" {
                         break;
+                    }
+                    if w == "run" {
+                        continue;
                     }
                     let (flag, value) = w.split_once('=').map_or((w.clone(), None), |(f, v)| (f.to_string(), Some(v.to_string())));
                     if ["-e", "-f", "--file", "--env-file"].contains(&flag.as_str()) {
@@ -430,57 +622,159 @@ impl Walk<'_> {
                         let set = rest.remove(0);
                         match set.split_once('=') {
                             Some((k, v)) => drop(around.set.insert(k.into(), v.into())),
-                            None => around.elsewhere = Some(format!("{name} loads settings by a name of its own")),
+                            None => around.unseen = Some(format!("{name} loads settings by a name of its own, which can't be seen here")),
                         }
                     }
                 }
                 return go(self, rest, around);
             }
+            "heroku" if rest.iter().any(|w| w == "pg:psql") => {
+                let o = Options::read(&rest, &["-c", "--command", "-a", "--app", "-r", "--remote", "-f", "--file"]);
+                let file = o.value(&["-f", "--file"]).and_then(|f| self.file(&self.path(&f, around), around));
+                let text = o.value(&["-c", "--command"]).or(file).or(input).unwrap_or_default();
+                around.leave("It runs at Heroku".into());
+                let unseen = || text.contains(UNSEEN).then(|| CANT_SEE.into());
+                if let Some(what) = sql::destroys(&text).or_else(unseen) {
+                    self.hit(what, Aim::Nothing(String::new()), around);
+                }
+                return;
+            }
+            "fly" | "flyctl" if rest.iter().any(|w| w == "ssh") => {
+                let text = Options::read(&rest, &["-C", "--command", "-a", "--app", "-s", "-u", "-r"]).value(&["-C", "--command"]);
+                around.leave("It runs on another computer, at Fly.io".into());
+                return self.script(&text.or(input).unwrap_or_default(), None, around, deep);
+            }
             "doppler" | "infisical" | "op" | "chamber" | "teller" | "aws-vault" | "vault" | "sops" | "railway" | "heroku" | "flyctl"
             | "fly" | "render" | "vercel" | "netlify" => {
-                around.elsewhere = Some(format!("{name} brings settings of its own, which can't be seen here"));
+                if ["heroku", "fly", "flyctl", "render"].contains(&name.as_str()) {
+                    around.leave(format!("{name} runs it on another computer"));
+                } else {
+                    around.unseen = Some(format!("{name} brings settings of its own, which can't be seen here"));
+                }
                 let inner = rest.iter().position(|w| w == "--").map(|i| rest[i + 1..].to_vec()).unwrap_or_else(|| {
                     let start = rest.iter().position(|w| ["run", "exec", "exec-env"].contains(&w.as_str())).map_or(0, |i| i + 1);
                     skip_options(&rest[start..], &["-a", "--app", "-r", "--remote", "-e", "--env", "-p", "-c", "--project", "--config"])
                 });
-                // Some take the whole command as one text.
-                if let [one] = inner.as_slice()
-                    && one.contains(' ')
-                {
-                    return self.script(&one.clone(), around, deep);
+                // Some take the whole command as one text, and some let options follow it.
+                if let Some(one) = inner.first().filter(|w| w.contains(' ')) {
+                    return self.script(&one.clone(), input, around, deep);
                 }
                 return go(self, inner, around);
             }
             "kubectl" | "oc" => {
-                around.elsewhere = Some("It runs in a cluster, on another computer".into());
+                around.leave("It runs in a cluster, on another computer".into());
                 let inner = rest.iter().position(|w| w == "--").map(|i| rest[i + 1..].to_vec());
                 return if let Some(inner) = inner {
                     go(self, inner, around)
                 };
             }
             "ssh" => {
-                around.elsewhere = Some(format!("It runs on another computer, {first}"));
-                let inner =
-                    skip_options(&rest, &["-p", "-i", "-l", "-o", "-J", "-L", "-R", "-D", "-F", "-W", "-E", "-c", "-m", "-b", "-S"]);
-                return self.script(&inner.get(1..).unwrap_or(&[]).join(" "), around, deep);
+                let valued = [
+                    "-p", "-i", "-l", "-o", "-J", "-L", "-R", "-D", "-F", "-W", "-E", "-c", "-m", "-b", "-S", "-e", "-B", "-I", "-O", "-Q",
+                    "-w",
+                ];
+                let inner = skip_options(&rest, &valued);
+                around.leave(format!("It runs on another computer, {}", inner.first().map_or("", |s| s)));
+                let text = inner.get(1..).unwrap_or(&[]).join(" ");
+                // Without a command, it runs what it gets on its input.
+                return if text.is_empty() {
+                    self.script(&input.unwrap_or_default(), None, around, deep)
+                } else {
+                    self.script(&text, input, around, deep)
+                };
             }
             "docker" | "podman" | "docker-compose" | "podman-compose" | "nerdctl" => return self.docker(&name, rest, input, around, deep),
             "make" | "gmake" => return self.make(&rest, around, deep),
+            "just" => return self.just(&rest, around, deep),
+            "composer" if self.composer(&rest, around, deep) => return,
             "cargo" if first == "sqlx" => return go(self, std::iter::once("sqlx".into()).chain(after("sqlx")).collect(), around),
             "dotnet" if first == "ef" => return go(self, std::iter::once("dotnet-ef".into()).chain(after("ef")).collect(), around),
             _ => {}
         }
-        self.tools(&name, &rest, around);
-        self.clients(&name, &rest, input, around);
+        self.tools(&name, &rest, &input, around);
+        self.clients(&name, &rest, input.clone(), around);
+        // Something that nobody has heard of can still run a program that is known.
+        const NOT_RUN: [&str; 12] = ["brew", "apt", "apt-get", "apk", "yum", "dnf", "pip", "gem", "which", "man", "type", "git"];
+        if !is_client(&name)
+            && !NOT_RUN.contains(&name.as_str())
+            && !RULES.iter().any(|r| r.programs.contains(&name.as_str()))
+            && let Some(i) = rest.iter().position(|w| is_client(&plain_name(w)))
+        {
+            return go(self, rest[i..].to_vec(), around);
+        }
         // A program of the project itself. If it is a script for a shell, it can be read.
         if words[0].contains('/') || name.ends_with(".sh") {
             let path = self.path(&words[0], around);
-            if let Some(text) = read_file(&path)
+            if let Some(text) = self
+                .file(&path, around)
                 .filter(|t| t.lines().next().is_some_and(|l| l.starts_with("#!") && l.contains("sh")) || name.ends_with(".sh"))
             {
-                self.script(&text, around, deep);
+                self.script(&text, input, around, deep);
             }
         }
+    }
+
+    /// Takes `--env-file=…` out of the options, and remembers the file.
+    fn take_env_files(&self, rest: Vec<String>, around: &mut Around) -> Vec<String> {
+        let (mut left, mut rest) = (vec![], rest.into_iter());
+        while let Some(w) = rest.next() {
+            let file = match w.split_once('=') {
+                Some(("--env-file" | "--env-file-if-exists", f)) => Some(f.to_string()),
+                None if w == "--env-file" => rest.next(),
+                _ => {
+                    left.push(w);
+                    continue;
+                }
+            };
+            if let Some(f) = file {
+                let path = self.path(&f, around);
+                around.env_files.push(path);
+            }
+        }
+        left
+    }
+
+    /// Recipes in a `justfile`. They are written like those of `make`, with other brackets.
+    fn just(&mut self, rest: &[String], around: &mut Around, deep: usize) {
+        let o = Options::read(rest, &["-f", "--justfile", "-d", "--working-directory", "--set"]);
+        let names = o.value(&["-f", "--justfile"]).map_or(vec!["justfile".into(), "Justfile".into(), ".justfile".into()], |f| vec![f]);
+        let Some(text) = names.iter().find_map(|n| read_file(&around.dir.join(n))) else { return };
+        for (name, value) in text.lines().filter(|l| !l.starts_with([' ', '\t'])).filter_map(|l| l.split_once(":=")) {
+            let value = value.trim().trim_matches(['"', '\'']).to_string();
+            around.set.insert(name.trim().trim_start_matches("export ").to_string(), value);
+        }
+        // `{{name}}` is filled in by just itself.
+        let text: String = text.replace("{{ ", "{{").replace(" }}", "}}").replace("{{", "${").replace("}}", "}");
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| if l.starts_with([' ', '\t']) { format!("\t{}", l.trim()) } else { l.trim_start_matches('@').into() })
+            .collect();
+        let o = o.alone.iter().filter(|w| !w.contains('=')).take(1);
+        for recipe in o.cloned().collect::<Vec<_>>() {
+            self.target(&lines.join("\n"), &recipe, around, deep + 1);
+        }
+    }
+
+    /// `composer run wipe` means what `composer.json` says. `false` if there is no such script.
+    fn composer(&mut self, rest: &[String], around: &mut Around, deep: usize) -> bool {
+        let words = skip_options(rest, &["-d", "--working-dir"]);
+        let words = if words.first().is_some_and(|w| w == "run" || w == "run-script") { skip_options(&words[1..], &[]) } else { words };
+        let Some(script) = words.first() else { return false };
+        let all = read_file(&around.dir.join("composer.json")).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let Some(found) = all.as_ref().map(|a| &a["scripts"][script]).filter(|s| !s.is_null()) else { return false };
+        let steps: Vec<&str> =
+            found.as_str().into_iter().chain(found.as_array().into_iter().flatten().filter_map(|s| s.as_str())).collect();
+        for step in steps {
+            if deep > MOST_DEEP {
+                break;
+            }
+            match step.strip_prefix('@') {
+                Some(other) if other.starts_with("php ") => self.script(other, None, around, deep),
+                Some(other) => drop(self.composer(&split(other).into_iter().flat_map(|p| p.words).collect::<Vec<_>>(), around, deep + 1)),
+                None => self.script(step, None, around, deep),
+            }
+        }
+        true
     }
 
     /// `npm run db:reset` means what `package.json` says.
@@ -518,7 +812,7 @@ impl Walk<'_> {
                     known |= one == script;
                     let text = if one == script { format!("{text} {}", more.join(" ")) } else { text.to_string() };
                     let mut inside = Around { dir: f.parent().unwrap_or(&around.dir).to_path_buf(), ..around.clone() };
-                    self.run(split(&text), &mut inside, deep + 1);
+                    self.run(split(&text), input.clone(), &mut inside, deep + 1);
                 }
             }
         }
@@ -533,11 +827,20 @@ impl Walk<'_> {
         if let Some(d) = o.value(&["-C", "--directory"]) {
             around.dir = self.path(&d, around);
         }
+        let names = o.value(&["-f", "--file"]).map_or(vec!["GNUmakefile".into(), "Makefile".into(), "makefile".into()], |f| vec![f]);
+        let Some(text) = names.iter().find_map(|n| read_file(&around.dir.join(n))) else { return };
+        // `NAME = value`, `NAME := value`, and `NAME ?= value`, which only counts if nobody else has set it.
+        for (name, value) in text.lines().filter(|l| !l.starts_with(['\t', '#'])).filter_map(|l| l.split_once('=')) {
+            let only = name.trim_end().ends_with('?');
+            let name = name.trim_end().trim_end_matches(['?', ':', '+']).trim().trim_start_matches("export ").to_string();
+            if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !(only && self.set(&name, around).is_some()) {
+                let value = self.word(&make_variables(value.trim()), around);
+                around.set.insert(name, value);
+            }
+        }
         around
             .set
             .extend(o.alone.iter().filter_map(|w| w.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>());
-        let names = o.value(&["-f", "--file"]).map_or(vec!["GNUmakefile".into(), "Makefile".into(), "makefile".into()], |f| vec![f]);
-        let Some(text) = names.iter().find_map(|n| read_file(&around.dir.join(n))) else { return };
         for target in o.alone.iter().filter(|w| !w.contains('=')) {
             self.target(&text, target, around, deep + 1);
         }
@@ -547,6 +850,8 @@ impl Walk<'_> {
         if deep > MOST_DEEP {
             return;
         }
+        // A line can go on in the next one.
+        let text = &text.replace("\\\n", " ");
         let mut lines = text.lines().skip_while(|l| {
             l.split_once(':').is_none_or(|(names, _)| l.starts_with('\t') || !names.split_whitespace().any(|n| n == target))
         });
@@ -555,10 +860,8 @@ impl Walk<'_> {
             self.target(text, before, around, deep + 1);
         }
         for line in lines.take_while(|l| l.starts_with('\t') || l.trim().is_empty()) {
-            // Make fills in `$(NAME)`, and passes `$$NAME` on to the shell.
-            let line = line.trim().trim_start_matches(['@', '-', '+']).replace("$(", "${").replace("$$", "$");
-            let line: String = if line.contains("${") { line.replace(')', "}") } else { line };
-            self.run(split(&line), &mut around.clone(), deep + 1);
+            let line = make_variables(line.trim().trim_start_matches(['@', '-', '+']));
+            self.run(split(&line), None, &mut around.clone(), deep + 1);
         }
     }
 
@@ -585,8 +888,10 @@ impl Walk<'_> {
         let front = words.len() - skip_options(&words, &global).len();
         let away = words[..front].iter().any(|w| ["-H", "--host", "-c", "--context"].contains(&w.split('=').next().unwrap_or(w)));
         let remote = |n: &str| self.set(n, around).is_some_and(|v| !v.is_empty() && !v.starts_with("unix:") && !v.starts_with("npipe:"));
-        if away && !name.ends_with("-compose") || remote("DOCKER_HOST") {
-            around.elsewhere = Some("Docker works on another computer here".into());
+        let own = ["", "default", "desktop-linux", "orbstack", "colima", "rancher-desktop"];
+        let context = self.set("DOCKER_CONTEXT", around).is_some_and(|c| !own.contains(&c.as_str()));
+        if away && !name.ends_with("-compose") || remote("DOCKER_HOST") || context {
+            around.leave("Docker works on another computer here".into());
         }
         words = skip_options(&words, &global);
         if compose && !name.ends_with("-compose") {
@@ -613,6 +918,42 @@ impl Walk<'_> {
             "-l",
             "--label",
             "--platform",
+            "--net",
+            "--network-alias",
+            "--mount",
+            "--add-host",
+            "--cpus",
+            "-m",
+            "--memory",
+            "--shm-size",
+            "--restart",
+            "-h",
+            "--hostname",
+            "--ip",
+            "--dns",
+            "--tmpfs",
+            "--ulimit",
+            "--cap-add",
+            "--cap-drop",
+            "--security-opt",
+            "--gpus",
+            "--device",
+            "--pull",
+            "--link",
+            "--volumes-from",
+            "-a",
+            "--attach",
+            "--detach-keys",
+            "--log-driver",
+            "--log-opt",
+            "--pid",
+            "--ipc",
+            "--userns",
+            "--cidfile",
+            "--expose",
+            "--health-cmd",
+            "--stop-signal",
+            "--runtime",
         ];
         let o = Options::read(&tail, &valued);
         match verb.as_str() {
@@ -650,9 +991,7 @@ impl Walk<'_> {
 
     /// Code in the command itself. It can do anything, but the usual ways to destroy have telling names.
     fn code(&mut self, text: &str, around: &Around) {
-        // In code, questions stand in quotes. So the quotes go, and what is left is read as a question.
-        let bare = text.replace(['"', '\'', '`', '(', ')', ','], ";");
-        if let Some(what) = sql::destroys_other(text).or_else(|| sql::destroys(&bare)) {
+        if let Some(what) = in_code(text) {
             let found = text.split(['"', '\'', '`', ' ', '(', ')']).find(|w| Address::read(w).is_some());
             let aim =
                 found.map_or(Aim::Nothing("It is code, and what it connects to can't be seen.".into()), |a| Aim::Address(a.to_string()));
@@ -661,50 +1000,63 @@ impl Walk<'_> {
     }
 
     /// Tools that find their database through a project's settings.
-    fn tools(&mut self, name: &str, rest: &[String], around: &Around) {
-        // `rails runner`, `artisan tinker` and `manage.py shell` run code.
-        let code = match name {
-            "rails" => rest.iter().position(|w| w == "runner" || w == "r").and_then(|i| rest.get(i + 1)),
-            "artisan" => rest.iter().find_map(|w| w.strip_prefix("--execute=")).map(String::from).as_ref().map(|_| rest.last().unwrap()),
-            "manage.py" => rest.iter().position(|w| w == "-c" || w == "--command").and_then(|i| rest.get(i + 1)),
-            _ => None,
+    fn tools(&mut self, name: &str, rest: &[String], input: &Option<String>, around: &Around) {
+        // `rails runner`, `artisan tinker` and `manage.py shell` run code, from the command or from their input.
+        let has = |names: &[&str]| rest.iter().find(|w| !w.starts_with('-')).is_some_and(|w| names.contains(&w.as_str()));
+        let next = |names: &[&str]| rest.iter().position(|w| names.contains(&w.as_str())).and_then(|i| rest.get(i + 1)).cloned();
+        let (tool, code) = match name {
+            "rails" | "rake" => ("rails", if has(&["runner", "r"]) { next(&["runner", "r"]).filter(|c| c != "-") } else { None }),
+            "artisan" => ("laravel", rest.iter().find_map(|w| w.strip_prefix("--execute=")).map(String::from).or(next(&["--execute"]))),
+            "manage.py" => ("django", next(&["-c", "--command"])),
+            _ => ("", None),
         };
-        let tool = match name {
-            "rails" | "rake" => "rails",
-            "artisan" => "laravel",
-            "manage.py" => "django",
-            _ => "",
-        };
-        if let Some(code) = code
-            && let Some(what) = sql::destroys_other(code).or_else(|| sql::destroys(&code.replace(['"', '\'', '('], ";")))
-        {
-            let aim = Aim::Tool { tool, file: None, stage: self.stage(tool, rest, around) };
-            return self.hit(what, aim, around);
+        let listens = has(&["console", "c", "dbconsole", "db", "runner", "r", "tinker", "shell", "shell_plus", "dbshell"]);
+        if let Some(code) = code.or_else(|| input.clone().filter(|_| !tool.is_empty() && listens)) {
+            let unseen = || code.contains(UNSEEN).then(|| CANT_SEE.to_string());
+            if let Some(what) = in_code(&code).or_else(|| sql::destroys(&code)).or_else(unseen) {
+                let aim = Aim::Tool { tool, file: None, stage: self.stage(tool, rest, around) };
+                self.hit(what, aim, around);
+            }
+            return;
         }
-        let o = Options::read(
-            rest,
-            &[
-                "--schema",
-                "--config",
-                "-c",
-                "--url",
-                "--database-url",
-                "--db-url",
-                "--env",
-                "-e",
-                "--settings",
-                "-database",
-                "-D",
-                "-n",
-                "-N",
-                "--script",
-                "--file",
-                "-u",
-            ],
-        );
+        let mut valued = vec![
+            "--schema",
+            "--config",
+            "-c",
+            "--url",
+            "--database-url",
+            "--db-url",
+            "--env",
+            "-e",
+            "--settings",
+            "-database",
+            "-D",
+            "-n",
+            "-N",
+            "--script",
+            "--file",
+            "-u",
+            "-url",
+            "-configFiles",
+            "--configFiles",
+            "--knexfile",
+            "--dataSource",
+            "-path",
+            "-source",
+            "-dir",
+            "--migrations-dir",
+        ];
+        if name.starts_with("typeorm") {
+            valued.push("-d");
+        }
+        let o = Options::plain(rest, &valued);
         if name == "prisma" && rest.iter().any(|w| w == "execute") {
-            let text = o.value(&["--file"]).and_then(|f| read_file(&self.path(&f, around)));
-            if let Some(what) = text.as_deref().and_then(sql::destroys) {
+            let text = match o.value(&["--file"]) {
+                Some(f) => self.file(&self.path(&f, around), around).unwrap_or(UNSEEN.into()),
+                None => input.clone().unwrap_or_default(),
+            };
+            let unseen = || text.contains(UNSEEN).then(|| CANT_SEE.to_string());
+            if let Some(what) = sql::destroys(&text).or_else(unseen) {
                 let aim = o
                     .value(&["--url"])
                     .map_or(Aim::Tool { tool: "prisma", file: o.value(&["--schema", "--config"]), stage: None }, Aim::Address);
@@ -713,21 +1065,33 @@ impl Walk<'_> {
             return;
         }
         for r in RULES.iter().filter(|r| r.tool != HOST && r.fits(name, rest)) {
-            let url = o.value(&["--url", "--database-url", "--db-url", "-database", "-D", "-u"]);
-            let given = url.or_else(|| rest.iter().find(|w| Address::read(w).is_some()).cloned());
+            let url = o.value(&["--url", "--database-url", "--db-url", "-database", "-D", "-u", "-url"]);
+            let is_address = |w: &&String| Address::read(w).is_some() || w.starts_with('$') && !w.contains(' ');
+            let given = url.or_else(|| rest.iter().find(is_address).cloned());
+            // Laravel's connections stand in a file that Rowcomb doesn't read.
+            let usual = ["mysql", "mariadb", "pgsql", "sqlite", "sqlsrv", "testing"];
+            let connection = o.value(&["--database"]).filter(|c| r.tool == "laravel" && !usual.contains(&c.as_str()));
+            let file = o
+                .value(&["--schema", "--config", "-c", "-configFiles", "--configFiles", "--knexfile", "--dataSource"])
+                .or(o.value(&["-d"]).filter(|_| r.tool == "typeorm"));
             let aim = match given {
                 Some(url) => Aim::Address(url),
+                // `goose postgres 'host=… dbname=…' down`
+                None if let Some(text) = rest.iter().find(|w| name == "goose" && w.contains("host=")) => conninfo(text, None, None),
+                None if name == "dbmate" && o.has(&["-e", "--env"]) => Aim::Named(o.value(&["-e", "--env"]).unwrap_or_default()),
+                None if let Some(c) = connection => Aim::Nothing(format!("The connection {c} stands in the project's own code.")),
                 None if r.tool == "supabase" && o.has(&["--linked"]) => {
                     Aim::Nothing("It works on the linked project, which is on another computer.".into())
                 }
-                None => Aim::Tool { tool: r.tool, file: o.value(&["--schema", "--config", "-c"]), stage: self.stage(r.tool, rest, around) },
+                None => Aim::Tool { tool: r.tool, file, stage: self.stage(r.tool, rest, around) },
             };
             self.hit(r.what, aim, around);
         }
         // A database at Cloudflare is only there with this word. Without it, the tool works on a file of this computer.
         if name == "wrangler" && rest.iter().any(|w| w == "execute") && o.has(&["--remote"]) {
             let given = Options::read(rest, &["--command", "--file"]);
-            let text = given.value(&["--command"]).or_else(|| given.value(&["--file"]).and_then(|f| read_file(&self.path(&f, around))));
+            let file = || given.value(&["--file"]).and_then(|f| self.file(&self.path(&f, around), around));
+            let text = given.value(&["--command"]).or_else(file);
             if let Some(what) = text.as_deref().and_then(sql::destroys) {
                 self.hit(what, Aim::Nothing("The tool doesn't show in which project or on which server.".into()), around);
             }
@@ -748,142 +1112,23 @@ impl Walk<'_> {
 
     /// Which part of a tool's settings the command chooses: `production`, `test` and so on.
     fn stage(&self, tool: &str, rest: &[String], around: &Around) -> Option<String> {
-        let o = Options::read(rest, &["--env", "-e", "--settings"]);
+        let o = Options::plain(rest, &["--env", "-e", "--settings", "--environment"]);
         let set = |names: &[&str]| names.iter().find_map(|n| self.set(n, around)).filter(|v| !v.is_empty());
         let words = |n: &str| rest.iter().find_map(|w| w.strip_prefix(n).map(String::from));
         match tool {
             "rails" => words("RAILS_ENV=").or(o.value(&["-e"])).or(set(&["RAILS_ENV", "RACK_ENV"])).or(Some("development".into())),
             "laravel" => o.value(&["--env"]).or(set(&["APP_ENV"])),
             "sequelize" | "knex" => o.value(&["--env"]).or(set(&["NODE_ENV"])).or(Some("development".into())),
+            // Symfony writes `prod` where others write `production`.
+            "doctrine" => o.value(&["--env", "-e"]).or(set(&["APP_ENV"])),
+            "dotnet" => o
+                .value(&["--environment"])
+                .or(set(&["ASPNETCORE_ENVIRONMENT", "DOTNET_ENVIRONMENT"]))
+                .or(Some("development".into()))
+                .map(|s| s.to_lowercase()),
             "django" => o.value(&["--settings"]).or(set(&["DJANGO_SETTINGS_MODULE"])),
             _ => None,
         }
-    }
-
-    /// The databases' own programs.
-    fn clients(&mut self, name: &str, rest: &[String], input: Option<String>, around: &Around) {
-        let long = [
-            "--host",
-            "--port",
-            "--username",
-            "--user",
-            "--dbname",
-            "--database",
-            "--command",
-            "--execute",
-            "--file",
-            "--eval",
-            "--password",
-            "--set",
-            "--socket",
-            "--url",
-        ];
-        let with = |more: &[&'static str]| [more, &long].concat();
-        let all: Vec<String> = rest.iter().map(|w| self.word(w, around)).collect();
-        let (kind, o) = match name {
-            "psql" | "pgcli" | "pg_restore" => (
-                Kind::Postgres,
-                Options::read(
-                    &all,
-                    &with(&["-h", "-p", "-U", "-d", "-c", "-f", "-v", "-o", "-L", "-F", "-P", "-R", "-T", "-j", "-n", "-t"]),
-                ),
-            ),
-            "cockroach" => (Kind::Postgres, Options::read(&all, &with(&["-e", "-d", "-u"]))),
-            "usql" => (Kind::Unknown, Options::read(&all, &with(&["-c", "-f"]))),
-            "mysql" | "mariadb" | "mycli" => (Kind::MySql, Options::read(&all, &with(&["-h", "-P", "-u", "-D", "-e", "-S"]))),
-            "sqlite3" | "litecli" => (Kind::Sqlite, Options::read(&all, &["-cmd", "-init", "-separator"])),
-            "redis-cli" | "valkey-cli" => (Kind::Redis, Options::read(&all, &with(&["-h", "-p", "-u", "-n", "-a"]))),
-            "mongosh" | "mongo" => (Kind::Mongo, Options::read(&all, &with(&["-u", "-p", "-f"]))),
-            "sqlcmd" => (Kind::SqlServer, Options::read(&all, &["-S", "-d", "-U", "-P", "-Q", "-q", "-i"])),
-            "clickhouse-client" | "clickhouse" => (Kind::ClickHouse, Options::read(&all, &with(&["-q", "--query", "-u"]))),
-            _ => return,
-        };
-        // What it is asked to do: in the command, in files, or on its input.
-        let mut texts = o.values(&["-c", "--command", "-e", "--execute", "--eval", "-Q", "-q", "--query", "-cmd"]);
-        for f in o.values(&["-f", "--file", "-i", "-init"]) {
-            texts.push(if f == "-" {
-                input.clone().unwrap_or_default()
-            } else {
-                read_file(&self.path(&f, around)).unwrap_or("$(…)".into())
-            });
-        }
-        let mut alone = o.alone.clone();
-        match kind {
-            Kind::Sqlite if !alone.is_empty() => texts.extend(alone.drain(1..)),
-            Kind::Redis => texts.push(std::mem::take(&mut alone).join(" ")),
-            Kind::Mongo => {
-                let (files, others): (Vec<_>, Vec<_>) = alone.into_iter().partition(|w| w.ends_with(".js"));
-                texts.extend(files.iter().map(|f| read_file(&self.path(f, around)).unwrap_or("$(…)".into())));
-                alone = others;
-            }
-            _ => {}
-        }
-        if texts.iter().all(|t| t.trim().is_empty()) {
-            texts.extend(input);
-        }
-        // `\i file` reads another file.
-        for t in texts.clone() {
-            let more = t
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("\\i ").or(l.trim().strip_prefix(".read ")))
-                .map(|f| read_file(&self.path(f.trim(), around)).unwrap_or("$(…)".into()));
-            texts.extend(more);
-        }
-        let other = matches!(kind, Kind::Redis | Kind::Mongo);
-        let mut what = texts.iter().find_map(|t| if other { sql::destroys_other(t) } else { sql::destroys(t) });
-        if name == "pg_restore" {
-            what = o.has(&["-c", "--clean"]).then(|| "drop everything that the backup holds and put the backup in its place".into());
-        }
-        // The names of the keys come from somewhere else, usually from a list of all of them.
-        if kind == Kind::Redis
-            && what.is_none()
-            && texts.last().is_some_and(|t| ["del", "unlink"].contains(&t.trim().to_lowercase().as_str()))
-        {
-            what = Some("delete many keys".into());
-        }
-        // `destroys` finds nothing in a text that nobody can see. Then the target decides whether that is fine.
-        let unseen = what.is_none() && texts.iter().any(|t| t.contains("$(…)"));
-        if unseen {
-            what = Some("run something that can't be seen here".into());
-        }
-        let Some(what) = what else { return };
-        let given = o
-            .value(&["-d", "--dbname", "--database", "-D", "--url"])
-            .filter(|_| kind != Kind::Mongo)
-            .or(alone.first().cloned())
-            .or(o.value(&["-u"]).filter(|_| kind == Kind::Redis));
-        let host = o.value(&["-h", "--host", "-S", "--socket"]);
-        let port = o.value(if kind == Kind::MySql { &["-P", "--port"] } else { &["-p", "--port"] });
-        let aim = match given {
-            _ if texts.iter().any(|t| sql::moves_on(t) || kind == Kind::Redis && sql::selects(t)) => {
-                Aim::Nothing("It moves on to another database.".into())
-            }
-            Some(a) if a.contains("://") => Aim::Address(a),
-            // `host=… dbname=…`, as PostgreSQL's own programs take it.
-            Some(a) if kind == Kind::Postgres && a.contains('=') => {
-                let parts: BTreeMap<_, _> = a.split_whitespace().filter_map(|p| p.split_once('=')).collect();
-                let of = |n: &str| parts.get(n).map(|v| v.trim_matches('\'').to_string());
-                if parts.contains_key("service") {
-                    Aim::Nothing("It uses a service that is defined somewhere else.".into())
-                } else {
-                    Aim::Parts {
-                        kind,
-                        host: of("hostaddr").or(of("host")).or(host),
-                        port: of("port").or(port),
-                        database: of("dbname").unwrap_or_default(),
-                    }
-                }
-            }
-            Some(a) if kind == Kind::Sqlite => {
-                Aim::Parts { kind, host: None, port: None, database: self.path(&a, around).to_string_lossy().into_owned() }
-            }
-            Some(a) if a.contains('$') => Aim::Address(a),
-            Some(a) => Aim::Parts { kind, host, port, database: a },
-            // Redis has numbers instead of names.
-            None if kind == Kind::Redis => Aim::Parts { kind, host, port, database: o.value(&["-n"]).unwrap_or_default() },
-            None => Aim::Parts { kind, host, port, database: String::new() },
-        };
-        self.hit(what, aim, around);
     }
 
     /// Commands that would loosen what the user has said, or change where Rowcomb keeps it.
@@ -1002,249 +1247,36 @@ fn workspaces(top: &Path) -> Vec<PathBuf> {
     found
 }
 
-impl Hit {
-    pub(crate) fn unseen(what: String) -> Hit {
-        Hit { what, aim: Aim::Nothing(String::new()), around: Around::default() }
+/// `$env:NAME` of PowerShell as everybody else writes it.
+fn windows_variables(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.to_ascii_lowercase().find("$env:") {
+        let name: String = rest[i + 5..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        out += &format!("{}${{{name}}}", &rest[..i]);
+        rest = &rest[i + 5 + name.len()..];
     }
+    out + rest
+}
 
-    /// Every database that this command could land on.
-    pub fn lands(&self, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
-        let a = &self.around;
-        let on = |address: &Address| vec![Landing::On(Box::new(reach.of(address, here, a.container.is_some())))];
-        // An address in the command counts, whoever brings the other settings.
-        if let Aim::Address(text) = &self.aim {
-            let text = self.shell(text, reach);
-            return match Address::read(&text) {
-                Some(address) if !matches!(address.at, At::Unclear(_)) => on(&address),
-                _ if text.contains('$') => vec![Landing::Hidden("The address comes from a variable that isn't set here.".into())],
-                _ => vec![Landing::Hidden("The address in it can't be read with certainty.".into())],
-            };
-        }
-        if let Aim::Parts { kind, host, port, database } = &self.aim {
-            if *kind == Kind::Sqlite {
-                return on(&file_of(Path::new(database), reach));
-            }
-            return self.client(*kind, host.clone(), port.clone(), &self.shell(database, reach), reach, here);
-        }
-        if let Aim::Files(gone) = &self.aim {
-            let top = &reach.project.top;
-            let known = reach
-                .databases
-                .iter()
-                .filter_map(|d| if let At::File(f) = &d.address.at { Some((d, plain_path(&top.join(f)))) } else { None });
-            let known: Vec<_> = known.filter(|(_, f)| gone.iter().any(|g| covers(&plain_path(g), f))).collect();
-            // One that no setting names is a database all the same.
-            let others = gone.iter().filter(|g| is_sqlite(g) && !known.iter().any(|(_, f)| *f == plain_path(g)));
-            let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here, false))));
-            return known.iter().map(|(d, _)| Landing::On(Box::new((*d).clone()))).chain(others).collect();
-        }
-        if let Some(why) = &a.elsewhere {
-            return vec![Landing::Hidden(format!("{why}."))];
-        }
-        match &self.aim {
-            Aim::Volumes => {
-                let is_own = |found: &(String, String)| found.1.strip_prefix("services.").is_some_and(|s| reach.services.contains_key(s));
-                let own = reach.databases.iter().filter(|d| d.found.iter().any(is_own)).map(|d| reach.from_inside(d, here));
-                let all: Vec<_> = own.map(|d| Landing::On(Box::new(d))).collect();
-                // They are on this computer, whatever their label says about where they lead.
-                all.into_iter().filter(|l| matches!(l, Landing::On(d) if d.label.is_some())).collect()
-            }
-            Aim::Nothing(why) => vec![Landing::Unknown(why.clone())],
-            Aim::Tool { tool, file, stage } => self.tool(tool, file.as_deref(), stage.as_deref(), reach, here),
-            _ => vec![],
+/// Make fills in `$(NAME)`, and passes `$$NAME` on to the shell.
+fn make_variables(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find("$(") {
+        let name: String = rest[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let end = i + 2 + name.len();
+        out += &rest[..i];
+        if !name.is_empty() && rest[end..].starts_with(')') {
+            out += &format!("${{{name}}}");
+            rest = &rest[end + 1..];
+        } else {
+            out += "$(";
+            rest = &rest[i + 2..];
         }
     }
+    (out + rest).replace("$$", "$")
+}
 
-    /// Fills in what the command itself, the commands before it and the shell have set.
-    fn shell(&self, text: &str, reach: &Reach) -> String {
-        fill(text, &|n| self.around.set.get(n).or_else(|| reach.project.outside.get(n)).cloned())
-    }
-
-    fn client(
-        &self,
-        kind: Kind,
-        host: Option<String>,
-        port: Option<String>,
-        database: &str,
-        reach: &Reach,
-        here: &dyn Listening,
-    ) -> Vec<Landing> {
-        let a = &self.around;
-        let set = |names: &[&str]| {
-            names.iter().find_map(|n| a.set.get(*n).cloned().or_else(|| reach.project.outside.get(*n).cloned())).filter(|v| !v.is_empty())
-        };
-        let (hosts, ports, names): (&[&str], &[&str], &[&str]) = match kind {
-            Kind::Postgres => (&["PGHOSTADDR", "PGHOST"], &["PGPORT"], &["PGDATABASE"]),
-            Kind::MySql => (&["MYSQL_HOST"], &["MYSQL_TCP_PORT"], &[]),
-            _ => (&[], &[], &[]),
-        };
-        let own_host = host.is_some();
-        let Some(host) = host.map(|h| self.shell(&h, reach)).or_else(|| if a.container.is_some() { None } else { set(hosts) }) else {
-            // Without a host, a program talks to the computer or the container that it runs on.
-            if let Some(why) = &a.elsewhere {
-                return vec![Landing::Hidden(format!("{why}."))];
-            }
-            if let Some(c) = &a.container {
-                let known = c.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
-                return match known {
-                    Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true)))],
-                    None => vec![Landing::Container(c.clone())],
-                };
-            }
-            if kind == Kind::Postgres && set(&["PGSERVICE"]).is_some() {
-                return vec![Landing::Hidden("It uses a service that is defined somewhere else.".into())];
-            }
-            if kind == Kind::MySql
-                && set(&["HOME"])
-                    .and_then(|h| read_file(&Path::new(&h).join(".my.cnf")))
-                    .is_some_and(|t| t.lines().any(|l| l.trim().starts_with("host")))
-            {
-                return vec![Landing::Hidden("The host comes from the user's own .my.cnf.".into())];
-            }
-            let host = if kind == Kind::Postgres { "" } else { "localhost" };
-            let port = port.or_else(|| set(ports));
-            let database = if database.is_empty() { set(names).unwrap_or_default() } else { database.to_string() };
-            // PostgreSQL's own socket has a port too, and what listens there is worth a look.
-            let host = if port.is_some() { "localhost" } else { host };
-            return vec![Landing::On(Box::new(reach.of(
-                &Address::from_parts(kind, host, port.as_deref(), &database, None, None),
-                here,
-                false,
-            )))];
-        };
-        if a.container.is_some() && rowcomb_reach::address::is_this_computer(&host) && host != "host.docker.internal" {
-            return vec![Landing::Container(a.container.clone().unwrap())];
-        }
-        // On another computer, its `localhost` is not ours.
-        if let Some(why) = a.elsewhere.as_ref().filter(|_| !own_host || rowcomb_reach::address::is_this_computer(&host)) {
-            return vec![Landing::Hidden(format!("{why}."))];
-        }
-        let port = port.map(|p| self.shell(&p, reach)).or_else(|| set(ports));
-        let address = Address::from_parts(kind, &host, port.as_deref(), database, None, None);
-        match &address.at {
-            At::Unclear(why) => vec![Landing::Hidden(format!("{why}."))],
-            _ => vec![Landing::On(Box::new(reach.of(&address, here, a.container.is_some())))],
-        }
-    }
-
-    fn tool(&self, tool: &str, file: Option<&str>, stage: Option<&str>, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
-        let a = &self.around;
-        let p = &reach.project;
-        let dir = a.dir.canonicalize().unwrap_or(a.dir.clone());
-        let dir = dir.strip_prefix(&p.top).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
-        let loaded: Vec<Vars> = a
-            .env_files
-            .iter()
-            .map(|f| read_file(f).map(|t| env_file(&t, &p.outside).into_iter().map(|v| (v.name, v.value)).collect()).unwrap_or_default())
-            .collect();
-        let from_files = |n: &str| loaded.iter().find_map(|v| v.get(n)).cloned();
-        let missing = a.env_files.iter().any(|f| !f.is_file());
-        if missing && loaded.iter().all(|l| l.is_empty()) {
-            return vec![Landing::Hidden("The file with its settings isn't there.".into())];
-        }
-        // Helpers disagree about what counts more, the shell or the file they load. So both ways are looked at.
-        let ways: [Box<Lookup>; 2] = [
-            Box::new(|d, n, s| a.set.get(n).cloned().or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
-            Box::new(|d, n, s| {
-                a.set.get(n).cloned().or_else(|| p.outside.get(n).cloned()).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))
-            }),
-        ];
-        let mut found: Vec<Address> = vec![];
-        for known in &ways {
-            let near = |t: &&Tool| {
-                let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
-                dir.is_empty() || at.starts_with(&dir) || dir.starts_with(at.split('/').next().unwrap_or(""))
-            };
-            let fits = |t: &&Tool| {
-                t.tool == tool
-                    && file.is_none_or(|f| t.file.ends_with(f.trim_start_matches("./")) || f.ends_with(&t.file))
-                    && match (tool, stage, &t.stage) {
-                        // In development, Rails drops the test database as well.
-                        ("rails", Some("development"), Some(s)) => s == "development" || s == "test",
-                        ("django", Some(module), _) => {
-                            t.file.trim_end_matches(".py").replace('/', ".").ends_with(module.trim_end_matches(".py"))
-                        }
-                        (_, Some(want), Some(s)) => s == want,
-                        _ => true,
-                    }
-            };
-            let mut tools: Vec<&Tool> = p.tools.iter().filter(fits).filter(near).collect();
-            if tools.is_empty() {
-                tools = p.tools.iter().filter(fits).collect();
-            }
-            for t in &tools {
-                let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
-                let own = t
-                    .env_file
-                    .as_ref()
-                    .and_then(|f| p.env_files.iter().find(|(path, _)| path.ends_with(f.trim_start_matches("./"))))
-                    .map(|f| f.1);
-                let value = |n: &str| {
-                    a.set
-                        .get(n)
-                        .cloned()
-                        .or_else(|| own.and_then(|v| v.get(n)).cloned())
-                        .or_else(|| known(at, n, t.stage.as_deref()))
-                        .or_else(|| known(&dir, n, t.stage.as_deref()))
-                };
-                if let Some(mut address) = t.address(&value) {
-                    if let At::File(path) = &address.at {
-                        address.at = At::File(p.settle(&t.file, path));
-                    }
-                    found.push(address);
-                }
-                // Rails puts `DATABASE_URL` over what its settings say.
-                if tool == "rails"
-                    && let Some(address) = value("DATABASE_URL").as_deref().and_then(Address::read)
-                {
-                    found.push(address);
-                }
-            }
-            // Tools without settings of their own, or whose settings Rowcomb doesn't read, mostly take the usual variables.
-            if tools.is_empty() || found.is_empty() {
-                found.extend(self.usual(tool, stage, &dir, reach, known.as_ref()));
-            }
-        }
-        let mut seen: Vec<String> = vec![];
-        let mut lands: Vec<Landing> = vec![];
-        for address in found {
-            let d = reach.of(&address, here, a.container.is_some());
-            if !seen.contains(&d.identity) {
-                seen.push(d.identity.clone());
-                lands.push(match &d.address.at {
-                    At::Unclear(why) => Landing::Hidden(format!("{why}.")),
-                    _ => Landing::On(Box::new(d)),
-                });
-            }
-        }
-        if lands.is_empty() {
-            lands.push(Landing::Unknown("Its settings don't say it.".into()));
-        }
-        lands
-    }
-
-    /// `DATABASE_URL`, `DB_HOST` and their like, as they would be when the command runs.
-    fn usual(&self, tool: &str, stage: Option<&str>, dir: &str, reach: &Reach, known: &Lookup) -> Vec<Address> {
-        let p = &reach.project;
-        let mut names: Vec<String> =
-            ["DATABASE_URL", "DB_URL", "DIRECT_URL", "POSTGRES_URL", "GOOSE_DBSTRING", "MYSQL_URL"].map(String::from).to_vec();
-        for front in ["DB_", "DATABASE_", "POSTGRES_", "MYSQL_"] {
-            names.extend(["HOST", "PORT", "DATABASE", "NAME", "CONNECTION", "DB"].map(|e| format!("{front}{e}")));
-        }
-        let vars: Vars = names.iter().filter_map(|n| Some((n.clone(), known(dir, n, stage)?))).collect();
-        let mut found: Vec<Address> = databases_in(&vars).into_iter().map(|f| f.1).filter(|a| a.kind != Kind::Redis).collect();
-        if tool == "laravel" && vars.get("DB_CONNECTION").is_some_and(|c| c == "sqlite") {
-            let path = vars.get("DB_DATABASE").cloned().unwrap_or("database/database.sqlite".into());
-            found = vec![Address::file(&p.settle(".env", &path))];
-        }
-        for a in &mut found {
-            // `DB_HOST` alone doesn't say which kind it is.
-            if a.kind == Kind::Unknown
-                && let Some(d) = reach.databases.iter().find(|d| d.address.at == a.at && d.address.kind != Kind::Unknown)
-            {
-                a.kind = d.address.kind;
-            }
-        }
-        found
-    }
+/// What a piece of code would destroy.
+fn in_code(text: &str) -> Option<String> {
+    sql::destroys_other(text).or_else(|| sql::texts_in_code(text).iter().find_map(|t| sql::destroys(t)))
 }

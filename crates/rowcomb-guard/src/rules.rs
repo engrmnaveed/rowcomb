@@ -123,6 +123,10 @@ impl Rule {
             Some(front) => word.starts_with(front),
             None => word == pattern,
         };
+        // Rules for a firewall and the like hold no data.
+        if self.tool == HOST && words.iter().any(|w| w.ends_with("-rule") || w.ends_with("-admin") || w == "parameter") {
+            return false;
+        }
         let mut rest = words.iter().filter(|w| !w.starts_with('-'));
         // Tasks such as `db:drop` can stand anywhere, and `rake` takes several.
         self.programs.contains(&program)

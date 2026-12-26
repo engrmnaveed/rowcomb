@@ -2,13 +2,27 @@
 //!
 //! This reads text, so it can be fooled. That is fine for a seat belt, and it must never be used to decide whether a question only reads.
 
-/// The words of one statement, in capitals, without comments and without what stands in quotes. Texts between `$$` are read as well,
-/// because they hold code.
-fn statements(text: &str) -> Vec<Vec<String>> {
+/// One statement: its words in capitals, how many brackets each stands in, and the texts in single quotes.
+#[derive(Default)]
+struct Statement {
+    words: Vec<String>,
+    deep: Vec<usize>,
+    texts: Vec<String>,
+}
+
+/// Takes a text apart, without comments and without what stands in quotes. Texts between `$$` are read as well, because they hold code.
+/// Databases disagree whether `\'` ends a text, so `escapes` says it.
+fn statements(text: &str, escapes: bool) -> Vec<Statement> {
     let c: Vec<char> = text.chars().collect();
-    let (mut all, mut now, mut i) = (vec![], vec![], 0);
+    let (mut all, mut now, mut i, mut deep) = (vec![], Statement::default(), 0, 0usize);
+    let push = |now: &mut Statement, word: String, deep: usize| {
+        now.words.push(word);
+        now.deep.push(deep);
+    };
+    let word_at = |i: usize| c[i..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect::<String>().to_uppercase();
     while i < c.len() {
         let two = |a, b| c[i] == a && c.get(i + 1) == Some(&b);
+        let begins = c[..i].iter().rev().take_while(|c| **c != '\n').all(|c| c.is_whitespace());
         if two('-', '-') || c[i] == '#' && c.get(i + 1).is_none_or(|n| *n == ' ') {
             while i < c.len() && c[i] != '\n' {
                 i += 1;
@@ -27,18 +41,37 @@ fn statements(text: &str) -> Vec<Vec<String>> {
                 i += 1;
             }
             i += 2;
+        } else if c[i] == '\\' && c.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == '.') {
+            // A command of the client itself, such as `\timing` or `\G`. It goes to the end of the line and ends what stood before it.
+            let command = word_at(i + 1);
+            if command == "GEXEC" {
+                push(&mut now, command, 0);
+            }
+            all.push(std::mem::take(&mut now));
+            deep = 0;
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if begins && word_at(i) == "GO" && c[i + 2..].iter().take_while(|c| **c != '\n').all(|c| c.is_whitespace() || *c == ';') {
+            // How SQL Server's own program ends what it sends.
+            all.push(std::mem::take(&mut now));
+            deep = 0;
+            i += 2;
         } else if c[i] == '\'' {
+            let start = i + 1;
             i += 1;
             while i < c.len() {
                 match c[i] {
+                    '\\' if escapes => i += 1,
                     '\'' if c.get(i + 1) == Some(&'\'') => i += 1,
                     '\'' => break,
                     _ => {}
                 }
                 i += 1;
             }
+            now.texts.push(c[start.min(c.len())..i.min(c.len())].iter().collect::<String>().replace("''", "'"));
             i += 1;
-            now.push("'…'".to_string());
+            push(&mut now, "'…'".to_string(), deep);
         } else if c[i] == '"' || c[i] == '`' {
             let q = c[i];
             i += 1;
@@ -46,48 +79,78 @@ fn statements(text: &str) -> Vec<Vec<String>> {
                 i += 1;
             }
             i += 1;
-            now.push("NAME".to_string());
+            push(&mut now, "NAME".to_string(), deep);
         } else if c[i].is_alphabetic() || c[i] == '_' {
             let start = i;
             while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '.') {
                 i += 1;
             }
-            now.push(c[start..i].iter().collect::<String>().to_uppercase());
+            push(&mut now, c[start..i].iter().collect::<String>().to_uppercase(), deep);
         } else {
-            if c[i] == ';' {
-                all.push(std::mem::take(&mut now));
-            } else if "\\=<>".contains(c[i]) || c[i].is_ascii_digit() {
-                now.push(c[i].to_string());
+            match c[i] {
+                ';' => {
+                    all.push(std::mem::take(&mut now));
+                    deep = 0;
+                }
+                '(' => deep += 1,
+                ')' => deep = deep.saturating_sub(1),
+                x if "\\=<>".contains(x) || x.is_ascii_digit() => push(&mut now, x.to_string(), deep),
+                _ => {}
             }
             i += 1;
         }
     }
     all.push(now);
-    all.retain(|s| !s.is_empty());
+    all.retain(|s| !s.words.is_empty());
     all
 }
 
 /// What the text would destroy, in words, or `None`.
 pub fn destroys(text: &str) -> Option<String> {
-    statements(text).iter().find_map(|s| one(s))
+    destroys_in(text, 0)
 }
 
-fn one(words: &[String]) -> Option<String> {
-    let w: Vec<&str> = words.iter().map(String::as_str).collect();
-    // Only what is asked for or explained isn't done.
+fn destroys_in(text: &str, deep: usize) -> Option<String> {
+    let look = |escapes| statements(text, escapes).iter().find_map(|s| one(s, deep));
+    look(false).or_else(|| if text.contains("\\'") { look(true) } else { None })
+}
+
+/// The same for SQL Server, where `DELETE trees` needs no `FROM`.
+pub fn destroys_there(text: &str) -> Option<String> {
+    let short = |s: &Statement| {
+        s.words[0] == "DELETE" && s.words.get(1).is_some_and(|n| n != "FROM") && !s.words.iter().any(|w| w == "WHERE" || w == "FROM")
+    };
+    destroys(text).or_else(|| statements(text, false).iter().any(short).then(|| "delete every row of a table".into()))
+}
+
+fn one(s: &Statement, deep: usize) -> Option<String> {
+    let w: Vec<&str> = s.words.iter().map(String::as_str).collect();
     let first = *w.first()?;
+    // Text that is put together and then run as a statement of its own.
+    let runs = ["EXECUTE", "EXEC", "PREPARE", "GEXEC", "SP_EXECUTESQL"];
+    if first != "CREATE" && deep < 3 && w.iter().any(|x| runs.contains(x)) {
+        let found = s.texts.iter().find_map(|t| destroys_in(t, deep + 1));
+        if found.is_some() {
+            return found;
+        }
+    }
+    // Only what is asked for or explained isn't done.
     if ["SELECT", "SHOW", "COMMENT", "GRANT", "REVOKE", "DESCRIBE"].contains(&first) || first == "EXPLAIN" && !w.contains(&"ANALYZE") {
         return None;
     }
     let after = |i: usize| w.get(i + 1).copied().unwrap_or("");
-    let everything = |from: usize| match w[from..].iter().position(|x| *x == "WHERE") {
+    // A condition inside of brackets is about something else.
+    let everything = |from: usize| match (from..w.len()).find(|i| w[*i] == "WHERE" && s.deep[*i] == s.deep[from]) {
         None => true,
-        Some(p) => matches!(w[from + p + 1..], ["TRUE", ..] | ["1", "=", "1"] | ["'…'", "=", "'…'"]),
+        Some(p) => {
+            matches!(w[p + 1..], ["TRUE", ..] | ["1"] | ["1", "LIMIT" | "ORDER" | "RETURNING", ..] | ["1", "=", "1"] | ["'…'", "=", "'…'"])
+        }
     };
     for (i, word) in w.iter().enumerate() {
         let what = match (*word, after(i)) {
             ("DROP", "DATABASE") => "drop a whole database",
             ("DROP", "SCHEMA") => "drop a schema with everything in it",
+            ("DROP", "FOREIGN") if after(i + 1) == "KEY" => continue,
             ("DROP", "TABLE" | "OWNED" | "FOREIGN" | "TEMPORARY" | "COLLECTION" | "KEYSPACE" | "TABLESPACE") => "drop tables",
             ("DROP", "COLUMN" | "PARTITION") => "drop a column with its data",
             // `ALTER TABLE x DROP y` drops a column too.
@@ -110,14 +173,49 @@ fn one(words: &[String]) -> Option<String> {
     None
 }
 
-/// Whether the text moves on to another database, so that the address in the command says nothing about it any more.
-pub fn moves_on(text: &str) -> bool {
-    text.lines().any(|l| l.trim_start().starts_with("\\c")) || statements(text).iter().any(|s| s[0] == "USE")
+/// Where a text moves on to, away from the database that the command names.
+#[derive(Debug, PartialEq)]
+pub enum Move {
+    /// Another database of the same server.
+    Database(String),
+    /// Another server: its address, or its host, its port and the database.
+    Address(String),
+    Server(String, Option<String>, String),
+}
+
+/// The last place that a text moves on to, if it moves at all.
+pub fn moves_on(text: &str) -> Option<Move> {
+    let mut last = None;
+    for line in text.lines() {
+        let mut words = line.trim().trim_end_matches(';').split_whitespace();
+        let first = words.next().unwrap_or("");
+        let rest: Vec<String> = words.map(|w| w.trim_matches(['\'', '"', '`']).to_string()).collect();
+        if first == "\\c" || first == "\\connect" {
+            // `\c database name host port`, and `-` stands for "as before".
+            let of = |i: usize| rest.get(i).filter(|w| *w != "-").cloned();
+            last = match (of(0), of(2)) {
+                (Some(a), _) if a.contains("://") || a.contains('=') => Some(Move::Address(a)),
+                (database, Some(host)) => Some(Move::Server(host, of(3), database.unwrap_or_default())),
+                (Some(database), None) => Some(Move::Database(database)),
+                _ => last,
+            };
+        }
+    }
+    let used = |s: &Statement| (s.words[0] == "USE").then(|| s.words.get(1).cloned().unwrap_or_default());
+    if let Some(name) = statements(text, false).iter().filter_map(used).next_back() {
+        // Names in this list are in capitals, so the text itself has to say how it is written.
+        let at = text.to_uppercase().rfind(&format!("USE {name}")).map(|i| i + 4);
+        let own = at.and_then(|i| text.get(i..i + name.len())).filter(|_| name != "NAME").map(String::from);
+        let quoted = || text.split('`').nth(1).unwrap_or("").to_string();
+        last = Some(Move::Database(own.unwrap_or_else(quoted)));
+    }
+    last
 }
 
 /// The same for Redis, where `SELECT` picks a database.
-pub fn selects(text: &str) -> bool {
-    text.lines().any(|l| l.trim().to_lowercase().strip_prefix("select ").is_some_and(|n| n.trim().bytes().all(|b| b.is_ascii_digit())))
+pub fn selects(text: &str) -> Option<String> {
+    let one = |l: &str| l.trim().to_lowercase().strip_prefix("select ").map(|n| n.trim().to_string());
+    text.lines().filter_map(one).rfind(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What `FLUSHALL` does, whichever of the server's databases it is sent to.
@@ -146,12 +244,77 @@ pub fn destroys_other(text: &str) -> Option<String> {
         "delete_all",
         "destroy_all",
         "objects.all().delete()",
-        "::truncate()",
-        "truncate()",
+        // `f.truncate()` cuts off a file.
+        "::truncate(",
+        "->truncate(",
+        ").truncate(",
     ]) {
         return Some("delete every row of a table".into());
     }
     None
+}
+
+/// The texts in a piece of code that could be questions. Those that are only searched for, replaced, printed or written aren't among them.
+pub fn texts_in_code(code: &str) -> Vec<String> {
+    const ONLY_TEXT: [&str; 26] = [
+        "replace",
+        "replaceall",
+        "sub",
+        "gsub",
+        "split",
+        "find",
+        "index",
+        "indexof",
+        "includes",
+        "contains",
+        "startswith",
+        "endswith",
+        "match",
+        "search",
+        "test",
+        "print",
+        "println",
+        "printf",
+        "puts",
+        "log",
+        "echo",
+        "write",
+        "writefile",
+        "writefilesync",
+        "write_text",
+        "count",
+    ];
+    let c: Vec<char> = code.chars().collect();
+    let (mut found, mut calls, mut i) = (vec![], Vec::<String>::new(), 0);
+    let mut name = String::new();
+    while i < c.len() {
+        match c[i] {
+            '\'' | '"' | '`' => {
+                let q = c[i];
+                // `"""` in Python.
+                let wide = q != '`' && c.get(i + 1) == Some(&q) && c.get(i + 2) == Some(&q);
+                let step = if wide { 3 } else { 1 };
+                let start = i + step;
+                i = start;
+                while i < c.len() && !(c[i] == q && (!wide || c.get(i + 1) == Some(&q) && c.get(i + 2) == Some(&q))) {
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+                if !calls.last().is_some_and(|n| ONLY_TEXT.contains(&n.as_str())) {
+                    found.push(c[start.min(c.len())..i.min(c.len())].iter().collect());
+                }
+                i += step;
+                name.clear();
+                continue;
+            }
+            '(' => calls.push(std::mem::take(&mut name)),
+            ')' => drop(calls.pop()),
+            x if x.is_alphanumeric() || x == '_' => name.extend(x.to_lowercase()),
+            x if x.is_whitespace() => {}
+            _ => name.clear(),
+        }
+        i += 1;
+    }
+    found
 }
 
 #[cfg(test)]
@@ -222,7 +385,11 @@ mod tests {
         for text in ["GET trees", "db.trees.find({})", "db.trees.deleteMany({row: 3})", "Tree.where(row: 3).count"] {
             assert_eq!(destroys_other(text), None, "{text}");
         }
-        assert!(moves_on("\\c orchard\nselect 1") && moves_on("use orchard; select 1") && !moves_on("select 1"));
+        let database = |n: &str| Some(Move::Database(n.into()));
+        assert_eq!(moves_on("\\c orchard\nselect 1"), database("orchard"));
+        assert_eq!(moves_on("select 1; use Orchard; select 1"), database("Orchard"));
+        assert_eq!(moves_on("use `my orchard`; select 1"), database("my orchard"));
+        assert_eq!(moves_on("\\copy trees from 'x'\n\\conninfo\nselect 1"), None);
     }
 
     #[test]

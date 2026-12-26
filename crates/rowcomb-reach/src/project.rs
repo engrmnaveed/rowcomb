@@ -592,7 +592,10 @@ impl Project {
         let Ok(all) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return };
         for (name, value) in all.get("ConnectionStrings").and_then(|c| c.as_object()).into_iter().flatten() {
             if let Some(v) = value.as_str() {
-                self.tool(Tool { tool: "dotnet", file: file.into(), url: Some(v.into()), ..Tool::default() }, name);
+                // `appsettings.Production.json`
+                let own = file.rsplit('/').next().unwrap_or(file);
+                let stage = own.strip_prefix("appsettings.").and_then(|f| f.strip_suffix(".json")).map(str::to_lowercase);
+                self.tool(Tool { tool: "dotnet", file: file.into(), url: Some(v.into()), stage, ..Tool::default() }, name);
             }
         }
     }
