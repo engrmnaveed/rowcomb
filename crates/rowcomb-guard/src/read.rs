@@ -914,6 +914,13 @@ fn plain_path(p: &Path) -> PathBuf {
     }
 }
 
+/// A database that is a file, named as the project's settings would name it. One folder can have several names, also on one system.
+fn file_of(path: &Path, reach: &Reach) -> Address {
+    let path = plain_path(&reach.project.top.join(path));
+    let top = plain_path(&reach.project.top);
+    Address::file(&path.strip_prefix(&top).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
+}
+
 /// Whether a path that is deleted takes this file along: it is the file, a folder above it, or a pattern for one of them.
 fn covers(gone: &Path, file: &Path) -> bool {
     fn fits(pattern: &[char], name: &[char]) -> bool {
@@ -964,7 +971,7 @@ impl Hit {
         }
         if let Aim::Parts { kind, host, port, database } = &self.aim {
             if *kind == Kind::Sqlite {
-                return on(&Address::file(database));
+                return on(&file_of(Path::new(database), reach));
             }
             return self.client(*kind, host.clone(), port.clone(), &self.shell(database, reach), reach, here);
         }
@@ -977,11 +984,7 @@ impl Hit {
             let known: Vec<_> = known.filter(|(_, f)| gone.iter().any(|g| covers(&plain_path(g), f))).collect();
             // One that no setting names is a database all the same.
             let others = gone.iter().filter(|g| is_sqlite(g) && !known.iter().any(|(_, f)| *f == plain_path(g)));
-            let others = others.map(|g| {
-                let path = plain_path(g);
-                let own = path.strip_prefix(top).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                Landing::On(Box::new(reach.of(&Address::file(&own), here)))
-            });
+            let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here))));
             return known.iter().map(|(d, _)| Landing::On(Box::new((*d).clone()))).chain(others).collect();
         }
         if let Some(why) = &a.elsewhere {

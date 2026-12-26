@@ -462,6 +462,14 @@ fn a_database_that_is_a_file_can_simply_be_deleted() {
         assert_eq!(v.answer, Answer::Allow, "{command}: {}", v.reason);
         assert!(v.touched.iter().any(|d| d.name == "dev.db"), "{command} takes the database along");
     }
+    // The same folder under another name is still the same.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(o.0.path().join("prisma"), o.0.path().join("link")).unwrap();
+        for command in ["sqlite3 link/dev.db 'drop table trees'", "rm link/dev.db", "sqlite3 ./src/../prisma/dev.db 'drop table trees'"] {
+            assert_eq!(o.judge(command).touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["dev.db"], "{command}");
+        }
+    }
     assert_eq!(o.judge("rm other.data").touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["other.data"]);
     for command in [
         "rm notes.txt",
