@@ -12,6 +12,7 @@ use rowcomb_reach::{
 use std::{
     net::{SocketAddr, TcpStream},
     path::Path,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
     time::Duration,
 };
 
@@ -27,6 +28,7 @@ pub struct Postgres {
 /// The names of the columns, and rows of values as text.
 type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
 
+static READER: AtomicU32 = AtomicU32::new(0);
 const ONLY_READING: &str = "Only questions that read are answered here";
 
 /// A name in SQL, whatever it holds.
@@ -296,7 +298,8 @@ impl Postgres {
 
     /// A login with all rights could do more than read even in a transaction that can't write, for example keep the server's log for ever or
     /// read its files. Giving the rights up with `set role` isn't enough, because a question can take them back. So it runs in a function
-    /// that belongs to somebody who may only read, and there PostgreSQL lets nobody change the role. The function is never final.
+    /// that belongs to somebody who may only read, and there PostgreSQL lets nobody change the role. That somebody sees every row, also
+    /// where policies hide some from others. Neither the function nor the role ever becomes final, so nobody else gets to see them.
     fn ask_with_fewer_rights(&mut self, question: &str, limit: usize) -> Result<Rows> {
         const LESS: &str = "Use a login with fewer rights for questions";
         if self.version < 140_000 {
@@ -341,10 +344,13 @@ impl Postgres {
             // The question can end with a comment, so the bracket stands on a line of its own.
             ("sql", format!("select array[{}]::text[] from (\n{question}\n) x{names} limit {}", values.join(", "), limit + 1))
         };
+        // Two of them at the same time must not have the same name.
+        let reader = format!("rowcomb_reader_{}_{}", std::process::id(), READER.fetch_add(1, Relaxed));
         let make = format!(
             "begin transaction read write; set local statement_timeout = {}; set local check_function_bodies = off;
+             create role {reader} nologin bypassrls; grant pg_read_all_data to {reader};
              create function pg_temp.rowcomb_question() returns setof text[] language {language} security definer as {};
-             alter function pg_temp.rowcomb_question() owner to pg_read_all_data; set transaction read only; {down}",
+             alter function pg_temp.rowcomb_question() owner to {reader}; set transaction read only; set local role {reader}",
             self.patience,
             text(&body)
         );

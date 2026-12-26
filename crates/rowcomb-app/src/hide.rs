@@ -9,7 +9,7 @@ const ENDS: [char; 8] = ['\'', '"', ';', ')', '&', '|', '`', ','];
 /// A command without the passwords in it.
 pub fn without_passwords(command: &str) -> String {
     let urls = in_addresses(command);
-    let lower = urls.to_lowercase();
+    let lower = urls.to_ascii_lowercase();
     let has = |names: &[&str]| names.iter().any(|n| lower.contains(n));
     let (mysql, mongo, redis) = (has(&["mysql", "maria", "mycli"]), has(&["mongo"]), has(&["redis", "valkey", "keydb"]));
     let microsoft = has(&["sqlcmd", "bcp", "mssql"]);
@@ -48,7 +48,7 @@ pub fn without_passwords(command: &str) -> String {
         }
         out += word;
         at += end;
-        let name = word.trim_start_matches('-').to_lowercase();
+        let name = word.trim_start_matches('-').to_ascii_lowercase();
         let after = &urls[at..];
         let gap = after.len() - after.trim_start().len();
         let next = after.trim_start().chars().next();
@@ -74,7 +74,7 @@ pub fn without_passwords(command: &str) -> String {
             // `identified by '…'`, `identified with something as '…'`
             let stop = after.find([';', '\n']).unwrap_or(after.len());
             let quote = after[..stop].find(['\'', '"']);
-            let by = after[..stop].to_lowercase().find(" by ").map(|i| i + 4);
+            let by = after[..stop].to_ascii_lowercase().find(" by ").map(|i| i + 4);
             if let Some(i) = quote.or(by) {
                 out += &after[..i];
                 at = hide(&urls, at + i, &mut out);
@@ -104,7 +104,7 @@ pub fn without_passwords(command: &str) -> String {
                 let stop = after.find(['\n', '|', ';', '&', '"', '\'']).unwrap_or(after.len());
                 out += " …";
                 at += stop;
-            } else if after.to_lowercase().starts_with(" for ")
+            } else if after.to_ascii_lowercase().starts_with(" for ")
                 && let Some(i) = after.find('=')
             {
                 // `set password for ann = '…'`
@@ -228,6 +228,52 @@ mod tests {
             assert!(!said.contains("s3"), "{c}\n{said}");
             assert!(said.contains('…'), "{c}\n{said}");
             assert!(!in_short(c).contains("s3"), "{c}\n{}", in_short(c));
+        }
+    }
+
+    /// It sees every command, whatever is in it.
+    #[test]
+    fn nothing_makes_it_fall_over() {
+        let parts = [
+            "password",
+            "=",
+            " ",
+            "'",
+            "\"",
+            "\\",
+            "İ",
+            "é🍎",
+            "identified",
+            " by ",
+            "$$",
+            "-p",
+            "mysql",
+            "://",
+            "@",
+            ":",
+            "(",
+            ">",
+            "setuser",
+            "auth",
+            "redis",
+            " for ",
+            "authorization",
+            "-u",
+            "curl",
+            "\n",
+            "--",
+            ";",
+            "x",
+        ];
+        let mut dice = 7u64;
+        for _ in 0..200_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text += parts[(dice >> 33) as usize % parts.len()];
+            }
+            without_passwords(&text);
+            in_short(&text);
         }
     }
 

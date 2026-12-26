@@ -156,7 +156,16 @@ impl Postgres {
             "trigger" => format!("drop trigger if exists {own} on {of}"),
             "policy" => format!("drop policy if exists {own} on {of}"),
             "row security" => format!("alter table if exists {of} disable row level security"),
-            // These say something about an object and are none themselves.
+            // `grant … on … to …` and `comment on … is …`
+            "rights" => match o.sql.split_once(" on ").and_then(|s| s.1.rsplit_once(" to ")) {
+                Some((what, who)) => format!("revoke all on {what} from {who}"),
+                None => return Ok(()),
+            },
+            "comment" => match o.sql.split_once(" is ") {
+                Some((what, _)) => format!("{what} is null"),
+                None => return Ok(()),
+            },
+            // An owner says something about an object and is none itself.
             _ => return Ok(()),
         };
         self.run(&sql)
@@ -305,12 +314,12 @@ impl Keep for Postgres {
         // Each one is switched on again as it was, and one that was off stays off.
         let mut quiet = vec![];
         for b in plan.iter().filter(|b| !matches!(b.how, How::Whole { again: true })) {
-            let sql = "select tgname::text, tgenabled::text from pg_trigger where tgrelid = to_regclass($1) and not tgisinternal and tgenabled <> 'D'";
-            let found: Vec<(String, String)> =
-                self.client.query(sql, &[&full(&b.table)]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1))).collect();
-            for (n, state) in found {
+            let sql = "select tgname::text, tgenabled::text, format('%I', tgname) from pg_trigger where tgrelid = to_regclass($1) and not tgisinternal and tgenabled <> 'D'";
+            let found: Vec<(String, String, String)> =
+                self.client.query(sql, &[&full(&b.table)]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+            for (n, state, written) in found {
                 if self.attempt(&format!("alter table {} disable trigger {}", full(&b.table), name(&n))).is_ok() {
-                    quiet.push((b.table.clone(), n, state));
+                    quiet.push((b.table.clone(), n, state, written));
                 }
             }
         }
@@ -433,10 +442,10 @@ impl Keep for Postgres {
         }
         // Triggers can't be switched on again while a link still waits to be checked.
         self.run("set constraints all immediate")?;
-        for (t, n, state) in quiet {
+        for (t, n, state, written) in quiet {
             // One that was made again has the state that it had at the checkpoint.
-            let again = made.contains(&of(&t))
-                || later.iter().any(|o| o.kind == "trigger" && o.of.as_ref() == Some(&of(&t)) && o.name.ends_with(&name(&n)));
+            let t_is = of(&t);
+            let again = made.contains(&t_is) || later.iter().any(|o| o.kind == "trigger" && o.name == format!("{t_is} {written}"));
             if !again {
                 let how = match state.as_str() {
                     "A" => "enable always",

@@ -133,7 +133,7 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 ### PostgreSQL
 
 - **Reading only:** a question runs in a transaction that can't write, as one single statement, and as a cursor, which only a question can be. [A test](../crates/rowcomb-drivers/tests/postgres.rs) tries 43 ways past it
-- **A login that may do everything** could do more than read even there. So its questions run with the rights of `pg_read_all_data`, in a function that never becomes final, because in there PostgreSQL lets nobody take rights back. Before version 14 that isn't possible, and questions by such a login are refused. The same goes for databases with an extension or a language that can write past all of this, such as `dblink`
+- **A login that may do everything** could do more than read even there. So its questions run as somebody who may only read, in a function, because in there PostgreSQL lets nobody take rights back. Both the function and that somebody are made for one question and never become final. Before version 14 that isn't possible, and questions by such a login are refused. The same goes for databases with an extension or a language that can write past all of this, such as `dblink`
 - **What isn't kept back:** a question can end other connections of its own login, and a login with the right to replicate can leave a replication slot behind or remove one. PostgreSQL has no way to forbid either. No row changes by it
 
 ### SQLite

@@ -129,6 +129,44 @@ fn a_roll_back_leaves_no_link_that_leads_nowhere() {
 }
 
 #[test]
+fn a_link_that_was_broken_before_is_nobodys_fault() {
+    let p = Place::sqlite(
+        "pragma foreign_keys = off; create table trees (id integer primary key); insert into trees values (1), (2);
+         create table harvests (id text primary key, tree references trees); insert into harvests values ('b', 99), ('a', 1);
+         create table visits (id text primary key, tree references trees) without rowid; insert into visits values ('x', 98)",
+    );
+    p.take("dev.db", false);
+    // What comes back pointed nowhere at the checkpoint as well.
+    p.sql("pragma foreign_keys = off; update harvests set tree = 1 where id = 'b'");
+    p.back("dev.db", Some("harvests"), None).unwrap();
+    assert_eq!(p.one("select tree from harvests where id = 'b'"), "99");
+    p.sql("alter table harvests add column more");
+    p.back("dev.db", Some("harvests"), None).unwrap();
+    // One that is broken already must not hide a new one, and here a row has no number of its own.
+    p.sql("insert into trees values (3); pragma foreign_keys = off; insert into visits values ('y', 3)");
+    let why = p.back("dev.db", Some("trees"), None).unwrap_err();
+    assert!(why.contains("visits") && why.contains("trees"), "{why}");
+    // A tree that is gone now was there at the checkpoint, so this row would have lost it.
+    p.sql("pragma foreign_keys = off; delete from visits where id = 'y'; delete from harvests where id = 'a'; delete from trees");
+    assert!(p.back("dev.db", Some("harvests"), None).unwrap_err().contains("trees"));
+    p.back("dev.db", None, None).unwrap();
+    assert_eq!(p.one("select count(*) from pragma_foreign_key_check"), "2");
+}
+
+#[test]
+fn a_table_that_was_made_again_counts_on_where_it_was() {
+    let p = Place::sqlite(
+        "create table trees (id integer primary key autoincrement, kind text check (kind <> '')); insert into trees (kind) values ('a'), ('b'), ('c'); delete from trees where id = 3",
+    );
+    p.take("dev.db", false);
+    p.sql("create table other (id integer primary key autoincrement, kind text); insert into other select * from trees; drop table trees; alter table other rename to trees");
+    p.back("dev.db", Some("trees"), None).unwrap();
+    assert!(p.one("select sql from sqlite_master where name = 'trees'").contains("check"));
+    p.sql("insert into trees (kind) values ('d')");
+    assert_eq!(p.one("select max(id) from trees"), "4", "an old number must not come back");
+}
+
+#[test]
 fn only_the_counters_of_the_table_are_set_back() {
     let p = Place::sqlite(
         "create table user (id integer primary key autoincrement, name text); create table user_log (id integer primary key autoincrement);
@@ -195,6 +233,26 @@ fn with_docker_what_was_not_true_about_postgresql() {
     p.back(DB, Some("trees"), None).unwrap();
     let states = "select string_agg(tgname || tgenabled::text, ' ' order by tgname) from pg_trigger where not tgisinternal";
     assert_eq!(sql(states), "alwaysA quietD");
+
+    // One that somebody has added since goes, and one that was off is off again.
+    for table in [Some("trees"), None] {
+        sql(
+            "create trigger audit after update on trees for each row execute function shout(); create trigger \"Odd one\" after update on trees for each row execute function shout(); alter table trees enable trigger quiet; update trees set kind = 'Fig' where id = 2",
+        );
+        p.back(DB, table, None).unwrap();
+        assert_eq!(sql(states), "alwaysA quietD", "{table:?}");
+    }
+    // The same for rights and comments, which only say something about a table.
+    sql("create role app; grant select on trees to app; comment on column trees.kind is 'What it bears'");
+    p.take(DB, false);
+    for table in [Some("trees"), None] {
+        sql(
+            "grant insert on trees to app; grant select on trees to public; comment on table trees is 'New'; comment on column trees.kind is 'Other'; update trees set kind = 'Fig' where id = 2",
+        );
+        p.back(DB, table, None).unwrap();
+        let said = "select has_table_privilege('app', 'trees', 'insert'), has_table_privilege('app', 'trees', 'select'), (select count(*) from pg_class, aclexplode(relacl) where relname = 'trees' and grantee = 0), obj_description('trees'::regclass), col_description('trees'::regclass, 3)";
+        assert_eq!(sql(said), "f|t|0||What it bears", "{table:?}");
+    }
 
     // Rolling back one table takes nothing along that somebody has made since.
     p.take(DB, false);

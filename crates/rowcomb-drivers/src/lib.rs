@@ -175,6 +175,15 @@ pub enum Scope {
     Rows,
 }
 
+/// A link between two tables, and the values in it that lead to no row.
+#[derive(Debug)]
+pub struct Astray {
+    pub from: String,
+    pub columns: Vec<String>,
+    pub to: String,
+    pub values: std::collections::HashSet<Vec<Option<String>>>,
+}
+
 /// Takes one line, which holds one row.
 pub type Take<'a> = &'a mut dyn FnMut(&[u8]) -> Result<()>;
 
@@ -220,8 +229,12 @@ pub trait Keep {
     /// Puts tables back. `feed` sends the lines of a whole table. `was` is everything that there was. What came later has to go, as far as
     /// the scope reaches, and nothing beyond it may be lost on the way: then this has to fail. Rolling back everything can take more tables
     /// along than the plan holds, for example when a type has to be made again. `tables` are all that can be asked for. Returns those that
-    /// were filled again without being in the plan.
+    /// were made again although the plan didn't say so.
     fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>>;
+    /// Links from or to these tables that lead nowhere, for databases that don't check them during a roll back.
+    fn astray(&mut self, _tables: &[String]) -> Result<Vec<Astray>> {
+        Ok(vec![])
+    }
     /// Comes last, right before `finish`, because some databases can't take it back.
     fn set_counters(&mut self, counters: &[Counter]) -> Result<()>;
     /// Makes final what was written since `begin`.

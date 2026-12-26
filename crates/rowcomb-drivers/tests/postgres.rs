@@ -201,6 +201,13 @@ fn with_docker_nothing_gets_past_reading_only() {
         assert_eq!(a.as_ref().map_err(|e| panic!("{question}: {e}")).unwrap(), b.as_ref().unwrap(), "{question}");
     }
 
+    // Policies hide rows from others. A login with all rights sees them, and has to hear the truth in a question as well.
+    c.psql("orchard_dev", "alter table \"All\" enable row level security; create policy one on \"All\" using (id = 1)");
+    for (user, rows) in [("postgres", "2"), ("ann", "1")] {
+        assert_eq!(open(&c, user).ask("select count(*) from \"All\"", 1).unwrap().rows[0][0].as_deref(), Some(rows), "{user}");
+    }
+    assert_eq!(c.psql("orchard_dev", "select count(*) from pg_roles where rolname like 'rowcomb%'"), "0");
+
     // A login with all rights in a database with a way out isn't asked at all.
     c.psql("orchard_dev", "create extension dblink");
     let e = open(&c, "postgres").ask("select 1", 1).unwrap_err();

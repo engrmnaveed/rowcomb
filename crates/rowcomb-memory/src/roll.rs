@@ -156,8 +156,28 @@ impl Store {
             self.read(c, k, take)
         };
         let tables: Vec<Table> = c.tables.iter().map(|k| k.table.clone()).collect();
-        let extra = db.put_back(&plan, &tables, &c.objects, scope, &mut feed)?;
-        plan.extend(extra.into_iter().map(|table| Back { table, how: How::Whole { again: true } }));
+        let planned: Vec<String> = plan.iter().map(|b| b.table.shown()).collect();
+        let links = if scope == Scope::Everything { vec![] } else { db.astray(&planned)? };
+        for table in db.put_back(&plan, &tables, &c.objects, scope, &mut feed)? {
+            match plan.iter_mut().find(|b| b.table == table) {
+                Some(b) => b.how = How::Whole { again: true },
+                None => plan.push(Back { table, how: How::Whole { again: true } }),
+            }
+        }
+        // Rolling back everything brings back what there was, also if that wasn't right.
+        for a in if scope == Scope::Everything { vec![] } else { db.astray(&planned)? } {
+            let before = links.iter().find(|b| b.from == a.from && b.columns == a.columns && b.to == a.to);
+            if a.values.iter().all(|v| before.is_some_and(|b| b.values.contains(v))) {
+                continue;
+            }
+            // A row that comes back may point nowhere if it did so at the checkpoint. That is certain if the other table has lost no row since.
+            let alone = a.from != a.to || scope == Scope::Table;
+            let lost = |t: &crate::TableChanges| t.gone > 0 || t.dropped || t.too_large;
+            if planned.contains(&a.from) && alone && !self.changes_now(db, c, identity, is, Some(&a.to), 0)?.tables.iter().any(lost) {
+                continue;
+            }
+            return Err(format!("Rows of {} would point to rows of {} that are gone. Roll back both, or everything", a.from, a.to));
+        }
 
         // Read again and compare, before it is final.
         if scope != Scope::Rows {

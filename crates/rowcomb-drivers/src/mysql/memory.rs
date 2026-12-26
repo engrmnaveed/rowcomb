@@ -3,7 +3,7 @@
 //! Rows are put back in one step. A change of structure is made final by the server at once, so a roll back with structure in it has several
 //! steps, and [`Keep::caveat`] says so before it begins.
 use super::{Mysql, hex, is_binary, literal, name, quoted};
-use crate::{Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
+use crate::{Astray, Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
 
 fn kinds<'a>(t: &'a Table, columns: &[&str]) -> Vec<&'a str> {
     columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("", |x| x.kind.as_str())).collect()
@@ -98,42 +98,6 @@ impl Mysql {
             to.send(self)?;
         }
         Ok(())
-    }
-
-    /// How many rows have a link that leads nowhere, for every link from or to these tables.
-    fn astray(&mut self, planned: &[String]) -> Result<Vec<(String, String, u64)>> {
-        let mut all = vec![];
-        let tables = Mysql::tables(self)?;
-        let there = |n: &str| tables.iter().any(|t| t.name == n);
-        for (t, l) in tables.iter().flat_map(|t| t.links.iter().map(move |l| (t, l))) {
-            if !there(&l.to) || !planned.contains(&name(&t.name)) && !planned.contains(&name(&l.to)) {
-                continue;
-            }
-            let on: Vec<String> = l.columns.iter().zip(&l.to_columns).map(|(a, b)| format!("c.{} = p.{}", name(a), name(b))).collect();
-            let set: Vec<String> = l.columns.iter().map(|a| format!("c.{} is not null", name(a))).collect();
-            let sql = format!(
-                "select count(*) from {} c left join {} p on {} where {} and p.{} is null",
-                self.full(&t.name),
-                self.full(&l.to),
-                on.join(" and "),
-                set.join(" and "),
-                name(&l.to_columns[0])
-            );
-            let n = self.texts(&sql)?.first().and_then(|r| r[0].as_ref()?.parse().ok()).unwrap_or(0);
-            all.push((t.name.clone(), l.to.clone(), n));
-        }
-        Ok(all)
-    }
-    /// Links are off while rows are put back, so nobody else would notice.
-    fn stop_if_astray(&mut self, planned: &[String], before: &[(String, String, u64)], scope: Scope) -> Result<()> {
-        if scope == Scope::Everything {
-            return Ok(());
-        }
-        let more = |a: &(String, String, u64)| a.2 > before.iter().filter(|b| b.0 == a.0 && b.1 == a.1).map(|b| b.2).max().unwrap_or(0);
-        match self.astray(planned)?.iter().find(|a| more(a)) {
-            Some((from, to, _)) => Err(format!("Rows of {from} would point to rows of {to} that are gone. Roll back both, or everything")),
-            None => Ok(()),
-        }
     }
 
     /// Tables of old kinds that write every row at once, whatever a transaction says.
@@ -257,7 +221,7 @@ impl Keep for Mysql {
         let planned: Vec<String> = plan.iter().map(|b| name(&b.table.name)).collect();
         let mine = |o: &Object| match scope {
             Scope::Everything => true,
-            Scope::Table => planned.contains(o.of.as_ref().unwrap_or(&o.name)),
+            Scope::Table => o.of.as_ref().or((o.kind == "table").then_some(&o.name)).is_some_and(|n| planned.contains(n)),
             Scope::Rows => false,
         };
         let mut again: Vec<Table> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.clone()).collect();
@@ -271,9 +235,7 @@ impl Keep for Mysql {
             {
                 let find = |all: &[Object]| all.iter().find(|o| o.kind == "table" && o.name == name(&t.name)).map(|o| o.sql.clone());
                 if find(&now) != find(was) {
-                    if !plan.iter().any(|b| b.table == t) {
-                        extra.push(t.clone());
-                    }
+                    extra.push(t.clone());
                     again.push(t);
                 }
             }
@@ -286,13 +248,11 @@ impl Keep for Mysql {
         let triggers: Vec<&Object> =
             now.iter().filter(|o| o.of.as_ref().is_some_and(|t| touched.contains(t)) && !later.contains(o)).collect();
         let missing = was.iter().any(|o| mine(o) && !now.contains(o));
-        let astray = if scope == Scope::Everything { vec![] } else { self.astray(&planned)? };
         // Tables of old kinds write every row at once.
         let old = self.without_steps()?;
         self.half = touched.iter().any(|t| old.iter().any(|o| name(o) == *t));
         if again.is_empty() && later.is_empty() && triggers.is_empty() && !missing {
             self.write(&[], &whole, plan, feed)?;
-            self.stop_if_astray(&planned, &astray, scope)?;
             return Ok(extra);
         }
 
@@ -334,8 +294,30 @@ impl Keep for Mysql {
                 return Err(format!("The {} {} can't be made again. {why}", left[0].kind, left[0].name));
             }
         }
-        self.stop_if_astray(&planned, &astray, scope)?;
         Ok(extra)
+    }
+
+    /// Links are off while rows are put back, so nobody else would notice.
+    fn astray(&mut self, tables: &[String]) -> Result<Vec<Astray>> {
+        let all = Mysql::tables(self)?;
+        let mut found = vec![];
+        for (t, l) in all.iter().flat_map(|t| t.links.iter().map(move |l| (t, l))) {
+            if !tables.contains(&t.name) && !tables.contains(&l.to) {
+                continue;
+            }
+            let on: Vec<String> = l.columns.iter().zip(&l.to_columns).map(|(a, b)| format!("c.{} = p.{}", name(a), name(b))).collect();
+            let set: Vec<String> = l.columns.iter().map(|a| format!("c.{} is not null", name(a))).collect();
+            let values: Vec<String> = l.columns.iter().map(|a| format!("c.{}", name(a))).collect();
+            let lost = if all.iter().any(|p| p.name == l.to) {
+                format!(" and not exists (select 1 from {} p where {})", self.full(&l.to), on.join(" and "))
+            } else {
+                String::new()
+            };
+            let sql = format!("select distinct {} from {} c where {}{lost}", values.join(", "), self.full(&t.name), set.join(" and "));
+            let values = self.texts(&sql)?.into_iter().collect();
+            found.push(Astray { from: t.name.clone(), columns: l.columns.clone(), to: l.to.clone(), values });
+        }
+        Ok(found)
     }
 
     fn set_counters(&mut self, counters: &[Counter]) -> Result<()> {

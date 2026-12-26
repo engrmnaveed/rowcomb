@@ -3,7 +3,7 @@ use super::{
     Affinity, Sqlite, decode, name, said,
     values::{is_broken_text, write},
 };
-use crate::{Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
+use crate::{Astray, Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
 use rusqlite::{Connection, config::DbConfig, types::Value};
 
 fn affinities(t: &Table, columns: &[&str]) -> Vec<Affinity> {
@@ -25,19 +25,7 @@ fn insert(c: &Connection, t: &Table, columns: &[&str], kinds: &[Affinity], line:
     Ok(())
 }
 
-/// A row with a link that leads nowhere: its table, its number, the table that it points to, and the number of the link.
-type Astray = (String, Option<i64>, String, i64);
-
 impl Sqlite {
-    /// Rows with a link that leads nowhere.
-    fn astray(&mut self) -> Result<std::collections::HashSet<Astray>> {
-        let c = self.now()?;
-        // A link to a table without a fitting key can't be checked, and then nobody can rely on it either.
-        let Ok(mut s) = c.prepare("pragma foreign_key_check") else { return Ok(Default::default()) };
-        let one = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
-        Ok(s.query_map([], one).and_then(|rows| rows.collect::<rusqlite::Result<_>>()).unwrap_or_default())
-    }
-
     fn run(&mut self, sql: &str) -> Result<()> {
         self.now()?.execute_batch(sql).map_err(said)
     }
@@ -135,11 +123,10 @@ impl Keep for Sqlite {
 
     fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
         let now = Sqlite::objects(self)?;
-        let astray = if scope == Scope::Everything { Default::default() } else { self.astray()? };
         let planned: Vec<String> = plan.iter().map(|b| name(&b.table.name)).collect();
         let mine = |o: &Object| match scope {
             Scope::Everything => true,
-            Scope::Table => planned.contains(o.of.as_ref().unwrap_or(&o.name)),
+            Scope::Table => o.of.as_ref().or((o.kind == "table").then_some(&o.name)).is_some_and(|n| planned.contains(n)),
             Scope::Rows => false,
         };
         let mut again: Vec<Table> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.clone()).collect();
@@ -153,9 +140,7 @@ impl Keep for Sqlite {
             {
                 let find = |all: &[Object]| all.iter().find(|o| o.kind == "table" && o.name == name(&t.name)).map(|o| o.sql.clone());
                 if find(&now) != find(was) {
-                    if !plan.iter().any(|b| b.table == *t) {
-                        extra.push(t.clone());
-                    }
+                    extra.push(t.clone());
                     again.push(t.clone());
                 }
             }
@@ -221,13 +206,37 @@ impl Keep for Sqlite {
         for n in found.iter().map(|n| name(n)) {
             let _ = c.execute(&format!("insert into {n} ({n}) values ('rebuild')"), []);
         }
-        // Links were off, so nobody else would notice. Rolling back everything brings back what there was, also if that wasn't right.
-        if scope != Scope::Everything
-            && let Some((from, to)) = self.astray()?.into_iter().find(|a| !astray.contains(a)).map(|a| (a.0, a.2))
-        {
-            return Err(format!("Rows of {from} would point to rows of {to} that are gone. Roll back both, or everything"));
-        }
         Ok(extra)
+    }
+
+    fn astray(&mut self, tables: &[String]) -> Result<Vec<Astray>> {
+        let all = Sqlite::tables(self)?;
+        let mut found = vec![];
+        for (t, l) in all.iter().flat_map(|t| t.links.iter().map(move |l| (t, l))) {
+            let parent = all.iter().find(|p| p.name.eq_ignore_ascii_case(&l.to));
+            let to = parent.map_or(l.to.clone(), |p| p.name.clone());
+            if !tables.contains(&t.name) && !tables.contains(&to) {
+                continue;
+            }
+            // Without names, a link leads to the key.
+            let ends: Vec<String> = match parent {
+                Some(p) if l.to_columns.iter().all(String::is_empty) => p.key.clone(),
+                _ => l.to_columns.clone(),
+            };
+            let set: Vec<String> = l.columns.iter().map(|c| format!("c.{} is not null", name(c))).collect();
+            let values: Vec<String> = l.columns.iter().map(|c| format!("quote(c.{})", name(c))).collect();
+            let on: Vec<String> = ends.iter().zip(&l.columns).map(|(p, c)| format!("p.{} = c.{}", name(p), name(c))).collect();
+            let lost =
+                parent.map_or(String::new(), |p| format!(" and not exists (select 1 from {} p where {})", name(&p.name), on.join(" and ")));
+            let sql = format!("select distinct {} from {} c where {}{lost}", values.join(", "), name(&t.name), set.join(" and "));
+            // A link that names columns which aren't there leads nowhere for everybody, and SQLite itself refuses to look at it.
+            let c = self.now()?;
+            let Ok(mut s) = c.prepare(&sql) else { continue };
+            let one = |r: &rusqlite::Row| (0..values.len()).map(|i| r.get(i)).collect::<rusqlite::Result<Vec<Option<String>>>>();
+            let values = s.query_map([], one).map_err(said)?.collect::<rusqlite::Result<_>>().map_err(said)?;
+            found.push(Astray { from: t.name.clone(), columns: l.columns.clone(), to, values });
+        }
+        Ok(found)
     }
 
     fn set_counters(&mut self, counters: &[Counter]) -> Result<()> {

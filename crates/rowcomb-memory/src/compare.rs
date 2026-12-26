@@ -270,6 +270,11 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
         all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| means(n, t))).cloned().collect::<Vec<_>>()
     };
     all.extend(objects(&of(was, old), &of(is, new)));
+    // Whatever else the table is made with, such as a rule for its values.
+    let own = |all: &[Object], t: &Table| all.iter().find(|o| o.kind == "table" && means(&o.name, t)).map(|o| o.sql.clone());
+    if all.is_empty() && own(was, old) != own(is, new) {
+        all.push("The table itself is made in another way".into());
+    }
     all
 }
 
