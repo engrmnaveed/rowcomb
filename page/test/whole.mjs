@@ -99,7 +99,9 @@ async function walk(p, width, height) {
   await press("s");
   await gone("Sorted by");
   await press("/");
+  // The page can be drawn again at any moment, because somebody else changes something. That must not take away what is being typed.
   await page.keyboard.type("2020-01-02");
+  await page.evaluate(() => { window.rowcomb.draw(); return new Promise((go) => setTimeout(go, 50)); });
   await press("Enter");
   await until("rows of that day", async () => (await cursor()) === "450", text);
   await press("Escape");

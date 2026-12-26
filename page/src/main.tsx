@@ -72,8 +72,8 @@ function FindBox({ t }: { t: Extract<Tab, { kind: "table" }> }) {
   const box = useRef<HTMLInputElement>(null);
   // At once, or the first letters go elsewhere.
   useLayoutEffect(() => { if (t.finding) box.current?.focus(); }, [t.finding]);
-  return <input ref={box} class="field" aria-label="Show only rows that hold this text" placeholder="Rows that hold this text" value={t.grid.find} onFocus={() => { t.finding = true; }}
-    onKeyDown={(e) => { if (e.key === "Enter") { t.grid.find = e.currentTarget.value; t.finding = false; e.currentTarget.blur(); state.focus = "middle"; e.stopPropagation(); void load(t, "start"); } }} />;
+  return <input ref={box} class="field" aria-label="Show only rows that hold this text" placeholder="Rows that hold this text" value={t.grid.typed} onFocus={() => { t.finding = true; }} onInput={(e) => { t.grid.typed = e.currentTarget.value; }}
+    onKeyDown={(e) => { if (e.key === "Enter") { t.grid.find = t.grid.typed; t.finding = false; e.currentTarget.blur(); state.focus = "middle"; e.stopPropagation(); void load(t, "start"); } }} />;
 }
 
 function ChangesTab({ t }: { t: Extract<Tab, { kind: "changes" }> }) {
@@ -434,4 +434,4 @@ measure();
 draw();
 void begin();
 // For tests, which can't see what is in a module.
-Object.assign(window, { rowcomb: { state, actions } });
+Object.assign(window, { rowcomb: { state, actions, draw } });
