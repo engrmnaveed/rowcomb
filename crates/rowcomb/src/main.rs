@@ -321,6 +321,10 @@ fn serve(mut app: App, who: Who, port: Option<u16>, quiet: bool) -> Result<Answe
         println!("Rowcomb's page, once: {link}\nIt ends ten minutes after the last page is closed.");
         let _ = std::io::stdout().flush();
     }
+    // On Windows, nobody can delete or rename a folder that a program works in, and this one goes on for a while.
+    if quiet && let Some(own) = std::env::current_exe().ok().as_deref().and_then(|p| p.parent()) {
+        let _ = std::env::set_current_dir(own);
+    }
     // Tests don't want to wait for ten minutes.
     let idle = app_idle.unwrap_or(IDLE);
     server.run(idle)?;

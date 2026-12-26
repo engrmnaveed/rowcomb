@@ -137,11 +137,14 @@ fn an_agents_hook_gets_a_clear_answer() {
 #[test]
 fn the_page_gives_a_link_and_lets_go() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::fs::create_dir_all(dir.path().join("project/.git")).unwrap();
     let start = std::time::Instant::now();
     let ask = || {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_rowcomb"));
-        c.args(["page", "--link"]).current_dir(dir.path()).env("ROWCOMB_HOME", dir.path().join("home")).env("ROWCOMB_IDLE", "60");
+        c.args(["page", "--link"])
+            .current_dir(dir.path().join("project"))
+            .env("ROWCOMB_HOME", dir.path().join("home"))
+            .env("ROWCOMB_IDLE", "60");
         // This reads until everybody has closed the other end.
         let out = c.output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -152,4 +155,7 @@ fn the_page_gives_a_link_and_lets_go() {
     // The second one comes from the same server, and every link works only once.
     let base = |u: &str| u.split("/open/").next().unwrap().to_string();
     assert!(one != two && base(&one) == base(&two) && one.starts_with("http://127.0.0.1:"), "{one} {two}");
+    // It doesn't hold the project's folder either. On Windows, renaming it would fail.
+    let project = dir.path().join("project");
+    std::fs::rename(&project, dir.path().join("renamed")).unwrap();
 }
