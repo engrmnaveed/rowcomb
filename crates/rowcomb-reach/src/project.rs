@@ -343,6 +343,8 @@ impl Project {
             wanted(self, Self::django)
         } else if name.starts_with("knexfile.") {
             wanted(self, Self::knex)
+        } else if ["dev.exs", "test.exs", "prod.exs", "runtime.exs"].iter().any(|n| file.ends_with(&format!("config/{n}"))) {
+            wanted(self, Self::ecto)
         } else if file.ends_with("config/config.json") {
             wanted(self, Self::sequelize)
         }
@@ -644,6 +646,50 @@ impl Project {
                 let otherwise = address.or_else(|| in_code(inside, "default").filter(|d| d.contains("://")));
                 let url = otherwise.map_or(format!("${{{name}}}"), |d| format!("${{{name}:-{d}}}"));
                 self.tool(Tool { tool: "django", file: file.into(), url: Some(url), ..Tool::default() }, "DATABASES");
+            }
+        }
+    }
+
+    /// Elixir: `config :orchard, Orchard.Repo, hostname: "localhost", …`
+    fn ecto(&mut self, file: &str, text: &str) {
+        let text = without_comments(text, "#");
+        let env = |code: &str| {
+            let after = ["get_env(\"", "fetch_env!(\""].iter().find_map(|w| code.split_once(w))?.1;
+            let (name, more) = after.split_once('"')?;
+            // `System.get_env("DB_HOST") || "localhost"` and `System.get_env("DB_HOST", "localhost")`
+            let otherwise = more.lines().next().unwrap_or("").split('"').nth(1);
+            Some(otherwise.map_or(format!("${{{name}}}"), |o| format!("${{{name}:-{o}}}")))
+        };
+        let value = |block: &str, name: &str| {
+            let after = block.split_once(&format!("{name}:"))?.1.trim_start();
+            if let Some(own) = after.strip_prefix('"') {
+                // `"orchard_test#{System.get_env("MIX_TEST_PARTITION")}"`
+                return own.split(['"', '#']).next().map(String::from);
+            }
+            let line = after.lines().next().unwrap_or("");
+            let word: String = line.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            env(line).or_else(|| if word.is_empty() { None } else { env(text.split_once(&format!("{word} ="))?.1) })
+        };
+        let stage = file.rsplit('/').next().map(|n| if n == "runtime.exs" { "prod" } else { n.trim_end_matches(".exs") }).map(String::from);
+        for block in text.split("config :").skip(1).filter(|b| b.lines().next().is_some_and(|l| l.contains("Repo"))) {
+            let url = value(block, "url");
+            let host = value(block, "hostname").or_else(|| url.is_none().then(|| "localhost".to_string()));
+            let kind = if block.contains("MyXQL") { Kind::MySql } else { Kind::Postgres };
+            let tool = Tool {
+                tool: "ecto",
+                file: file.into(),
+                stage: stage.clone(),
+                kind: Some(kind),
+                url,
+                host,
+                port: value(block, "port"),
+                database: value(block, "database"),
+                user: value(block, "username"),
+                password: value(block, "password"),
+                ..Tool::default()
+            };
+            if tool.url.is_some() || tool.database.is_some() {
+                self.tool(tool, "Repo");
             }
         }
     }

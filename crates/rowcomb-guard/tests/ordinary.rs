@@ -910,3 +910,20 @@ fn more_that_a_review_found() {
     rails.refuses(&["RAILS_ENV=production bin/rails db:migrate VERSION=0", "RAILS_ENV=production rails runner 'Tree.delete_all'"]);
     rails.allows(&["RAILS_ENV=production rails runner 'Tree.where(id: 3).delete_all'", "RAILS_ENV=production bin/rails db:migrate"]);
 }
+
+#[test]
+fn phoenix_projects_are_read() {
+    let repo = |host: &str, name: &str| {
+        format!("import Config\nconfig :orchard, Orchard.Repo, username: \"ann\", hostname: \"{host}\", database: \"{name}\"\n")
+    };
+    let (dev, prod) = (repo("localhost", "orchard_dev"), repo("db.orchard.example", "orchard"));
+    let o = Orchard::new(&[("mix.exs", ""), ("config/dev.exs", &dev), ("config/prod.exs", &prod)]);
+    o.allows(&[
+        "mix ecto.reset",
+        "mix do ecto.drop, ecto.create, ecto.migrate",
+        "MIX_ENV=dev mix ecto.drop",
+        "MIX_ENV=prod mix ecto.migrate",
+    ]);
+    o.refuses(&["MIX_ENV=prod mix ecto.reset", "MIX_ENV=prod mix ecto.rollback --all", "export MIX_ENV=prod; mix ecto.drop"]);
+    assert_eq!(o.judge("mix ecto.reset", &[]).touched[0].name, "orchard_dev");
+}

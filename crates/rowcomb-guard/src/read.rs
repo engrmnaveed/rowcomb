@@ -1412,7 +1412,7 @@ impl Walk<'_> {
         let set = |names: &[&str]| names.iter().find_map(|n| self.set(n, around)).filter(|v| !v.is_empty());
         let words = |n: &str| rest.iter().find_map(|w| w.strip_prefix(n).map(String::from));
         match tool {
-            "ecto" => set(&["MIX_ENV"]),
+            "ecto" => set(&["MIX_ENV"]).or(Some("dev".into())),
             "rails" => {
                 words("RAILS_ENV=").or(o.value(&["-e", "--environment"])).or(set(&["RAILS_ENV", "RACK_ENV"])).or(Some("development".into()))
             }

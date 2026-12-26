@@ -95,7 +95,7 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 | `.env` and `.env.*` | Addresses such as `DATABASE_URL` and `REDIS_URL`, and single settings for host, port, name and password |
 | Compose files | Database services, their ports and settings |
 | `prisma/schema.prisma`, `drizzle.config.*` | Which setting holds the address |
-| `config/database.yml`, `application.properties`, `appsettings.json` | Connections of Rails, Spring and .NET, per environment |
+| `config/database.yml`, `application.properties`, `appsettings.json`, `config/*.exs` | Connections of Rails, Spring, .NET and Phoenix, per environment |
 | The environment of the shell it was started from | The same names |
 
 **A password found in a project stays in its file.** It is read at the moment of connecting, and no copy is kept.
