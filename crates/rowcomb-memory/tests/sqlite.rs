@@ -119,6 +119,9 @@ impl Orchard {
 /// What Rowcomb says must be what SQLite says.
 fn compare(o: &Orchard, before: &Truth, what: &str) {
     let (now, changes) = (truth(&o.file), o.changes());
+    // Whatever is different has to be shown, or nobody would think of rolling it back.
+    let shown = !changes.others.is_empty() || changes.tables.iter().any(|t| t.is_any());
+    assert!(shown || now.objects == before.objects && now.rows == before.rows, "nothing is shown after {what}");
     for (table, key) in KEYS {
         let empty = vec![];
         let (a, b) = (before.rows.get(table).unwrap_or(&empty), now.rows.get(table).unwrap_or(&empty));

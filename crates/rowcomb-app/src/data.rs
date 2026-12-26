@@ -1,6 +1,6 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
 use crate::{Answer, App, Line, Open, Result, VERSION, columns, list::describe, record::ago, tunnel::Tunnel, vault};
-use rowcomb_drivers::{Refused, Rows, Table, Way, Window, postgres::Postgres, sqlite::Sqlite};
+use rowcomb_drivers::{Driver, Refused, Rows, Table, Way, Window, mysql::Mysql, postgres::Postgres, sqlite::Sqlite};
 use rowcomb_reach::{
     Database,
     address::{At, Kind},
@@ -44,7 +44,10 @@ impl App {
         let mut way = Way { shell: self.shell.clone(), folder: crate::top_of(&self.folder), ..Way::default() };
         self.new_line(d, &mut way).map(open).map_err(|why| {
             let refused = way.refused.lock().is_ok_and(|r| r.is_some());
-            let more = if refused {
+            let gone = why.contains("does not exist") || why.contains("Unknown database");
+            let more = if gone && self.store(d).start().is_some() {
+                format!(".\nRowcomb has a checkpoint of it. Make an empty database with this name, and then: rowcomb rollback {}", d.name)
+            } else if refused {
                 format!(".\nIf you know that this is right, say so in your own terminal: rowcomb trust {}", d.name)
             } else {
                 String::new()
@@ -67,7 +70,7 @@ impl App {
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
-        if d.address.kind != Kind::Postgres {
+        if ![Kind::Postgres, Kind::MySql].contains(&d.address.kind) {
             return Err(format!("Rowcomb can't open {} yet", d.address.kind.word()));
         }
         // A password that the address holds counts more, and then the keychain isn't asked at all.
@@ -87,8 +90,12 @@ impl App {
             }
             _ => {}
         }
-        match Postgres::connect(&d.address, way) {
-            Ok(db) => Ok(Line { db: Box::new(db), _tunnel: tunnel.map(|t| t.0) }),
+        let done: Result<Box<dyn Driver>> = match d.address.kind {
+            Kind::MySql => Mysql::connect(&d.address, way).map(|m| Box::new(m) as _),
+            _ => Postgres::connect(&d.address, way).map(|p| Box::new(p) as _),
+        };
+        match done {
+            Ok(db) => Ok(Line { db, _tunnel: tunnel.map(|t| t.0) }),
             // What went wrong in the tunnel says more than that the connection broke.
             Err(why) => Err(tunnel.and_then(|(t, ssh)| t.complaint(ssh)).unwrap_or(why)),
         }

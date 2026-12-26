@@ -23,7 +23,7 @@ impl App {
 
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        if ![address::Kind::Postgres, address::Kind::Sqlite].contains(&d.address.kind) {
+        if ![address::Kind::Postgres, address::Kind::MySql, address::Kind::Sqlite].contains(&d.address.kind) {
             return Err(format!("Rowcomb can't remember {} yet", d.address.kind.word()));
         }
         match d.label {
@@ -127,7 +127,7 @@ impl App {
             tables.push(one);
         }
         Ok(
-            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen}),
+            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful}),
         )
     }
 
@@ -190,7 +190,8 @@ impl App {
             });
         }
         let what = table.map_or("everything".to_string(), String::from);
-        let ask = format!("{}\nRolling back {what} in {} to the checkpoint {}.", tell(&changes, false), d.name, ago(c.taken));
+        let careful = changes.careful.as_ref().map(|c| format!("\n{c}.")).unwrap_or_default();
+        let ask = format!("{}\nRolling back {what} in {} to the checkpoint {}.{careful}", tell(&changes, false), d.name, ago(c.taken));
         confirm(person, &ask, &d, &format!("rowcomb rollback {}{}", d.name, table.map(|t| format!(" {t}")).unwrap_or_default()))?;
         let what = table.map_or(What::Everything, |t| What::Table(t.into()));
         let done = self.roll_back(&d, &c, &what, Some(&changes.seen))?;

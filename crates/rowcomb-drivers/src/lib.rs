@@ -3,9 +3,11 @@
 //! A driver never decides what may be done. It also never puts a password into an error, and whatever only reads is kept from writing by
 //! the database itself, not by a look at the text.
 pub mod lines;
+pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
 pub mod tls;
+mod wire;
 
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +180,16 @@ pub trait Keep {
     fn count(&mut self, t: &Table, since: Option<&str>) -> Result<(u64, u64)>;
     /// Sends rows, sorted by key, with the given columns. With a mark, only those written since.
     fn lines(&mut self, t: &Table, columns: &[&str], since: Option<&str>, take: Take) -> Result<()>;
+
+    /// What a person has to know before a roll back begins, if it can't be done in one step. `structure` means that more than rows differ,
+    /// and `tables` are those that differ.
+    fn caveat(&mut self, _structure: bool, _tables: &[String]) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Whether something is final already, although `finish` hasn't come yet. Then nobody may say that nothing was done.
+    fn is_half_done(&self) -> bool {
+        false
+    }
 
     /// Begins to write. The tables are locked against others who write.
     fn begin(&mut self, tables: &[Table]) -> Result<()>;

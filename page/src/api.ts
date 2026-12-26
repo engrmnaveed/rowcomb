@@ -15,7 +15,7 @@ export interface Change { id: string; key: Value[]; before: Value[] | null; now:
 export interface TableChanges {
   table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean;
 }
-export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string }
+export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }
 export interface Start { project: string; folder: string; databases: Db[]; person: boolean; now: number; version: string }
 

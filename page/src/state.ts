@@ -326,6 +326,7 @@ export function askRollBack(what: "row" | "table" | "everything") {
     }
     if (what === "everything" && c.others.length) points.push(`Takes back: ${c.others.join(", ").toLowerCase()}.`);
   }
+  if (c.careful) points.push(`${c.careful}.`);
   points.push("First takes a checkpoint of now, so this can be rolled back too.", "If any of this changed again since you looked, nothing is rolled back.");
   state.confirm = {
     title, points, yes: "Roll Back", since: Date.now(), why: "", busy: false,
