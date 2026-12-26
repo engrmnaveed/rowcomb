@@ -1,6 +1,6 @@
 # Rowcomb beside your coding agent
 
-*December 26, 2026. This works, but Rowcomb has no release yet. To try it, build it yourself with `cargo build --release` and put `target/release/rowcomb` into a folder on your `PATH`.*
+*December 27, 2026. This works, but Rowcomb has no release yet. [The README](../README.md#try-it) says how to build it yourself.*
 
 A plugin asks Rowcomb before every command that your agent wants to run. Rowcomb finds out which database the command would reach, and says no if it would destroy data in the wrong one.
 

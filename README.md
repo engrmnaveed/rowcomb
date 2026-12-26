@@ -2,24 +2,46 @@
 
 **A light database application that remembers what changed.** Look at your data, ask questions, see what is new, changed or gone since a checkpoint, whoever changed it, and roll it back. It works beside coding agents and keeps them away from the wrong database.
 
+![A table before and after an agent worked on it: three rows changed, six are new, two are gone](docs/images/changes.png)
+
 > [!IMPORTANT]
-> **There is nothing to install yet.** This repository holds the plan and the first foundations. What you read below is what we are building, not what exists. Names, commands and limits may still change.
+> **There is no release yet.** It works, and it is young: tested a lot, and used by nobody yet. Names, commands and limits may still change.
 
-## What it will be
-
-- **Light:** one small Rust program, installed with one command. It shows a local page, beside your agent's chat or in your browser. There is no desktop application
-- **Wide:** PostgreSQL first, then MySQL, SQLite and Redis built in, and others downloaded when you need them
-- **With a memory:** wherever data is shown, a mark says what changed since the checkpoint. One row, one table or everything can be rolled back
-- **Safe beside agents:** a guard stops a destructive command before it reaches a production database. Agents can look without holding a password
+- **Light:** one program of 9 MB. It shows a local page, beside your agent's chat or in your browser. There is no desktop application
+- **Wide:** PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey, on your own computer or behind encryption and `ssh`
+- **With a memory:** wherever data is shown, a mark says what changed since the checkpoint. One row, one table or everything can be rolled back, with its structure, even a SQLite file that was deleted
+- **Safe beside agents:** [a guard](docs/beside-your-agent.md) stops a destructive command before it reaches a production database, and takes a checkpoint before one runs on yours. Agents can look without holding a password
 - **Private:** no account, no usage tracking, and no AI of its own. Nothing leaves your computer
 
 It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-cant-do) says what it can't do.
 
+## Try it
+
+Until there is a release, you build it yourself. It needs [Rust](https://rustup.rs) and a C compiler:
+
+```bash
+cargo install --locked --git https://github.com/engrmnaveed/rowcomb rowcomb
+```
+
+Then go to a project and run `rowcomb`. It finds the databases that the project's own settings lead to, and opens its page. Nothing in the project is run. The same without a page:
+
+```bash
+rowcomb list
+```
+
+```bash
+rowcomb checkpoint orchard_dev
+```
+
+```bash
+rowcomb changes orchard_dev
+```
+
+`rowcomb --help` shows the rest, and [beside your agent](docs/beside-your-agent.md) says how to add the guard to Claude Code and Codex.
+
 ## Where it stands
 
-Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. For PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey, on your own computer or behind encryption and `ssh`, the commands work: look, ask, remember, see what changed, and roll back. So does [the guard for coding agents](docs/beside-your-agent.md). And `rowcomb` opens its page, where everything works from the keyboard. There is no release yet, so you have to build it yourself. The other databases are next. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
-
-[The product direction](docs/product-direction.md) has all the steps, what each must prove, and when we would stop.
+Steps 1 to 6 of [the roadmap](docs/roadmap.md) are built. What has been [measured](docs/measurements.md): 1 GB is copied in about 3 seconds and put back in about 10, and a table of ten million rows opens in less than a tenth of a second. What hasn't been proven: that the databases of 9 in 10 projects are found, and that people who didn't make it like to use it. [The product direction](docs/product-direction.md) says what each step must prove, and when we would stop.
 
 ## Read more
 
