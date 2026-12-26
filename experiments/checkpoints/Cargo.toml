@@ -1,0 +1,17 @@
+[package]
+name = "measure-checkpoints"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# On its own, so that nothing in Rowcomb can come to depend on it.
+[workspace]
+
+[dependencies]
+blake3 = "1.8.9"
+lz4_flex = "1.0.0"
+postgres = "0.19.15"
+zstd = "0.14.6"
+
+[profile.release]
+debug = "line-tables-only"

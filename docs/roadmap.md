@@ -1,0 +1,94 @@
+# Roadmap
+
+*December 26, 2026. [The product direction](product-direction.md#the-steps) says what each step is for and when we would rethink it. This page breaks the steps into pieces, each about one pull request, and says where each one stands.*
+
+A piece is **done** when it is on `main` and its proof is a test or a written measurement. Until then it is **next**, **in work** or **later**.
+
+## The order
+
+Step 2 goes before step 1. Everything about the memory rests on numbers that nobody has, so we get them first, with code we throw away.
+
+| | Goal | State |
+|---|---|---|
+| **Foundation** | The plan in public, the rules as tests, one set of checks | Done |
+| **Step 2** | Know whether checkpoints are fast enough | Done: [they are](measurements.md) |
+| **Step 1** | Know which databases a project can reach, and guard them | In work |
+| **Step 3** | Look, see what changed, roll back, for PostgreSQL | Later |
+| **Step 4** | Servers on other computers | Later |
+| **First release** | People outside the project can try it | Needs the owner |
+| **Step 5** | MySQL, SQLite and Redis | Later |
+| **Step 6** | Changing data by hand | Later |
+| **Steps 7 to 9** | Better questions, more families, moving and comparing | After people have used the first release |
+
+## Step 2: checkpoints, measured
+
+| Piece | Proof |
+|---|---|
+| **2.1** A made-up orchard of 1 GB in PostgreSQL, with every common type, links between tables, and tables without a key | The same data every time it is made |
+| **2.2** Measure on a server limited to 4 GB: the first copy, a second copy when nothing changed and when 1% did, finding what changed in a million rows, putting everything back, disk space, and what a busy app feels meanwhile | Several runs, with the spread and the machine |
+| **2.3** Write down the results, and choose how the memory works | A decision, with the numbers in `docs/measurements.md` |
+
+**It holds if** a copy of 1 GB and its roll back take at most a minute each, and no write of the app waits longer than a second because of us.
+
+**If it doesn't,** the memory covers tables up to the size that fits into a minute. Larger ones are only watched: Rowcomb says that they changed, and can't put them back. The later steps go on with that.
+
+## Step 1: reach and guard
+
+| Piece | Proof |
+|---|---|
+| **1.1** `rowcomb list` reads `.env` files, compose files and the settings of common frameworks | It names the right databases in 9 of 10 public example projects. Nothing in a project is run, and no password is printed |
+| **1.2** Labels, and telling a tunnel from a local database | Tried with real tunnels. What can't be told apart gets no label |
+| **1.3** `rowcomb guard` recognises commands that destroy, finds where they land, and decides | The known cases of 2026 are stopped, a long list of ordinary commands passes, and an answer takes less than 50 milliseconds |
+| **1.4** The plugin for Claude Code, then the one for Codex | The agent's own tools accept it, and a recorded event is refused from end to end |
+
+## Step 3: look, what changed, roll back
+
+| Piece | Proof |
+|---|---|
+| **3.1** The PostgreSQL driver, with `structure`, `rows` and `ask` | Every published way past "read-only" fails against a real server |
+| **3.2** `checkpoint`, `changes` and `rollback` | Random changes on a real server: what Rowcomb reports equals what was done, and after a roll back the database equals the checkpoint |
+| **3.3** The guard takes a checkpoint before a destructive command on a local database | From an agent's command to the roll back in one test |
+| **3.4** The local page's server, with every protection of its port | Requests from a foreign site, with a wrong host name or without the secret are refused |
+| **3.5** The page: the start, a table, a question | With the keyboard alone, 600 pixels wide and wider, in a real browser, with a million rows |
+| **3.6** The page: what changed, reviewing it, rolling back, the record | The same |
+
+## Step 4: servers on other computers
+
+| Piece | Proof |
+|---|---|
+| **4.1** Connections added by hand, with encryption and a checked certificate | A wrong or expired certificate is refused |
+| **4.2** Tunnels through the user's own `ssh` | Against a real SSH server in a container |
+| **4.3** Passwords in the system's keychain | They are in no file, answer or log. Tests never touch a person's own keychain |
+| **4.4** Production: a marked frame, and structure only for agents | No command and no request from the page gets rows for an agent without the user's word |
+
+## The first release
+
+| Piece | Proof | Who |
+|---|---|---|
+| **R.1** Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
+| **R.2** Signing for the Mac, the address of the install command, the check of the name | | Owner |
+| **R.3** Version 0.1.0 goes out | | Owner says yes |
+| **R.4** Ten developers outside the project use it | They open it on most working days, and look at what changed | Owner and maintainer |
+
+## Step 5: MySQL, SQLite and Redis
+
+| Piece | Proof |
+|---|---|
+| **5.1** SQLite | The same tests as for PostgreSQL, without a change to the core |
+| **5.2** MySQL and MariaDB | The same. Where structure can't be taken back, Rowcomb says so before it starts |
+| **5.3** Redis: keys of every kind, with their time to live | A key fits beside a table without pretending to be one |
+
+## Step 6: changing by hand
+
+| Piece | Proof |
+|---|---|
+| **6.1** Change cells, add and remove rows, with a look at the change before it is written | Each change can be rolled back |
+| **6.2** Questions that change data, and production locked until the user opens it for one sitting | An agent can't open it |
+
+## Steps 7 to 9
+
+Better questions, more families, and moving and comparing data get their pieces after ten people have used the first release. What they do with it decides what comes first.
+
+## Where the tests with real databases run
+
+On Linux at GitHub and on the maintainer's computer, in containers. GitHub's Mac and Windows machines can't run them, so there everything else is tested. Anything that was never tried on one of the three systems is said to be so.

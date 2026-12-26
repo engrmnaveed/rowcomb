@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. Today only the empty command and the checks around it exist, and nothing has been measured. When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. Today only the empty command and the checks around it exist. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -110,12 +110,13 @@ It answers within milliseconds, because what a project can reach is worked out w
 A checkpoint is a copy of each table's rows at one moment, sorted by key, with the table's structure. It lives in Rowcomb's own folder, never in the project.
 
 - **One moment for all tables,** through a transaction that sees the data as it was at its start. Reading doesn't stop the app from writing
-- **Only what changed is copied again.** Rows are kept in blocks with a fingerprint each, and only blocks whose fingerprint differs are copied
-- **What changed** is found by walking the checkpoint and the database side by side in the order of the key
+- **What changed** comes from the server where it knows. PostgreSQL keeps with every row the number of the transaction that wrote it, so only rows written since the checkpoint are fetched and compared. Keys are listed only when the number of rows shows that some are gone. If the server or the database isn't the same one any more, whole tables are read
+- **Where the server doesn't know,** rows are kept in blocks with a fingerprint each, and only blocks whose fingerprint differs are read
+- **Putting everything back** makes the indexes and links again afterwards, which is more than four times faster than keeping them
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
 - **Before every roll back** a checkpoint is taken, so that it can be taken back too
 
-**Whether this is fast enough is not known.** Step 2 measures it with throwaway code before anything rests on it.
+**It is fast enough:** 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](measurements.md) say on which machine, and what they don't show.
 
 **Who changed a row can't be read from the database.** Rowcomb shows which commands ran in that time, and says plainly that this is all it knows.
 
@@ -142,7 +143,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 
 ## Limits
 
-These are targets. **None is measured yet.** Each gets a test with the part it belongs to, and a change that breaks one doesn't ship.
+These are targets, except where a measurement is named. Each gets a test with the part it belongs to, and a change that breaks one doesn't ship.
 
 | What | Limit | Test |
 |---|---|---|
@@ -152,9 +153,9 @@ These are targets. **None is measured yet.** Each gets a test with the part it b
 | From Enter to the first rows of a local table | 1 second | Step 3 |
 | The next window of rows while scrolling, locally | 50 milliseconds | Step 3 |
 | The guard's answer | 50 milliseconds | Step 1 |
-| A checkpoint of 1 GB, and its roll back, with 4 GB of memory | A minute each | Step 2 measures |
-| A later checkpoint when nothing changed | 2 seconds per GB | Step 2 measures |
-| What changed in a table of a million rows | 2 seconds | Step 2 measures |
+| A checkpoint of 1 GB, and its roll back, with 4 GB of memory | A minute each | [Measured](measurements.md): 3 and 10 seconds |
+| Seeing that nothing changed | 2 seconds per GB | [Measured](measurements.md): 0.3 seconds |
+| What changed in a table of a million rows | 2 seconds | [Measured](measurements.md): 1.5 seconds for 4.2 million |
 
 ## How it is tested
 
@@ -177,7 +178,6 @@ It is a seat belt, not a wall:
 
 ## Open questions
 
-- Is copying quick enough? Step 2
 - How do we tell a tunnel from a local database when we can't see who is listening? Step 1
 - How does the secret reach a page in an agent's pane, where the address may hold none? Step 3
 - Which keys does each place keep for itself? Step 3

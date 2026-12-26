@@ -17,18 +17,14 @@ It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-c
 
 ## Where it stands
 
-| Step | State |
-|---|---|
-| 1. Know which databases a project can reach, and guard them | Next |
-| 2. Measure whether checkpoints are fast enough | Next |
-| 3. Look, see what changed, roll back, for PostgreSQL | Waits for step 2 |
-| 4. Servers on other computers | Planned |
+Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. The guard is next, and then PostgreSQL. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
 
 [The product direction](docs/product-direction.md) has all the steps, what each must prove, and when we would stop.
 
 ## Read more
 
 - [Product direction](docs/product-direction.md): what we build, for whom, in which order, and what we leave out
+- [Roadmap](docs/roadmap.md): the pieces of each step, and where they stand
 - [Architecture](docs/architecture.md): the parts, the rules that protect them, safety and limits
 - [Interface](docs/interface.md): the page, the keys, and the commands for agents
 - [Decisions](docs/decisions.md): what was decided, when and why
