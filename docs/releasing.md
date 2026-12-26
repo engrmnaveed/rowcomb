@@ -1,0 +1,28 @@
+# Releasing
+
+*December 27, 2026. Nothing has been released yet. This is how it will go.*
+
+## What happens by itself
+
+`.github/workflows/packages.yml` builds a package for each system, installs it on fresh machines, and tries it: macOS for Intel, Windows, and Linux on Ubuntu, Ubuntu for ARM, Alpine and Debian 11. It runs for every pull request that touches the packages, and when somebody starts it by hand. For a tag it also makes a draft of a release.
+
+| Package | Built on | Tried on a fresh machine |
+|---|---|---|
+| `x86_64-unknown-linux-musl` | Ubuntu | Yes, on Ubuntu, Alpine and Debian 11 |
+| `aarch64-unknown-linux-musl` | Ubuntu for ARM | Yes |
+| `x86_64-apple-darwin` | macOS for Intel | Yes |
+| `aarch64-apple-darwin` | macOS for Intel | No. GitHub is short of these Macs, so the maintainer tries it on theirs |
+| `x86_64-pc-windows-msvc` | Windows | Yes |
+
+## What only the owner does
+
+1. **Decide that there is a release,** and with which number. The number is in `Cargo.toml`, and what people notice is in `CHANGELOG.md`. Both change in a pull request like any other
+2. **Make the tag:** `git tag v0.1.0 && git push origin v0.1.0`. The workflow then makes a draft with the packages, their checksums, and a statement from which commit they were built
+3. **Look at the draft and publish it.** Until then, nobody else sees it
+
+## What a first release doesn't have yet
+
+- **The packages for macOS aren't signed by Apple.** Installed with the script they run, because `curl` leaves no mark on them. Downloaded with a browser, macOS refuses them. Signing needs an account with Apple
+- **Without a lasting signature, macOS asks again after an update** whether Rowcomb may use its own passwords in the keychain
+- **The packages for Windows aren't signed either,** so SmartScreen may warn
+- **The page needs a browser.** On a server without one, `rowcomb page --link` prints a link for a browser elsewhere, through a tunnel to the same port

@@ -1,0 +1,139 @@
+name: Packages
+
+# Builds what people install, and installs it on fresh machines. A tag such as v0.1.0 also makes a draft of a release with it. Only the
+# owner makes a tag, and only the owner turns the draft into a release.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/packages.yml
+      - install.sh
+      - install.ps1
+      - scripts/package.sh
+      - scripts/notices.py
+      - scripts/try.sh
+      - Cargo.toml
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # Built on a Mac with Intel's processor, because GitHub is short of the others.
+          - { target: aarch64-apple-darwin, os: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add ${{ matrix.target }}
+      # A program that needs no library of the system runs on every Linux, also in small containers.
+      - if: endsWith(matrix.target, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: scripts/package.sh ${{ matrix.target }}
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: packages/*
+          retention-days: 7
+
+  collect:
+    name: Collect
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: package-*, merge-multiple: true, path: packages }
+      - run: cp install.sh install.ps1 packages/ && cd packages && sha256sum -- * | tee /tmp/sums && mv /tmp/sums SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: release, path: packages/*, retention-days: 7 }
+
+  install:
+    name: Install on ${{ matrix.on }}
+    needs: collect
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: Ubuntu, os: ubuntu-latest }
+          - { on: Ubuntu for ARM, os: ubuntu-24.04-arm }
+          - { on: macOS for Intel, os: macos-15-intel }
+          - { on: Windows, os: windows-latest }
+          # Small and old ones, in a container.
+          - { on: Alpine, os: ubuntu-latest, image: "alpine:3", first: "apk add -q bash curl git" }
+          - { on: Debian 11, os: ubuntu-latest, image: "debian:11", first: "apt-get update -qq && apt-get install -yqq curl git >/dev/null" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release, path: release }
+      - name: Install and try
+        if: ${{ !matrix.image && matrix.on != 'Windows' }}
+        env: { ROWCOMB_FROM: "${{ github.workspace }}/release" }
+        run: sh release/install.sh && scripts/try.sh "$HOME/.local/bin/rowcomb"
+      - name: Install and try in a container
+        if: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/here:ro" -w /tmp -e ROWCOMB_FROM=/here/release ${{ matrix.image }} sh -c '${{ matrix.first }} && sh /here/release/install.sh && bash /here/scripts/try.sh ~/.local/bin/rowcomb'
+      - name: Install on Windows
+        if: ${{ matrix.on == 'Windows' }}
+        env: { ROWCOMB_FROM: "${{ github.workspace }}\\release" }
+        run: Get-Content -Raw release/install.ps1 | Invoke-Expression
+        shell: powershell
+      - name: Try on Windows
+        if: ${{ matrix.on == 'Windows' }}
+        run: scripts/try.sh "$(cygpath -u "$LOCALAPPDATA")/Programs/rowcomb/rowcomb.exe"
+        shell: bash
+      - name: A package that was changed on its way is refused
+        if: ${{ !matrix.image && matrix.on != 'Windows' }}
+        run: |
+          for f in release/rowcomb-*; do echo x >> "$f"; done
+          if ROWCOMB_FROM="$PWD/release" ROWCOMB_BIN="$RUNNER_TEMP/none" sh release/install.sh; then exit 1; fi
+          test ! -e "$RUNNER_TEMP/none/rowcomb"
+
+  draft:
+    name: Draft of the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release, path: release }
+      - name: The tag and the program have the same version
+        run: grep -q "^version = \"${GITHUB_REF_NAME#v}\"$" Cargo.toml
+      # Says for each file which commit and which run it was built from. `gh attestation verify` checks it.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "release/*" }
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Rowcomb ${GITHUB_REF_NAME#v}" --notes-file <(awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ "^" v {on=1; next} /^## / {on=0} on' CHANGELOG.md) release/*
+        env: { GH_TOKEN: "${{ github.token }}" }

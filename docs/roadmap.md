@@ -65,7 +65,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 
 | Piece | Proof | Who |
 |---|---|---|
-| **R.1** Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
+| **R.1** (done, except for a Mac with Apple's processor, which GitHub can't lend us) Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
 | **R.2** Signing for the Mac, the address of the install command, the check of the name | | Owner |
 | **R.3** Version 0.1.0 goes out | | Owner says yes |
 | **R.4** Ten developers outside the project use it | They open it on most working days, and look at what changed | Owner and maintainer |
