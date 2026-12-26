@@ -237,12 +237,13 @@ function limit(what, is, most, unit) {
   assert.ok(is <= most, `${what}: ${is} ${unit} is more than ${most}`);
 }
 
+/** Waits for something. How long it may take is said by the limits. This only ends a test that hangs, also on a slow machine. */
 async function until(what, f, shown) {
   const start = Date.now();
   for (;;) {
     const r = await f();
     if (r) return r;
-    if (Date.now() - start > 10_000) throw new Error(`Never came: ${what}\n${shown ? String(await shown()).replace(/\s*\n\s*/g, " | ").slice(-900) : ""}`);
+    if (Date.now() - start > 45_000) throw new Error(`Never came: ${what}\n${shown ? String(await shown()).replace(/\s*\n\s*/g, " | ").slice(-600) : ""}`);
     await sleep(25);
   }
 }

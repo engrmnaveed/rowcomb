@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "esbuild src/main.tsx --bundle --minify --target=es2022 --jsx=automatic --jsx-import-source=preact --banner:js='/* Built from page/src. Contains Preact, Copyright (c) 2015-present Jason Miller, under the MIT License. */' --outfile=../crates/rowcomb-serve/page/app.js"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "preact": "11.3.0"
