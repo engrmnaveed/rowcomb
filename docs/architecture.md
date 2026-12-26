@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL, SQLite, MySQL, MariaDB, Redis and Valkey. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 27, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, Redis and Valkey. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -33,7 +33,7 @@ flowchart TD
 
 Each part becomes a crate named `rowcomb-<part>` when its first code is written, not before.
 
-**A driver answers a small set of questions:** what is there, a window of rows after a given key, fingerprints per block, one question that only reads, and writing rows back. Every family answers the same set, so the memory and the page don't care which database is behind it.
+**A driver answers a small set of questions:** what is there, a window of rows after a given key, all rows sorted by key, one question that only reads, and writing rows back. Every family answers the same set, so the memory and the page don't care which database is behind it.
 
 **A downloaded part is a small program of its own,** asked through pipes. If it crashes, only one answer is lost. Its address and checksum are part of Rowcomb, so nothing in a project can change them.
 
@@ -113,13 +113,13 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 
 - **One moment for all tables,** through a transaction that sees the data as it was at its start. Reading doesn't stop the app from writing
 - **What changed** comes from the server where it knows. PostgreSQL keeps with every row the number of the transaction that wrote it, so only rows written since the checkpoint are fetched and compared. Keys are listed only when the number of rows shows that some are gone. If the server or the database isn't the same one any more, whole tables are read
-- **Where the server doesn't know,** rows are kept in blocks with a fingerprint each, and only blocks whose fingerprint differs are read
+- **Where the server doesn't know,** all rows are read and compared with the copy. Of each row, only two short numbers stay in memory. SQLite's file tells at least whether anything was written at all
 - **Putting everything back** makes the indexes and links again afterwards, which is more than four times faster than keeping them
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
 - **Before every roll back** a checkpoint is taken, so that it can be taken back too
 - **Checkpoints belong to a project.** Two projects can have a database with the same name on the same port, one after the other, and the rows of one must never get into the other
 - **A checkpoint holds the structure as well:** schemas, extensions, types, sequences, functions, tables with their constraints, indexes and links, views, triggers, policies, owners, rights and comments. What isn't there any more is made again
-- **What isn't covered:** aggregates, publications, foreign servers, statistics objects, and rights on single columns. A roll back of everything compares what it knows, so these can be missing without a warning
+- **What isn't covered in PostgreSQL:** aggregates, publications, foreign servers, statistics objects, and rights on single columns. A roll back of everything compares what it knows, so these can be missing without a warning
 - **What changed is shown since the last start,** which is a checkpoint by hand or at the beginning of an agent's session, and not since the last single command. Five starts, four from before a command and two from before a roll back are kept for each database
 
 **It is fast enough:** 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](measurements.md) say on which machine, and what they don't show.

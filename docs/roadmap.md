@@ -1,6 +1,6 @@
 # Roadmap
 
-*December 26, 2026. [The product direction](product-direction.md#the-steps) says what each step is for and when we would rethink it. This page breaks the steps into pieces, each about one pull request, and says where each one stands.*
+*December 27, 2026. [The product direction](product-direction.md#the-steps) says what each step is for and when we would rethink it. This page breaks the steps into pieces, each about one pull request, and says where each one stands.*
 
 A piece is **done** when it is on `main` and its proof is a test or a written measurement. Until then it is **next**, **in work** or **later**.
 
@@ -13,11 +13,11 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **Foundation** | The plan in public, the rules as tests, one set of checks | Done |
 | **Step 2** | Know whether checkpoints are fast enough | Done: [they are](measurements.md) |
 | **Step 1** | Know which databases a project can reach, and guard them | Done, with one proof still open: [how often the right database is found](measurements.md#finding-a-projects-databases) |
-| **Step 3** | Look, see what changed, roll back, for PostgreSQL | In work |
-| **Step 4** | Servers on other computers | Later |
-| **First release** | People outside the project can try it | Needs the owner |
-| **Step 5** | MySQL, SQLite and Redis | Later |
-| **Step 6** | Changing data by hand | Later |
+| **Step 3** | Look, see what changed, roll back, for PostgreSQL | Done |
+| **Step 4** | Servers on other computers | Done |
+| **First release** | People outside the project can try it | Prepared, and needs the owner |
+| **Step 5** | MySQL, SQLite and Redis | Done |
+| **Step 6** | Changing data by hand | Done |
 | **Steps 7 to 9** | Better questions, more families, moving and comparing | After people have used the first release |
 
 ## Step 2: checkpoints, measured
@@ -65,7 +65,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 
 | Piece | Proof | Who |
 |---|---|---|
-| **R.1** Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
+| **R.1** (done, except for a Mac with Apple's processor, which GitHub can't lend us) Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
 | **R.2** Signing for the Mac, the address of the install command, the check of the name | | Owner |
 | **R.3** Version 0.1.0 goes out | | Owner says yes |
 | **R.4** Ten developers outside the project use it | They open it on most working days, and look at what changed | Owner and maintainer |

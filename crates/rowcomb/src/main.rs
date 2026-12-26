@@ -314,13 +314,20 @@ const IDLE: Duration = Duration::from_secs(600);
 
 fn serve(mut app: App, who: Who, port: Option<u16>, quiet: bool) -> Result<Answer> {
     app.patience = Duration::from_secs(3);
+    let app_idle = app.shell.get("ROWCOMB_IDLE").and_then(|s| s.parse().ok()).map(Duration::from_secs);
     let server = Server::new(app, port)?;
     if !quiet {
         let link = server.link(who)?;
         println!("Rowcomb's page, once: {link}\nIt ends ten minutes after the last page is closed.");
         let _ = std::io::stdout().flush();
     }
-    server.run(IDLE)?;
+    // On Windows, nobody can delete or rename a folder that a program works in, and this one goes on for a while.
+    if quiet && let Some(own) = std::env::current_exe().ok().as_deref().and_then(|p| p.parent()) {
+        let _ = std::env::set_current_dir(own);
+    }
+    // Tests don't want to wait for ten minutes.
+    let idle = app_idle.unwrap_or(IDLE);
+    server.run(idle)?;
     Ok(Answer { json: json!({"version": 1}), text: "Nobody needed the page any more".into() })
 }
 
@@ -330,15 +337,7 @@ fn open_page(app: &App, who: Who, only_link: bool) -> Result<Answer> {
     let link = match Server::running(app, who) {
         Some(l) => l,
         None => {
-            let own = std::env::current_exe().map_err(|e| format!("Rowcomb can't find itself: {e}"))?;
-            let mut c = Command::new(own);
-            c.args(["serve", "--quiet"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            // It goes on when this terminal is closed, and doesn't hear a Ctrl+C that is meant for something else.
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut c, 0);
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0000_0008);
-            c.spawn().map_err(|e| format!("The page's server can't be started: {e}"))?;
+            in_background("serve --quiet").map_err(|e| format!("The page's server can't be started: {e}"))?;
             let start = Instant::now();
             loop {
                 if let Some(l) = Server::running(app, who) {
@@ -376,12 +375,33 @@ fn browser(link: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Takes checkpoints in the background while the agent begins to work. This starts Rowcomb itself once more, and waits for nothing.
+/// Takes checkpoints in the background while the agent begins to work.
 fn remember() {
-    if let Ok(own) = std::env::current_exe() {
-        let nothing = Stdio::null;
-        let _ = Command::new(own).args(["checkpoint", "--all"]).stdin(nothing()).stdout(nothing()).stderr(nothing()).spawn();
-    }
+    let _ = in_background("checkpoint --all");
+}
+
+/// Starts Rowcomb itself once more, and waits for nothing. It goes on when this terminal is closed, and doesn't hear a Ctrl+C that is
+/// meant for something else.
+#[cfg(not(windows))]
+fn in_background(what: &str) -> std::io::Result<()> {
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args(what.split(' ')).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    c.spawn().map(|_| ())
+}
+
+/// The same for Windows. There, a child also gets what its parent has open, and whoever reads our answer would wait until the child ends.
+/// Only a program that the shell starts gets nothing.
+#[cfg(windows)]
+fn in_background(what: &str) -> std::io::Result<()> {
+    let start = "Start-Process -WindowStyle Hidden -FilePath $env:ROWCOMB_SELF -ArgumentList $env:ROWCOMB_WITH";
+    let mut c = Command::new("powershell.exe");
+    c.args(["-NoProfile", "-NonInteractive", "-Command", start]).env("ROWCOMB_SELF", std::env::current_exe()?).env("ROWCOMB_WITH", what);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    const NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(&mut c, NO_WINDOW);
+    if c.status()?.success() { Ok(()) } else { Err(std::io::Error::other("Windows didn't start it")) }
 }
 
 /// Unlike `println!`, this doesn't crash when the reader has gone, as in `rowcomb --help | head -1`.

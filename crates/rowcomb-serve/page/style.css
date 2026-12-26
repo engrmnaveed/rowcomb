@@ -1,7 +1,7 @@
 /* Ink and honey, square corners, and honey only for what waits for the user. */
 :root {
   --ink: #101114; --panel: #16181d; --panel2: #1b1e24; --raise: #242830; --line: #2c313a;
-  --text: #e7e9ee; --quiet: #a3aab6; --faint: #7d8592; --honey: #f5b83d;
+  --text: #e7e9ee; --quiet: #a3aab6; --faint: #8f97a5; --honey: #f5b83d;
   --new: #5fc084; --newbg: #15301f; --chg: #86b0fa; --chgbg: #17294a; --chgrow: #121a2b; --gone: #ee8c86; --gonebg: #3a1c1d;
   color-scheme: dark;
 }
@@ -108,7 +108,7 @@ p.gone, .gone { color: var(--gone); }
 .dialog .line { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 10px; align-items: center; margin-bottom: 6px; }
 .dialog .line .field { min-width: 0; width: 100%; }
 .row.empty { background: var(--panel2); }
-.row.seen .cell:not(.seen) { opacity: .6; }
+.row.seen .cell:not(.seen) { opacity: .75; }
 .cell.seen { border: 0; color: var(--new); box-shadow: none !important; }
 .halves { display: flex; min-width: 100%; width: max-content; }
 .halves .half { flex: 1; } .halves .half:first-child { border-right: 1px solid var(--faint); }
