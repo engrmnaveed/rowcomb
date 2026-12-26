@@ -82,8 +82,8 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 
 | Piece | Proof |
 |---|---|
-| **6.1** Change cells, add and remove rows, with a look at the change before it is written | Each change can be rolled back |
-| **6.2** Questions that change data, and production locked until the user opens it for one sitting | An agent can't open it |
+| **6.1** (done) Change cells, add and remove rows, with a look at the change before it is written | Each change can be rolled back |
+| **6.2** (done) Questions that change data, and production locked until the user opens it for one sitting, in their own terminal | An agent can't open it |
 
 ## Steps 7 to 9
 

@@ -1,6 +1,7 @@
 // A table that draws only the rows in view, however many there are.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Value } from "./api";
+import { cellOf, editOf, setCell } from "./edit";
 import { changesOf, draw, keyOf, load, state, time, type Tab } from "./state";
 
 const HIGH = 24;
@@ -79,20 +80,22 @@ export function Grid({ t }: { t: TableTab }) {
     }
     const at = n - gone.length, row = g.rows[at]!;
     const mark = c?.key.length ? marks.get(JSON.stringify(keyOf(g, row))) : undefined;
-    const on = at === g.row;
+    const on = at === g.row, edit = editOf(g, row);
     lines.push(
-      <div role="row" aria-selected={on} aria-rowindex={g.skipped + at + 1} class={`row${mark ? (mark.before ? " chg" : " new") : ""}${on ? (state.focus === "middle" ? " cur" : " cur dim") : ""}`} key={at} style={{ top: `${n * HIGH}px` }}
+      <div role="row" aria-selected={on} aria-rowindex={g.skipped + at + 1} class={`row${mark ? (mark.before ? " chg" : " new") : ""}${on ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${edit?.remove ? " leaves" : ""}`} key={at} style={{ top: `${n * HIGH}px` }}
         onMouseDown={(e) => {
-          g.row = at; state.focus = "middle";
+          if ((e.target as HTMLElement).closest(".typing")) return;
+          g.typing = null; g.row = at; state.focus = "middle";
           const i = [...(e.currentTarget as HTMLElement).querySelectorAll(".cell")].indexOf((e.target as HTMLElement).closest(".cell")!);
           if (i >= 0) g.column = i;
           draw();
         }} onDblClick={() => { t.details = true; draw(); }}>
-        <div class="mark" title={mark ? (mark.before ? "Changed since the checkpoint" : "New since the checkpoint") : undefined}>{mark ? (mark.before ? "~" : "+") : ""}</div>
+        <div class="mark" title={edit ? "Not written yet" : mark ? (mark.before ? "Changed since the checkpoint" : "New since the checkpoint") : undefined}>{edit ? <span class="honey">{edit.remove ? "✕" : "✎"}</span> : mark ? (mark.before ? "~" : "+") : ""}</div>
         {g.columns.map((name, i) => {
           const was = mark?.before ? c!.columns.indexOf(name) : -1;
           const differs = was >= 0 && mark!.before![was] !== mark!.now![was];
-          return cell(row[i], i, `${differs ? " now" : ""}${on && i === g.column ? " here" : ""}`);
+          if (on && i === g.column && g.typing !== null) return <Typing g={g} width={w[i] ?? 80} first={i === 0} key={i} />;
+          return cell(cellOf(g, row, i), i, `${differs ? " now" : ""}${edit && name in edit.now ? " pend" : ""}${on && i === g.column ? " here" : ""}`);
         })}
       </div>,
     );
@@ -112,6 +115,26 @@ export function Grid({ t }: { t: TableTab }) {
       <div class="lines" style={{ height: `${count * HIGH}px`, width: `${full}px` }}>{lines}</div>
       {g.why && <p class="pad gone">{g.why}</p>}
       {!g.why && !g.busy && !count && <p class="pad quiet">{g.find ? "No row holds this text" : "There is no row in it"}</p>}
+    </div>
+  );
+}
+
+/** The cell that is being changed. Enter keeps what was typed, and Tab goes on to the next one. */
+function Typing({ g, width, first }: { g: TableTab["grid"]; width: number; first: boolean }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { box.current?.focus(); box.current?.select(); }, []);
+  const lines = Math.min(8, (g.typing ?? "").split("\n").length);
+  return (
+    <div role="gridcell" class={`cell typing${first ? " first" : ""}`} style={{ width: `${width}px` }}>
+      <textarea ref={box} spellcheck={false} aria-label={`${g.columns[g.column]}, new value`} value={g.typing ?? ""} rows={lines} style={{ width: `${Math.max(width, 220)}px` }}
+        onInput={(e) => { g.typing = e.currentTarget.value; draw(); }}
+        onKeyDown={(e) => {
+          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+            e.preventDefault(); e.stopPropagation();
+            setCell(e.currentTarget.value);
+            if (e.key === "Tab" && g.column < g.columns.length - 1) { g.column++; g.typing = cellOf(g, g.rows[g.row]!, g.column) ?? ""; draw(); }
+          }
+        }} />
     </div>
   );
 }

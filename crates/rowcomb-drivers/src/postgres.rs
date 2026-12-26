@@ -3,7 +3,7 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Driver, Object, Refused, Result, Rows, Table, Way, Window};
+use crate::{Driver, Edit, Object, Refused, Result, Rows, Run, Table, Way, Window, edit};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -289,7 +289,11 @@ impl Postgres {
             let plan = p.client.prepare(question).map_err(|e| said(&e))?;
             let kinds = plan.columns().iter().map(|c| c.type_().name().to_string()).collect();
             let names: Vec<String> = plan.columns().iter().map(|c| c.name().to_string()).collect();
-            p.client.execute(&format!("declare rowcomb no scroll cursor for {question}"), &[]).map_err(|e| said(&e))?;
+            p.client.execute(&format!("declare rowcomb no scroll cursor for {question}"), &[]).map_err(|e| match e.code() {
+                // The question itself is fine, or it couldn't have been prepared. It only isn't one.
+                Some(c) if c.code() == "42601" => "Only questions that read are answered here".into(),
+                _ => said(&e),
+            })?;
             let (_, mut rows) = p.texts(&format!("fetch forward {} from rowcomb", limit + 1))?;
             let more = rows.len() > limit;
             rows.truncate(limit);
@@ -304,6 +308,41 @@ impl Driver for Postgres {
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Postgres::ask(self, question, limit)
+    }
+    fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
+        edit::check(t, edits)?;
+        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("text".to_string(), |x| x.kind.clone());
+        let full = format!("{}.{}", name(&t.schema), name(&t.name));
+        self.client.batch_execute("begin").map_err(|e| said(&e))?;
+        for e in edits {
+            let mut value = |c: &str, v: &Option<String>| v.as_ref().map_or("null".to_string(), |v| format!("{}::{}", text(v), kind(c)));
+            // As text, because some types can't be compared, and because the text is what the person saw.
+            let same = |c: &str, v: String| format!("{}::text is not distinct from ({v})::text", name(c));
+            let sql = edit::sql(t, e, &full, &|c| name(c), &mut value, &same);
+            let done = self
+                .client
+                .execute(&sql, &[])
+                .map_err(|e| said(&e))
+                .and_then(|n| if n == 1 { Ok(()) } else { Err(edit::NOT_THE_SAME.into()) });
+            if done.is_err() {
+                self.client.batch_execute("rollback").map_err(|e| said(&e))?;
+                return done;
+            }
+        }
+        self.client.batch_execute("commit").map_err(|e| said(&e))
+    }
+    /// It goes to the server as one single statement, so a `commit` can't follow it and make a try final.
+    fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
+        self.client.batch_execute("begin").map_err(|e| said(&e))?;
+        let done = self.client.execute(statement.trim().trim_end_matches(';'), &[]).map_err(|e| said(&e));
+        let good = match (&done, how) {
+            (Ok(n), Run::Write(Some(seen))) if *n != seen => Err(edit::other_number(seen, *n)),
+            (Ok(_), Run::Write(_)) => Ok(true),
+            _ => Ok(false),
+        };
+        self.client.batch_execute(if good == Ok(true) { "commit" } else { "rollback" }).map_err(|e| said(&e))?;
+        good?;
+        done.map(Some)
     }
     fn pulse(&mut self) -> Result<String> {
         Postgres::pulse(self)

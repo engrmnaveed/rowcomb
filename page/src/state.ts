@@ -1,4 +1,5 @@
 // Everything the page knows, in one place. Whoever changes something calls `draw` afterwards.
+import type { Edit } from "./edit";
 import { ask, listen, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
@@ -16,6 +17,8 @@ export interface GridState {
   /** The newest request. The answer to an older one doesn't count any more. */
   ticket: number; stale: boolean;
   row: number; column: number; busy: boolean; why: string; sort: string | null; down: boolean; find: string; /** What is being typed, until Enter makes it count. */ typed: string; hideGone: boolean;
+  /** Changes that aren't written yet, by the key of their row. And what is being typed into a cell. */
+  edits: Record<string, Edit>; typing: string | null;
 }
 export type Tab =
   | { kind: "start" }
@@ -25,7 +28,7 @@ export type Tab =
   | { kind: "question"; db: string; number: number; text: string; answer: Rows | null; why: string; busy: boolean; row: number }
   | { kind: "event"; entry: Entry };
 export type Window3 = "databases" | "changes" | "record";
-export interface Confirm { title: string; points: string[]; yes: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
+export interface Confirm { title: string; points: string[]; yes: string; doing?: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
 
 export const state = {
   start: null as Start | null,
@@ -48,6 +51,10 @@ export const state = {
   overlayCursor: 0,
   overlayText: "",
   confirm: null as Confirm | null,
+  /** A new row that is being typed. */
+  form: null as { db: string; table: string; values: Record<string, string> } | null,
+  /** What was written last, so that it can be taken back. */
+  last: null as { db: string; table: string; since: string; keys: Value[][] } | null,
   told: "",
   narrow: false,
   /** Production rows can be read by an agent that shares this page. The user has been told so. */
@@ -156,6 +163,11 @@ export function openTab(t: Tab) {
 }
 export function closeTab() {
   if (state.tabs.length === 1) return;
+  const t = tab();
+  if (t.kind === "table" && Object.keys(t.grid.edits).length) {
+    state.confirm = { title: `Close ${t.table} without writing what you changed?`, points: [], yes: "Close", since: Date.now(), why: "", busy: false, go: async () => { t.grid.edits = {}; closeTab(); } };
+    return draw();
+  }
   state.tabs.splice(state.tab, 1);
   state.tab = Math.max(0, state.tab - 1);
   hear();
@@ -164,7 +176,7 @@ export function closeTab() {
 
 const PAGE = 200;
 const MOST = 5000;
-export const emptyGrid = (): GridState => ({ rows: [], columns: [], kinds: [], key: [], before: false, after: false, skipped: 0, fromEnd: false, tail: 0, front: 0, moved: 0, look: 0, ticket: 0, stale: false, row: 0, column: 0, busy: false, why: "", sort: null, down: false, find: "", typed: "", hideGone: false });
+export const emptyGrid = (): GridState => ({ rows: [], columns: [], kinds: [], key: [], before: false, after: false, skipped: 0, fromEnd: false, tail: 0, front: 0, moved: 0, look: 0, ticket: 0, stale: false, row: 0, column: 0, busy: false, why: "", sort: null, down: false, find: "", typed: "", hideGone: false, edits: {}, typing: null });
 type TableTab = Extract<Tab, { kind: "table" }>;
 
 /** The values that name a row. Without a key, its place in the table stands at the end. */

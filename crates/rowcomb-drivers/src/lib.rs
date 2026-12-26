@@ -2,6 +2,7 @@
 //!
 //! A driver never decides what may be done. It also never puts a password into an error, and whatever only reads is kept from writing by
 //! the database itself, not by a look at the text.
+pub mod edit;
 pub mod lines;
 pub mod mysql;
 pub mod postgres;
@@ -10,6 +11,7 @@ pub mod sqlite;
 pub mod tls;
 mod wire;
 
+pub use edit::{Do, Edit, Run};
 use serde::{Deserialize, Serialize};
 
 /// What went wrong, as a sentence for people. It never holds a password.
@@ -217,6 +219,11 @@ pub trait Driver: Keep + Send {
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows>;
     /// One question by somebody else. The database itself has to keep it from writing.
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows>;
+    /// Writes what a person has changed by hand, all of it or nothing. Links and triggers work as they do for everybody.
+    fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()>;
+    /// Runs one statement that may change something, and says how many rows it changed. `None` if that can't be said, or can't be tried
+    /// without doing it.
+    fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>>;
     /// Something that is different when rows may have changed. Asking for it must cost almost nothing.
     fn pulse(&mut self) -> Result<String>;
     /// Whether this connection is of no use any more.

@@ -101,6 +101,12 @@ p.gone, .gone { color: var(--gone); }
 .row.cur .cell, .row.cur .mark { border-bottom-color: var(--honey); box-shadow: inset 0 1px 0 var(--honey); }
 .row.cur.dim .cell, .row.cur.dim .mark { border-bottom-color: var(--faint); box-shadow: inset 0 1px 0 var(--faint); }
 .row.cur .cell.here { outline: 1px solid var(--honey); outline-offset: -1px; }
+.cell.pend { color: var(--honey); font-weight: 600; background: #2a2413; }
+.row.leaves .cell { text-decoration: line-through; color: var(--faint); }
+.cell.typing { overflow: visible; padding: 0; z-index: 4; }
+.cell.typing textarea { position: absolute; display: block; border: 1px solid var(--honey); background: var(--raise); color: var(--text); font: inherit; line-height: 21px; padding: 0 9px; margin: 0; resize: none; min-height: 24px; white-space: pre; }
+.dialog .line { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 10px; align-items: center; margin-bottom: 6px; }
+.dialog .line .field { min-width: 0; width: 100%; }
 .row.empty { background: var(--panel2); }
 .row.seen .cell:not(.seen) { opacity: .6; }
 .cell.seen { border: 0; color: var(--new); box-shadow: none !important; }

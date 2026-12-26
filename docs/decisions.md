@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 12. Production is only changed in the user's own terminal
+
+*December 27, 2026*
+
+**Decided:** the page writes to local and development databases, and to nothing else. For staging and production there is `rowcomb change`, which asks a person at a terminal before each statement.
+
+**Why:** the roadmap wanted production to be opened "for one sitting". On the page, an agent that shares it could use that sitting, and our rule is that nothing there changes production. In a terminal, the sitting belongs to whoever types.
+
+**It costs:** cells of a production table can't be changed with a click. Whoever wants that has to write a statement.
+
+**Think again if** there is a check that only a person can pass.
+
 ## 11. A certificate must be right, and tunnels go through the user's own ssh
 
 *December 27, 2026*

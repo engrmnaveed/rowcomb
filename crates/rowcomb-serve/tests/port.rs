@@ -189,9 +189,16 @@ fn the_page_can_make_a_label_stricter_and_not_looser() {
         ("ask", r#"{"database":"orchard","question":"select 1"}"#),
         ("checkpoint", r#"{"database":"orchard"}"#),
         ("rollback", r#"{"database":"orchard","since":"1","seen":"1"}"#),
+        ("edit", r#"{"database":"orchard","table":"people","edits":[{"what":"remove","key":["1"]}]}"#),
+        ("try", r#"{"database":"orchard","statement":"delete from people"}"#),
+        ("change", r#"{"database":"orchard","statement":"delete from people"}"#),
+        ("take-back", r#"{"database":"orchard","table":"people","since":"1","keys":[["1"]]}"#),
     ] {
         let (status, said) = ask(what, body);
         assert_eq!(status, 400, "{what}: {said}");
+        if ["edit", "try", "change"].contains(&what) {
+            assert!(said.contains("Only you can change it, in your own terminal"), "{what}: {said}");
+        }
     }
     let labels = app(&p.dir).list().unwrap().text;
     assert!(labels.contains("production"), "{labels}");

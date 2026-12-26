@@ -162,6 +162,84 @@ async function walk(p, width, height) {
   assert.equal(psql(p.name, "select count(*), sum(kilos), max(id) from harvests"), psql("orchard_first", "select count(*), sum(kilos), max(id) from harvests"));
   did("a table rolled back, but not over somebody else's change");
 
+  // What changed, with a checkpoint whose reason is long.
+  await press("Alt+0");
+  await see("Checkpoints of");
+  await see("before: psql");
+  await fits("the changes");
+
+  // Changing by hand: two cells and a row that goes. Nothing is written before it was looked at.
+  await press("F4");
+  await until("the table again", async () => (await text()).includes("Row ") && !!(await cursor()), text);
+  await press("Control+Home");
+  await until("the first row", async () => (await cursor()) === "1", cursor);
+  const row = (id) => psql(p.name, `select kilos, coalesce(picker, 'NULL') from harvests where id = ${id}`);
+  const [one, two, four] = [row(1), row(2), row(4)];
+  await press("Home", "ArrowRight", "ArrowRight", "ArrowRight", "F2");
+  await page.keyboard.type("12.5");
+  // A refresh in the middle of typing takes nothing away here either.
+  await page.evaluate(() => { window.rowcomb.draw(); return new Promise((go) => setTimeout(go, 50)); });
+  await press("Tab");
+  await page.keyboard.type("Ann O'Neill");
+  await press("Enter");
+  await see("1 not written");
+  await press("ArrowDown", "F2");
+  await page.keyboard.type("nobody will see this");
+  await press("Escape", "Delete", "ArrowDown", "ArrowDown", "Control+Alt+n");
+  await see("3 not written");
+  await fits("a table with changes by hand");
+  assert.deepEqual([row(1), row(2)], [one, two], "nothing is written yet");
+  await press("Control+s");
+  await see("Write 3 changed rows to harvests");
+  await see("1: kilos from 0.2 to 12.5, picker from Bo to Ann O'Neill");
+  await see("2: the row is removed");
+  await fits("the look at the changes");
+  await sleep(300);
+  await press("Enter");
+  await see("Written.");
+  assert.deepEqual([row(1), row(2), row(4)], ["12.5|Ann O'Neill", "", "0.5|NULL"]);
+  await press("Control+Alt+Backspace");
+  await see("Take back your last change");
+  await sleep(300);
+  await press("Enter");
+  await see("Taken back");
+  assert.deepEqual([row(1), row(2), row(4)], [one, two, four]);
+  // A row that somebody else has changed in the meantime isn't written over.
+  await press("Control+Home");
+  await until("the first row", async () => (await cursor()) === "1", cursor);
+  await press("Home", "ArrowRight", "ArrowRight", "ArrowRight", "F2");
+  await page.keyboard.type("5");
+  await press("Enter");
+  await see("1 not written");
+  psql(p.name, "update harvests set kilos = 44 where id = 1");
+  await press("Control+s");
+  await see("Write 1 changed row");
+  await sleep(300);
+  await press("Enter");
+  await see("Somebody has changed this row since you looked");
+  assert.equal(row(1), "44.0|Bo");
+  psql(p.name, "update harvests set kilos = 0.2 where id = 1");
+  await press("Escape", "Control+Alt+d");
+  await see("1 change dropped");
+  // A new row.
+  await press("n");
+  await see("A new row for harvests");
+  for (const v of ["1000007", "3", "2026-12-27", "7.5"]) { await page.keyboard.type(v); await press("Tab"); }
+  await fits("a new row");
+  await press("Enter");
+  await see("Add a row to harvests");
+  await sleep(300);
+  await press("Enter");
+  await see("Written.");
+  assert.equal(psql(p.name, "select tree, kilos, picker is null from harvests where id = 1000007"), "3|7.5|t");
+  await press("Control+Alt+Backspace");
+  await see("Take back your last change");
+  await sleep(300);
+  await press("Enter");
+  await see("Taken back");
+  assert.equal(psql(p.name, "select count(*) from harvests"), "1000000");
+  did("cells, a removed row and a new one, by hand and taken back");
+
   // A question.
   await press("Control+.");
   await see("Press a letter");
@@ -184,7 +262,19 @@ async function walk(p, width, height) {
   await press("Control+Enter");
   await until("a question can't change anything", async () => !!(await page.evaluate(() => document.querySelector("p.gone")?.textContent)), text);
   assert.equal(psql(p.name, "select count(*) from harvests"), "1000000");
-  did("a question, and one that wants to delete");
+  // The same as a change that somebody means.
+  await press("ControlOrMeta+a");
+  await page.keyboard.type("update harvests set picker = 'Dee' where id < 4");
+  await press("Control+Enter");
+  await see("Only questions that read");
+  await press("Control+Shift+Enter");
+  await see("Change 3 rows in");
+  assert.equal(psql(p.name, "select count(*) from harvests where picker = 'Dee'"), "0");
+  await sleep(300);
+  await press("Enter");
+  await see("Written");
+  assert.equal(psql(p.name, "select count(*) from harvests where picker = 'Dee'"), "3");
+  did("a question, one that wants to delete, and one that may");
 
   // Production. This page was opened by a script, so it is told no rows.
   await press("Alt+1");
@@ -198,14 +288,8 @@ async function walk(p, width, height) {
   assert.ok(await page.evaluate(() => !!document.querySelector(".app.live")), "production has its frame");
   await fits("production");
   const offered = await page.evaluate(() => window.rowcomb.actions.filter((a) => !a.when || a.when()).map((a) => a.name));
-  assert.ok(!offered.some((n) => /Roll Back|Remember/.test(n)), `production offers ${offered}`);
+  assert.ok(!offered.some((n) => /Roll Back|Remember|Cell|Add a Row|Remove|Write|as a Change/.test(n)), `production offers ${offered}`);
   did("production shows no rows and offers no roll back");
-
-  // What changed, with a checkpoint whose reason is long.
-  await press("Alt+0");
-  await see("Checkpoints of");
-  await see("before: psql");
-  await fits("the changes");
 
   // The record, and every action by its name.
   await press("Alt+9");

@@ -5,7 +5,7 @@
 mod memory;
 mod values;
 
-use crate::{Column, Driver, Link, Object, Result, Rows, Table, Window};
+use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Window, edit};
 use rusqlite::{
     Connection, OpenFlags,
     config::DbConfig,
@@ -98,6 +98,17 @@ impl Sqlite {
         if !writing {
             c.pragma_update(None, "query_only", true).map_err(said)?;
         }
+        Ok(c)
+    }
+
+    /// For a change by hand, with links and triggers as everybody has them.
+    fn open_to_change(&mut self) -> Result<Connection> {
+        self.look = None;
+        if !self.file.is_file() {
+            return Err(format!("There is no file {}", self.file.display()));
+        }
+        let c = self.open(true)?;
+        c.pragma_update(None, "foreign_keys", true).map_err(said)?;
         Ok(c)
     }
 
@@ -388,6 +399,42 @@ impl Driver for Sqlite {
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Sqlite::ask(self, question, limit)
+    }
+    fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
+        edit::check(t, edits)?;
+        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::None, |x| Affinity::of(&x.kind));
+        let mut c = self.open_to_change()?;
+        let all = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(said)?;
+        for e in edits {
+            let mut given: Vec<Value> = vec![];
+            let mut value = |c: &str, v: &Option<String>| {
+                given.push(v.as_ref().map_or(Value::Null, |v| decode(v.as_bytes(), kind(c))));
+                format!("?{}", given.len())
+            };
+            let sql = edit::sql(t, e, &name(&t.name), &|c| name(c), &mut value, &|c, v| format!("{} is {v}", name(c)));
+            if all.execute(&sql, rusqlite::params_from_iter(given)).map_err(said)? != 1 {
+                return Err(edit::NOT_THE_SAME.into());
+            }
+        }
+        all.commit().map_err(said)
+    }
+    fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
+        let mut c = self.open_to_change()?;
+        let all = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(said)?;
+        let before = all.total_changes();
+        {
+            let mut s = all.prepare(statement.trim().trim_end_matches(';')).map_err(said)?;
+            let mut rows = s.query([]).map_err(said)?;
+            while rows.next().map_err(said)?.is_some() {}
+        }
+        // With what its triggers and links have changed.
+        let n = all.total_changes() - before;
+        match how {
+            Run::Try => all.rollback().map_err(said)?,
+            Run::Write(Some(seen)) if seen != n => return Err(edit::other_number(seen, n)),
+            Run::Write(_) => all.commit().map_err(said)?,
+        }
+        Ok(Some(n))
     }
     fn pulse(&mut self) -> Result<String> {
         Ok(self.stamp())

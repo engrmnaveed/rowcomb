@@ -18,6 +18,8 @@ use std::{
 };
 
 const LONG_PASSWORD: u32 = 1;
+/// Count the rows that a change has found, also when they were like that before.
+const FOUND_ROWS: u32 = 2;
 const LONG_FLAG: u32 = 4;
 const WITH_DATABASE: u32 = 8;
 const PROTOCOL_41: u32 = 0x200;
@@ -37,6 +39,7 @@ pub struct Line {
     packet: Vec<u8>,
     pub version: String,
     broken: bool,
+    found: u64,
 }
 
 /// What the server says about a column of an answer.
@@ -133,7 +136,14 @@ impl Line {
     pub fn connect(address: &Address, way: &Way, user: &str, password: &str, database: &str) -> Result<Line> {
         let (wire, need) = Wire::open(address, way, &["/var/run/mysqld/mysqld.sock", "/tmp/mysql.sock", "/run/mysqld/mysqld.sock"])?;
         wire.patience(Some(Duration::from_secs(15)));
-        let mut l = Line { wire: BufReader::with_capacity(64 << 10, wire), next: 0, packet: vec![], version: String::new(), broken: false };
+        let mut l = Line {
+            wire: BufReader::with_capacity(64 << 10, wire),
+            next: 0,
+            packet: vec![],
+            version: String::new(),
+            broken: false,
+            found: 0,
+        };
         l.read()?;
         if l.packet.first() == Some(&0xff) {
             return Err(l.error());
@@ -156,7 +166,7 @@ impl Line {
         seed.truncate(20);
         let plugin = String::from_utf8_lossy(r.until_zero()).into_owned();
 
-        let mut flags = LONG_PASSWORD | LONG_FLAG | PROTOCOL_41 | TRANSACTIONS | SECURE_LOGIN | OTHER_LOGINS;
+        let mut flags = LONG_PASSWORD | FOUND_ROWS | LONG_FLAG | PROTOCOL_41 | TRANSACTIONS | SECURE_LOGIN | OTHER_LOGINS;
         if !database.is_empty() {
             flags |= WITH_DATABASE;
         }
@@ -332,15 +342,19 @@ impl Line {
         self.command(3, sql.as_bytes())?;
         self.answer(row)
     }
-    /// The same for a statement that can hold any bytes, and that has no rows to give.
-    pub fn ask_bytes(&mut self, sql: &[u8]) -> Result<()> {
+    /// The same for a statement that can hold any bytes, and that has no rows to give. Returns how many rows it has found.
+    pub fn ask_bytes(&mut self, sql: &[u8]) -> Result<u64> {
         self.command(3, sql)?;
-        self.answer(&mut |_, _| Ok(())).map(|_| ())
+        self.found = 0;
+        self.answer(&mut |_, _| Ok(())).map(|_| self.found)
     }
     fn answer(&mut self, row: Each) -> Result<Vec<Told>> {
         self.read()?;
         match self.packet.first() {
-            Some(0) => return Ok(vec![]),
+            Some(0) => {
+                self.found = Reader(&self.packet[1..]).length().unwrap_or(0);
+                return Ok(vec![]);
+            }
             Some(0xff) => return Err(self.error()),
             // The server asks for a file of this computer. It never gets one.
             Some(0xfb) => {

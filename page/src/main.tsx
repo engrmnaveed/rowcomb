@@ -2,6 +2,7 @@ import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Change, Rows, TableChanges, Value } from "./api";
 import { Details, Grid, isNumber, plain, widths } from "./grid";
+import { mayChange, pending, tableOf, writeForm } from "./edit";
 import { actions, back, compare, find, named, show, usable, type Action } from "./keys";
 import { Count, eventName, Label, Left, leftItems, openItem } from "./left";
 import { begin, changesOf, db, draw, load, onDraw, openTable, openTab, state, tab, time, type GridState, type Tab } from "./state";
@@ -53,6 +54,7 @@ function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
         {t.finding || g.find ? <FindBox t={t} /> : <button class="btn" onClick={() => { t.finding = true; draw(); }}><Key k="/" /> Filter</button>}
         <span class="quiet">{g.sort ? <><Key k="S" /> Sorted by <b>{g.sort}</b> {g.down ? "↓" : "↑"}</> : <><Key k="S" /> sort</>}</span>
         <span class="quiet">{g.busy ? "Loading…" : place(g, about)}</span>
+        {pending(g).length > 0 && <span class="honey">{pending(g).length} not written <Button a="Write What You Changed" name="Write…" go /></span>}
         {c && <button class="link push" onClick={compare}>Since {typeof since === "object" ? time(since.since.taken) : ""}: <Count n={c.new} c={c.changed} g={c.gone} /> {c.structure.length > 0 && <span class="honey">and its structure</span>}</button>}
       </div>
       <div class="split"><Grid t={t} key={`${t.db} ${t.table}`} />{t.details && <Details t={t} />}</div>
@@ -202,6 +204,7 @@ function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
       </div>
       <div class="pane">
         {t.why && <p class="pad gone wrap">{t.why}</p>}
+        {t.why && mayChange(t.db) && <p class="pad quiet">Is it meant to change data? <Button a="Run It as a Change" name="Look at what it changes…" /></p>}
         {a && <div class="bar quiet">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{a.more ? " and more" : ""} in {a.milliseconds} ms</div>}
         {a && <Plain a={a} />}
       </div>
@@ -279,10 +282,11 @@ function Overlay() {
       <div class="shade"><div class="box wait dialog" role="alertdialog" aria-label={c.title}>
         <h2>{c.title}</h2><ul>{c.points.map((p) => <li key={p}>{p}</li>)}</ul>
         {c.why && <p class="gone">{c.why}</p>}
-        <button class="btn go" disabled={c.busy} onClick={() => void confirm()}><Key k="Enter" /> {c.busy ? "Rolling back…" : c.yes}</button><button class="btn" onClick={back}><Key k="Esc" /> Cancel</button>
+        <button class="btn go" disabled={c.busy} onClick={() => void confirm()}><Key k="Enter" /> {c.busy ? (c.doing ?? "Rolling back…") : c.yes}</button><button class="btn" onClick={back}><Key k="Esc" /> Cancel</button>
       </div></div>
     );
   }
+  if (state.form && !state.overlay) return <NewRow />;
   if (state.overlay === "production") {
     const [name, table] = state.overlayText.split("\n");
     return (
@@ -297,7 +301,7 @@ function Overlay() {
     return (
       <div class="shade" onClick={back}><div class="box dialog letters" role="dialog" aria-label="Navigate">
         <h2>Press a letter</h2>
-        <div class="columns">{(["Go to", "Table", "Changes", "Question", "Page"] as const).map((m) => { const all = usable().filter((a) => a.menu === m && a.letter); return all.length > 0 && <div key={m}><h3>{m}</h3>{all.map((a) => <button key={a.name} onClick={() => { state.overlay = null; a.run(); }}><kbd>{a.letter}</kbd> {a.name}</button>)}</div>; })}</div>
+        <div class="columns">{(["Go to", "Table", "Change", "Changes", "Question", "Page"] as const).map((m) => { const all = usable().filter((a) => a.menu === m && a.letter); return all.length > 0 && <div key={m}><h3>{m}</h3>{all.map((a) => <button key={a.name} onClick={() => { state.overlay = null; a.run(); }}><kbd>{a.letter}</kbd> {a.name}</button>)}</div>; })}</div>
       </div></div>
     );
   }
@@ -311,6 +315,21 @@ function Overlay() {
     );
   }
   return null;
+}
+function NewRow() {
+  const f = state.form!, table = tableOf(f.db, f.table), box = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => { box.current?.querySelector("input")?.focus(); }, []);
+  return (
+    <div class="shade"><div class="box wait dialog" role="dialog" aria-label={`A new row for ${f.table}`}><form ref={box} onSubmit={(e) => { e.preventDefault(); writeForm(); }}>
+      <h2>A new row for {f.table}</h2>
+      {(table?.columns ?? []).filter((c) => !c.generated).map((c) => (
+        <label class="line" key={c.name}><span>{c.name}{table!.key.includes(c.name) && <small class="honey"> key</small>}</span>
+          <input class="field" autocomplete="off" spellcheck={false} value={f.values[c.name] ?? ""} placeholder={`${c.kind}${c.default ? `, otherwise ${c.default}` : c.nullable ? ", may be empty" : ""}`}
+            onInput={(e) => { if (e.currentTarget.value) f.values[c.name] = e.currentTarget.value; else delete f.values[c.name]; }} /></label>
+      ))}
+      <button class="btn go" type="submit"><Key k="Enter" /> Look at it…</button><button class="btn" type="button" onClick={back}><Key k="Esc" /> Cancel</button>
+    </form></div></div>
+  );
 }
 async function confirm() {
   const c = state.confirm;
@@ -329,7 +348,7 @@ function App() {
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "▦", "1", false], ["changes", "◐", "0", waits], ["record", "≡", "9", news]] as const;
-  const hints = (t.kind === "table" ? ["Whole Row", "Next Change", "Filter Rows", "Structure of This Table"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Any Action"]).map((n) => actions.find((a) => a.name === n)!);
+  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Whole Row", "Change This Cell", "Add a Row", "Next Change", "Filter Rows"] : ["Whole Row", "Filter Rows", "Structure of This Table"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Any Action"]).map((n) => actions.find((a) => a.name === n)!);
   return (
     <div class={`app${now?.treated_as_production ? " live" : ""}`}>
       <header class="top">
@@ -393,6 +412,11 @@ addEventListener("keydown", (e) => {
     if (pressed === "Esc") { done(); back(); }
     return;
   }
+  // A form is filled with the keys that a browser has for forms.
+  if (state.form && !state.overlay) {
+    if (pressed === "Esc") { done(); back(); }
+    return;
+  }
   if (state.overlay === "navigate") {
     done();
     const a = usable().find((a) => a.letter === e.key.toUpperCase());
@@ -409,7 +433,7 @@ addEventListener("keydown", (e) => {
     return;
   }
   // In a text field, only keys that can't be typed count.
-  const plainKey = pressed.length === 1 || ["Space", "Shift+Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Tab", "Shift+Tab", "Ctrl+Home", "Ctrl+End"].includes(pressed);
+  const plainKey = pressed.length === 1 || ["Space", "Shift+Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Tab", "Shift+Tab", "Ctrl+Home", "Ctrl+End", "Delete", "Backspace", "Shift+Enter"].includes(pressed);
   if (typing && plainKey) return;
   const a = find(pressed);
   // In the window at the left, Enter opens the line, and Space marks nothing.

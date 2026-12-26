@@ -19,7 +19,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
 | `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
-**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb rollback` and `rowcomb forget`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
+**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb rollback` and `rowcomb forget`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
 
 ### What every answer keeps to
 
@@ -79,6 +79,10 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Structure of a table | **Ctrl+B** |
 | Run a question, offer names | **Ctrl+Enter, Ctrl+Space** |
 | Next and previous change | **F7, Shift+F7** |
+| Change a cell, make it empty | **F2, Ctrl+Alt+N** |
+| Add a row, remove a row | **N, Delete** |
+| Write what you changed, drop it, take it back | **Ctrl+S, Ctrl+Alt+D, Ctrl+Alt+Backspace** |
+| Run a question as a change | **Ctrl+Shift+Enter** |
 | Mark as reviewed | **Space** |
 | Compare a table with the checkpoint | **Ctrl+D** |
 | Roll back a row, a table, everything | **Ctrl+Alt+Z, Ctrl+Alt+T, Shift+Ctrl+Alt+Z** |
