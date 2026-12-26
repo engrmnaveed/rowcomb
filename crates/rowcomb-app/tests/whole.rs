@@ -241,3 +241,19 @@ fn two_projects_never_share_a_checkpoint() {
     let place = |app: &App, d| format!("{:?}", app.store(d).folder().strip_prefix(&state));
     assert_ne!(place(&one, &a), place(&two, &b));
 }
+
+/// Whoever copies a suggestion must not make a production database less protected by it. So no looser label is ever suggested alone.
+#[test]
+fn a_suggestion_never_loosens_a_label() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".env"), "DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard\n").unwrap();
+    let shell = [("ROWCOMB_HOME".to_string(), dir.path().join("home").to_string_lossy().into_owned())];
+    let app = App::new(dir.path().to_path_buf(), shell.into_iter().collect()).unwrap();
+    let mut person = Types("s3cret", String::new());
+    let added = app.connect("far", "postgres://ann@far.orchard.example/orchard", None, &mut person).unwrap().text;
+    for said in [app.list().unwrap().text, added] {
+        assert!(said.contains("treated as production") && said.contains("<production, staging or development>"), "{said}");
+        assert!(!said.contains(" staging\n") && !said.ends_with(" staging") && !said.ends_with(" development"), "{said}");
+    }
+}
