@@ -36,3 +36,28 @@ After everything was put back, the server's own fingerprint of every table was t
 - Databases much larger than 1 GB, or with thousands of tables
 - MySQL, SQLite and Redis, which don't keep such a number with each row
 - A server that is replaced by another. Its transaction numbers start again, so rows that are new could look old. Rowcomb has to compare the server's and the database's identity first. A login without special rights may read both, which was tried
+
+## Finding a project's databases
+
+*December 26, 2026. Rowcomb at the commit that adds this text, on macOS 27.2.*
+
+**The question:** does `rowcomb list` name the right databases in 9 of 10 projects? **Not proven.** It is closer to 8 of 10.
+
+Five sets of public projects were picked before looking at any result. Each was set up as its own guide says, mostly by copying its example settings. The truth was written down first, from reading the settings by hand. After each set the causes of its misses were fixed, so only the first try on a new set counts.
+
+| Set | Right at the first try | What was missed |
+|---|---|---|
+| 1 | 7 of 10 | Defaults of variables that aren't set, compose overrides, the folder of Django's paths |
+| 2 | 8 of 10 | SQLite that is chosen by a setting |
+| 3 | 8 of 10 | A variable inside of a path, a Spring file with a name of its own |
+| 4 | 5 of 10 | Defaults that only stand in program code, Microsoft's image, several databases in one Django file |
+| 5 | 8 of 9 | Settings that Django takes from a second file of the project. One clone was empty and doesn't count |
+
+**In none of the 49 projects was a database on another computer called local.** What goes wrong is that a database isn't found, not that it is judged too kindly.
+
+**What this doesn't show**
+
+- Projects with a real production address, because public ones don't have any. The same readers handle `.env.production` and its relatives
+- What a missed database means for the guard: a command whose target can't be told is only refused if production is known to be in reach
+
+The sets were: saas-starter, documenso, umami, spring-petclinic, mastodon, BookStack, bakerydemo, full-stack-fastapi-template, CleanArchitecture and outline. Then forem, saleor, kutt, hoppscotch, jhipster-sample-app, chatwoot, monica, node-express-realworld-example-app, dub and formbricks. Then cal.diy, firefly-iii, pixelfed, lobsters, thingsboard-edge, healthchecks, zammad, directus, trigger.dev and linkwarden. Then maybe, wger, twenty, akaunting, paperless-ngx, once-campfire, Bitwarden's server, nango, fineract and memos. Last redmine, snipe-it, keycloak-quickstarts, langfuse, openfoodnetwork, netbox, eShopOnWeb, koel and Payload's website.

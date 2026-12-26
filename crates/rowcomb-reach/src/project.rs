@@ -258,7 +258,8 @@ impl Project {
         }
         if let Some((name, given)) = sqlite_in(&vars) {
             // Laravel has a default of its own for the file.
-            let laravel = path.parent().is_some_and(|d| d.join("artisan").exists());
+            let in_memory = vars.values().any(|v| v == ":memory:");
+            let laravel = !in_memory && path.parent().is_some_and(|d| d.join("artisan").exists());
             if let Some(given) = given.or(laravel.then(|| "database/database.sqlite".into())) {
                 self.add(Address::file(&given), file.clone(), &name, None);
             }
@@ -306,7 +307,7 @@ impl Project {
             wanted(self, Self::dotnet)
         } else if name == "alembic.ini" {
             wanted(self, Self::alembic)
-        } else if name.ends_with(".py") && (name.contains("settings") || file.contains("settings/")) {
+        } else if name.ends_with(".py") && !name.starts_with("test_") && (name.contains("settings") || file.contains("settings/")) {
             wanted(self, Self::django)
         } else if name.starts_with("knexfile.") {
             wanted(self, Self::knex)
@@ -366,7 +367,10 @@ impl Project {
         }
         let image = known(self, s.at("image").unwrap_or(""));
         // The last part of an image's name says what it is. The rest is only where it comes from.
-        let image = image.rsplit('/').next().unwrap_or("").split([':', '@']).next().unwrap_or("").to_string();
+        let mut parts = image.rsplit('/');
+        let last = parts.next().unwrap_or("").split([':', '@']).next().unwrap_or("").to_string();
+        // Microsoft's is called `mssql/server`.
+        let image = if last == "server" { parts.next().unwrap_or("").to_string() } else { last };
         let helper = ["exporter", "admin", "commander", "express", "insight", "backup", "proxy", "bouncer", "studio"]
             .iter()
             .any(|w| image.contains(w));
@@ -532,7 +536,7 @@ impl Project {
             yaml(text).iter().for_each(|d| d.flat("", &mut all));
         }
         let of = |end: &str| all.iter().find(|(k, _)| k.ends_with(end)).map(|(_, v)| v.clone());
-        for (name, value) in all.iter().filter(|(k, _)| k.ends_with(".url") || k.ends_with(".uri") || k.ends_with("jdbc-url")) {
+        for (name, value) in all.iter().filter(|(k, _)| k.to_lowercase().ends_with("url") || k.ends_with(".uri")) {
             let user = of("datasource.username");
             self.tool(Tool { tool: "spring", file: file.into(), url: Some(value.clone()), user, ..Tool::default() }, name);
         }
@@ -578,30 +582,34 @@ impl Project {
 
     fn django(&mut self, file: &str, text: &str) {
         let text = without_comments(text, "#");
-        let Some(block) = text.split_once("DATABASES").map(|t| t.1) else { return };
-        if let Some(kind) = in_code(block, "ENGINE").and_then(|e| Kind::from_word(&e)) {
+        // Each database is a block of its own with an `ENGINE`, wherever it stands in the file.
+        for (i, _) in text.match_indices("ENGINE") {
+            let Some(block) = text[..i].rfind('{').and_then(|start| braces(&text[start..])) else { continue };
+            let Some(kind) = in_code(block, "ENGINE").and_then(|e| Kind::from_word(&e)).filter(|k| *k != Kind::Redis) else { continue };
             let of = |n: &str| in_code(block, n);
-            let (host, port, database) = (of("HOST"), of("PORT"), of("NAME"));
-            let host = host.filter(|h| !h.is_empty()).or((kind != Kind::Sqlite).then(|| "localhost".into()));
-            self.tool(
-                Tool {
-                    tool: "django",
-                    file: file.into(),
-                    kind: Some(kind),
-                    host,
-                    port,
-                    database,
-                    user: of("USER"),
-                    password: of("PASSWORD"),
-                    ..Tool::default()
-                },
-                "DATABASES",
-            );
-        } else if block.contains("dj_database_url") || block.contains("env.db") {
-            let otherwise = in_code(block, "default")
-                .filter(|d| d.contains("://"))
-                .map_or("${DATABASE_URL}".into(), |d| format!("${{DATABASE_URL:-{d}}}"));
-            self.tool(Tool { tool: "django", file: file.into(), url: Some(otherwise), ..Tool::default() }, "DATABASES");
+            let host = of("HOST").filter(|h| !h.is_empty()).or((kind != Kind::Sqlite).then(|| "localhost".into()));
+            let tool = Tool {
+                tool: "django",
+                file: file.into(),
+                kind: Some(kind),
+                host,
+                port: of("PORT"),
+                database: of("NAME"),
+                ..Tool::default()
+            };
+            self.tool(Tool { user: of("USER"), password: of("PASSWORD"), ..tool }, "DATABASES");
+        }
+        // `env.db("DATABASE_URL", default="postgres://…")` and its relatives name a variable, an address or both.
+        for ask in ["dj_database_url.config(", "dj_database_url.parse(", "env.db(", "env.db_url(", "env.dj_db_url("] {
+            for (i, _) in text.match_indices(ask) {
+                let inside = text[i + ask.len()..].split_once("\n\n").map_or(&text[i + ask.len()..], |t| t.0);
+                let first = inside.trim_start().strip_prefix(['"', '\'']).and_then(|t| t.split(['"', '\'']).next()).unwrap_or("");
+                let name = if first.is_empty() || first.contains(':') { "DATABASE_URL" } else { first };
+                let address = Some(first.to_string()).filter(|f| f.contains("://"));
+                let otherwise = address.or_else(|| in_code(inside, "default").filter(|d| d.contains("://")));
+                let url = otherwise.map_or(format!("${{{name}}}"), |d| format!("${{{name}:-{d}}}"));
+                self.tool(Tool { tool: "django", file: file.into(), url: Some(url), ..Tool::default() }, "DATABASES");
+            }
         }
     }
 
@@ -646,6 +654,16 @@ impl Project {
     }
 }
 
+/// The text from an opening bracket to the one that closes it.
+fn braces(text: &str) -> Option<&str> {
+    let mut deep = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        deep += i32::from(*c == '{') - i32::from(*c == '}');
+        deep == 0
+    });
+    end.map(|(i, _)| &text[..i])
+}
+
 /// Host, port and the rest, as code writes them.
 fn parts(code: &str) -> Tool {
     let of = |names: &[&str]| names.iter().find_map(|n| in_code(code, n));
@@ -687,7 +705,9 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
     let lite = sqlite_in(vars).map(|s| s.0);
     for (name, host) in vars {
         let Some(front) = ["HOSTNAME", "HOST", "SERVER"].iter().find_map(|e| name.strip_suffix(e)) else { continue };
-        let of = |ends: &[&str]| ends.iter().find_map(|e| vars.get(&format!("{front}{e}"))).map(String::as_str).filter(|v| !v.is_empty());
+        let of = |ends: &[&str]| {
+            ends.iter().find_map(|e| vars.get(&format!("{front}{e}"))).map(String::as_str).filter(|v| !v.is_empty() && *v != "null")
+        };
         let about = front.trim_end_matches('_').to_ascii_uppercase();
         let said = of(&["CONNECTION", "DRIVER", "DIALECT", "ENGINE", "TYPE", "CLIENT", "ADAPTER"]).and_then(Kind::from_word);
         let port = of(&["PORT"]);
@@ -695,7 +715,9 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
             said.is_some() || Kind::from_word(&about).is_some() || about.split('_').any(|w| ["DB", "DATABASE", "SQL", "PG"].contains(&w));
         // Settings for a server that aren't used, because the same settings choose a file.
         let unused = lite.as_ref().is_some_and(|l| l.starts_with(front));
-        if !is_database || host.is_empty() || unused {
+        // `DB_SSL_VERIFY_SERVER` is no server.
+        let about_ssl = about.split('_').any(|w| ["SSL", "TLS", "VERIFY", "SSH"].contains(&w));
+        if !is_database || about_ssl || host.is_empty() || host == "null" || unused {
             continue;
         }
         let by_port = || {

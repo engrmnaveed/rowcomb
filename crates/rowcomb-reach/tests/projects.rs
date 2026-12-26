@@ -163,6 +163,21 @@ fn other_frameworks() {
 }
 
 #[test]
+fn django_settings_with_several_databases() {
+    let text = "LITE = {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'lite.db'}
+CACHES = {'default': {'ENGINE': 'django_redis.cache'}}
+if os.environ.get('X'):
+    DATABASES = {'default': env.db_url('NOT_SET', default='postgres://ann@localhost:5432/orchard')}
+else:
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': env.str('NOT_SET', 'second'), 'OPTIONS': {'a': 1}, 'HOST': 'db.orchard.example'}}
+";
+    let r = Orchard::new(&[("manage.py", ""), ("site/settings/base.py", text)]).look(&postgres_on(5432));
+    let lite = ("lite.db", "lite.db", "local");
+    let first = ("orchard", "postgresql://localhost:5432/orchard", "local");
+    assert_eq!(all(&r), want(&[lite, first, ("second", "postgresql://db.orchard.example:5432/second", "none")]));
+}
+
+#[test]
 fn sqlite_can_be_chosen_by_a_setting() {
     let laravel = [("artisan", ""), (".env", "DB_CONNECTION=sqlite\nDB_HOST=127.0.0.1\nREDIS_HOST=127.0.0.1\n")];
     let found = want(&[("database.sqlite", "database/database.sqlite", "local"), ("redis", "redis://127.0.0.1:6379", "local")]);
