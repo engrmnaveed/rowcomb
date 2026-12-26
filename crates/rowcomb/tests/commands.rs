@@ -40,7 +40,15 @@ fn it_says_what_it_is() {
 /// An agent takes silence, or a success, for a yes. So what isn't known must fail loudly, and say nothing on the standard output.
 #[test]
 fn what_it_does_not_know_is_an_error() {
-    for args in [&["nonsense"][..], &["--nonsense"], &["--version", "list"], &["label", "orchard"], &["list", "all"]] {
+    for args in [
+        &["nonsense"][..],
+        &["--nonsense"],
+        &["--version", "list"],
+        &["label", "orchard"],
+        &["list", "all"],
+        &["rows", "x"],
+        &["page", "x", "--no"],
+    ] {
         let out = rowcomb(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");

@@ -9,10 +9,17 @@ pub mod list;
 pub mod memory;
 pub mod record;
 
+use rowcomb_drivers::postgres::Postgres;
 pub use rowcomb_drivers::{Table, Window};
+pub use rowcomb_reach::project::top_of;
 use rowcomb_reach::{Database, Reach, address::Address, labels::Labels, listening::Listening, text::Vars};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// The version of the answers. It goes up when a field changes its meaning.
 pub const VERSION: u32 = 1;
@@ -65,12 +72,73 @@ pub struct App {
     pub shell: Vars,
     pub places: Places,
     pub here: Box<dyn Listening + Send + Sync>,
+    /// For how long what was found in the project counts. The page asks often, and a command only once.
+    pub patience: Duration,
+    found: Mutex<Option<(Instant, Vec<Database>)>>,
+    /// Connections that nobody uses right now, by the identity of their database.
+    idle: Mutex<BTreeMap<String, Vec<(Instant, Postgres)>>>,
+}
+
+/// A short name for a longer text, for files.
+pub fn short_name(text: &str) -> String {
+    rowcomb_memory::name_of(text.as_bytes())
+}
+
+/// A connection that goes back to the others when it isn't needed any more.
+pub struct Open<'a> {
+    app: &'a App,
+    identity: String,
+    db: Option<Postgres>,
+}
+impl std::ops::Deref for Open<'_> {
+    type Target = Postgres;
+    fn deref(&self) -> &Postgres {
+        self.db.as_ref().unwrap()
+    }
+}
+impl std::ops::DerefMut for Open<'_> {
+    fn deref_mut(&mut self) -> &mut Postgres {
+        self.db.as_mut().unwrap()
+    }
+}
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        let db = self.db.take().filter(|d| !d.is_closed());
+        if let (Some(db), Ok(mut idle)) = (db, self.app.idle.lock()) {
+            let same = idle.entry(self.identity.clone()).or_default();
+            same.retain(|c| c.0.elapsed() < Duration::from_secs(60));
+            if same.len() < 3 {
+                same.push((Instant::now(), db));
+            }
+        }
+    }
 }
 
 impl App {
     pub fn new(folder: PathBuf, shell: Vars) -> Result<App> {
         let places = Places::from(&shell)?;
-        Ok(App { folder, shell, places, here: Box::new(rowcomb_reach::listening::Here) })
+        Ok(App::with(folder, shell, places))
+    }
+
+    fn with(folder: PathBuf, shell: Vars, places: Places) -> App {
+        let here = Box::new(rowcomb_reach::listening::Here);
+        App { folder, shell, places, here, patience: Duration::ZERO, found: Mutex::default(), idle: Mutex::default() }
+    }
+
+    /// The project's databases. `fresh` looks again, whatever was found a moment ago.
+    pub fn databases(&self, fresh: bool) -> Result<Vec<Database>> {
+        if let Ok(found) = self.found.lock()
+            && let Some((when, all)) = found.as_ref()
+            && !fresh
+            && when.elapsed() < self.patience
+        {
+            return Ok(all.clone());
+        }
+        let all = self.reach()?.databases;
+        if let Ok(mut found) = self.found.lock() {
+            *found = Some((Instant::now(), all.clone()));
+        }
+        Ok(all)
     }
 
     pub fn labels(&self) -> Result<Labels> {
@@ -83,24 +151,27 @@ impl App {
 
     /// The database that a word means: its name, or its address as `rowcomb list` shows it.
     pub fn find(&self, reach: &Reach, word: &str) -> Result<Database> {
-        let all = &reach.databases;
-        if let Some(d) = all.iter().find(|d| d.name == word).or_else(|| all.iter().find(|d| d.address.shown() == word)) {
-            return Ok(d.clone());
+        find(&reach.databases, word)
+    }
+}
+
+fn find(all: &[Database], word: &str) -> Result<Database> {
+    if let Some(d) = all.iter().find(|d| d.name == word).or_else(|| all.iter().find(|d| d.address.shown() == word)) {
+        return Ok(d.clone());
+    }
+    // The first part is enough when only one name starts that way.
+    let near: Vec<_> = all.iter().filter(|d| d.name.split('@').next() == Some(word)).collect();
+    let names = |all: &[&Database]| all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+    match near[..] {
+        [one] => Ok(one.clone()),
+        [] if Address::read(word).is_some() => {
+            Err("Rowcomb only opens databases that the project's own settings lead to. See rowcomb list".into())
         }
-        // The first part is enough when only one name starts that way.
-        let near: Vec<_> = all.iter().filter(|d| d.name.split('@').next() == Some(word)).collect();
-        let names = |all: &[&Database]| all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
-        match near[..] {
-            [one] => Ok(one.clone()),
-            [] if Address::read(word).is_some() => {
-                Err("Rowcomb only opens databases that the project's own settings lead to. See rowcomb list".into())
-            }
-            [] if all.is_empty() => {
-                Err("There is no database in this project's settings. Start Rowcomb in the folder of a project that has one".into())
-            }
-            [] => Err(format!("There is no database \"{word}\" here. There is: {}", names(&all.iter().collect::<Vec<_>>()))),
-            _ => Err(format!("\"{word}\" could be one of several: {}", names(&near))),
+        [] if all.is_empty() => {
+            Err("There is no database in this project's settings. Start Rowcomb in the folder of a project that has one".into())
         }
+        [] => Err(format!("There is no database \"{word}\" here. There is: {}", names(&all.iter().collect::<Vec<_>>()))),
+        _ => Err(format!("\"{word}\" could be one of several: {}", names(&near))),
     }
 }
 

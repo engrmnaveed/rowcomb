@@ -33,3 +33,8 @@ impl Print {
 fn short(line: &[u8]) -> u64 {
     u64::from_le_bytes(blake3::hash(line).as_bytes()[..8].try_into().unwrap())
 }
+
+/// A name for some bytes, for files and marks.
+pub fn name_of(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex()[..24].to_string()
+}

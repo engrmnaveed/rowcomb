@@ -1,0 +1,43 @@
+// Talks to the program that serves this page, and to nothing else.
+
+export type Value = string | null;
+export interface Point { id: string; taken: number; why: string; kind: "start" | "command" | "back"; tables: number; rows: number }
+export interface Db {
+  name: string; kind: string; address: string; label: string | null; treated_as_production: boolean; why: string; hint: string | null;
+  found: { file: string; name: string }[]; remembers: boolean; checkpoints: Point[]; space: number;
+}
+export interface Column { name: string; kind: string; nullable: boolean; default: string | null; generated: boolean }
+export interface Table {
+  name: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number;
+}
+export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; key?: string[]; milliseconds?: number }
+export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
+export interface TableChanges {
+  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean;
+}
+export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string }
+export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }
+export interface Start { project: string; folder: string; databases: Db[]; person: boolean; now: number; version: string }
+
+export async function ask<T>(what: string, body: object = {}): Promise<T> {
+  let answer: Response;
+  try {
+    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": "page" }, body: JSON.stringify(body) });
+  } catch {
+    throw new Error("Rowcomb has stopped. Start it again with: rowcomb");
+  }
+  const text = await answer.text();
+  let said: any;
+  try { said = JSON.parse(text); } catch { said = { why: text }; }
+  if (!answer.ok) throw new Error(said.why ?? "Rowcomb gave no answer");
+  return said as T;
+}
+
+let news: EventSource | null = null;
+/** Hears when something happens in the record or in the given database. */
+export function listen(database: string | null, heard: (what: "record" | "changed") => void) {
+  news?.close();
+  news = new EventSource("/api/news" + (database ? `?db=${encodeURIComponent(database)}` : ""));
+  news.addEventListener("record", () => heard("record"));
+  news.addEventListener("changed", () => heard("changed"));
+}

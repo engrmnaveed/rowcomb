@@ -1,0 +1,262 @@
+//! Serves Rowcomb's page to this computer, and to nobody else.
+//!
+//! Any page on the internet can try to talk to a program on this computer, and any program here can connect to it. So every request has to
+//! name this computer as its host, and has to come with a secret that only our own page has. It must never offer anything that loosens a
+//! label, lets a stopped command through or changes production, because an agent may be able to use the page.
+mod api;
+mod http;
+
+use http::{Request, Response};
+use rowcomb_app::{App, data::Who, record::now};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufReader, Read as _, Write as _},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+/// The files of the page. They are part of the program.
+const FILES: [(&str, &str, &[u8]); 4] = [
+    ("/", "text/html; charset=utf-8", include_bytes!("../page/index.html")),
+    ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../page/app.js")),
+    ("/style.css", "text/css; charset=utf-8", include_bytes!("../page/style.css")),
+    ("/icon.svg", "image/svg+xml", include_bytes!("../page/icon.svg")),
+];
+
+/// The first port that is tried. It is ROWC on the keys of a telephone.
+const PORT: u16 = 7692;
+const MOST_CONNECTIONS: usize = 64;
+
+pub struct Server {
+    pub(crate) app: App,
+    listener: TcpListener,
+    pub port: u16,
+    /// For other calls of Rowcomb by the same user. It is in a file that only they can read.
+    key: String,
+    /// Links that work once, and whom each is for.
+    links: Mutex<BTreeMap<String, Who>>,
+    /// Pages that came through a link.
+    sessions: Mutex<BTreeMap<String, Who>>,
+    connections: AtomicUsize,
+    /// Pages that are open now.
+    pub(crate) pages: AtomicUsize,
+    pub(crate) busy: AtomicUsize,
+    last: AtomicU64,
+}
+
+/// A secret of 32 random bytes.
+fn secret() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("This system gives no random numbers: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Compares without telling by its speed how much was right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+}
+
+/// Counts something as long as it lives, whatever goes wrong meanwhile. Otherwise the server would wait for it for ever.
+pub(crate) struct Counted<'a>(&'a AtomicUsize);
+impl<'a> Counted<'a> {
+    pub(crate) fn new(n: &'a AtomicUsize) -> Counted<'a> {
+        n.fetch_add(1, Relaxed);
+        Counted(n)
+    }
+}
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+impl Server {
+    /// Begins to listen. Without a port, the usual one is taken, or any that is free.
+    pub fn new(app: App, port: Option<u16>) -> Result<Arc<Server>, String> {
+        let on = |p: u16| TcpListener::bind(("127.0.0.1", p));
+        let listener = match port {
+            Some(p) => on(p).map_err(|e| format!("Port {p} can't be used: {e}"))?,
+            None => (PORT..PORT + 10).find_map(|p| on(p).ok()).map_or_else(|| on(0), Ok).map_err(|e| format!("No port is free: {e}"))?,
+        };
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        Ok(Arc::new(Server {
+            app,
+            listener,
+            port,
+            key: secret()?,
+            links: Mutex::default(),
+            sessions: Mutex::default(),
+            connections: AtomicUsize::new(0),
+            pages: AtomicUsize::new(0),
+            busy: AtomicUsize::new(0),
+            last: AtomicU64::new(now()),
+        }))
+    }
+
+    /// A link that opens the page once.
+    pub fn link(&self, who: Who) -> Result<String, String> {
+        let token = secret()?;
+        self.links.lock().unwrap().insert(token.clone(), who);
+        Ok(format!("http://127.0.0.1:{}/open/{token}", self.port))
+    }
+
+    /// Where this server can be found by other calls of Rowcomb in the same project.
+    fn note_file(app: &App) -> PathBuf {
+        let top = rowcomb_app::top_of(&app.folder).to_string_lossy().into_owned();
+        app.places.state.join("serve").join(format!("{}.json", rowcomb_app::short_name(&top)))
+    }
+
+    /// Asks a server that already runs for this project to open another page.
+    pub fn running(app: &App, who: Who) -> Option<String> {
+        let note: Value = serde_json::from_slice(&fs::read(Self::note_file(app)).ok()?).ok()?;
+        let (port, key) = (note["port"].as_u64()? as u16, note["key"].as_str()?);
+        let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).ok()?;
+        http::patience(&s, 3);
+        let body = json!({"person": who == Who::Person}).to_string();
+        write!(s, "POST /link HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Rowcomb-Key: {key}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok()?;
+        let mut said = String::new();
+        s.take(65536).read_to_string(&mut said).ok()?;
+        let answer: Value = serde_json::from_str(said.split_once("\r\n\r\n")?.1).ok()?;
+        answer["url"].as_str().map(String::from)
+    }
+
+    /// Serves until nobody has needed the page for `idle`.
+    pub fn run(self: &Arc<Server>, idle: Duration) -> Result<(), String> {
+        let file = Self::note_file(&self.app);
+        let note = || -> std::io::Result<()> {
+            fs::create_dir_all(file.parent().unwrap())?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&file)?.write_all(json!({"port": self.port, "key": self.key}).to_string().as_bytes())
+        };
+        note().map_err(|e| format!("{} can't be written: {e}", file.display()))?;
+        self.listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    if self.connections.load(Relaxed) >= MOST_CONNECTIONS {
+                        continue;
+                    }
+                    let me = self.clone();
+                    std::thread::spawn(move || {
+                        let _here = Counted::new(&me.connections);
+                        me.talk(stream);
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+            if self.pages.load(Relaxed) > 0 || self.busy.load(Relaxed) > 0 {
+                self.last.store(now(), Relaxed);
+            } else if now().saturating_sub(self.last.load(Relaxed)) > idle.as_secs() {
+                let _ = fs::remove_file(&file);
+                return Ok(());
+            }
+        }
+    }
+
+    fn talk(self: &Arc<Server>, mut stream: TcpStream) {
+        http::patience(&stream, 60);
+        let Ok(copy) = stream.try_clone() else { return };
+        let mut from = BufReader::new(copy);
+        loop {
+            let r = match http::read(&mut from) {
+                Ok(Some(r)) => r,
+                Ok(None) => return,
+                Err(status) => return drop(http::write(&mut stream, &Response::text(status, "Rowcomb can't read this request"), false)),
+            };
+            self.last.store(now(), Relaxed);
+            let last = r.header("connection").eq_ignore_ascii_case("close");
+            match self.answer(&r) {
+                Ok(answer) => {
+                    if http::write(&mut stream, &answer, r.method == "HEAD").is_err() {
+                        return;
+                    }
+                }
+                // This one stays open and tells the page what happens.
+                Err(()) => return api::news(self, stream, r.query.get("db").map(String::as_str)),
+            }
+            if last {
+                return;
+            }
+        }
+    }
+
+    /// Every request goes through here. The error means that the request asks for the stream of news, and may have it.
+    fn answer(self: &Arc<Server>, r: &Request) -> Result<Response, ()> {
+        let no = |why: &str| Ok(Response::text(403, why));
+        // A website can point its own name at this computer, but then its name stands here. The port can be another one through a tunnel.
+        let host = r.header("host");
+        let name = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |h| h.0);
+        if !["127.0.0.1", "localhost", "[::1]"].contains(&name) {
+            return no("Rowcomb only answers to 127.0.0.1 and localhost");
+        }
+        // Another call of Rowcomb by the same user.
+        if r.path == "/link" {
+            if r.method != "POST" || !same(r.header("x-rowcomb-key"), &self.key) || !r.header("origin").is_empty() {
+                return no("This is only for Rowcomb itself");
+            }
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let who = if body["person"] == true { Who::Person } else { Who::Somebody };
+            return Ok(match self.link(who) {
+                Ok(url) => Response::json(200, &json!({"url": url})),
+                Err(why) => Response::text(500, &why),
+            });
+        }
+        let cookie = format!("rowcomb-{}", self.port);
+        if let Some(token) = r.path.strip_prefix("/open/") {
+            // A link works once, so whoever finds it later in a history has nothing.
+            let Some(who) = self.links.lock().unwrap().remove(token) else {
+                return no("This link was used already. Run rowcomb again for a new one.");
+            };
+            let Ok(session) = secret() else { return Ok(Response::text(500, "No random numbers")) };
+            self.sessions.lock().unwrap().insert(session.clone(), who);
+            let mut go = Response::text(303, "");
+            go.more = vec![("Location", "/".into()), ("Set-Cookie", format!("{cookie}={session}; HttpOnly; SameSite=Strict; Path=/"))];
+            return Ok(go);
+        }
+        let who = r.cookie(&cookie).and_then(|c| self.sessions.lock().unwrap().iter().find(|s| same(s.0, c)).map(|s| *s.1));
+        if let Some((_, kind, body)) = FILES.iter().find(|f| f.0 == r.path).filter(|_| ["GET", "HEAD"].contains(&r.method.as_str())) {
+            if who.is_none() && r.path == "/" {
+                return no("Open this page with the link that rowcomb prints. Run rowcomb in your project's folder.");
+            }
+            return Ok(Response::new(200, kind, *body));
+        }
+        let Some(who) = who else { return no("Open this page with the link that rowcomb prints.") };
+        // Our own page says so itself, and no other page can make it say so.
+        let from = r.header("origin");
+        let elsewhere =
+            !from.is_empty() && from != format!("http://{host}") || !["", "same-origin", "none"].contains(&r.header("sec-fetch-site"));
+        if elsewhere {
+            return no("This came from another page");
+        }
+        if r.path == "/api/news" && r.method == "GET" {
+            return Err(());
+        }
+        if !r.path.starts_with("/api/") {
+            return Ok(Response::text(404, "There is nothing here"));
+        }
+        if r.method != "POST" || r.header("x-rowcomb") != "page" {
+            return no("Only Rowcomb's own page may ask this");
+        }
+        let body: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+        let busy = Counted::new(&self.busy);
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api::answer(&self.app, &r.path["/api/".len()..], &body, who)));
+        drop(busy);
+        Ok(match done {
+            Ok(Ok(json)) => Response::json(200, &json),
+            Ok(Err(why)) => Response::json(400, &json!({"why": why})),
+            Err(_) => Response::json(500, &json!({"why": "Rowcomb has a fault here. What you did before is safe"})),
+        })
+    }
+}

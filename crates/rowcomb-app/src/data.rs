@@ -1,8 +1,9 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
-use crate::{Answer, App, Result, VERSION, columns, list::describe, record::ago};
+use crate::{Answer, App, Open, Result, VERSION, columns, list::describe, record::ago};
 use rowcomb_drivers::{Rows, Table, Window, postgres::Postgres};
 use rowcomb_reach::{Database, address::Kind, labels::Label};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// Who asks. A person at a terminal may look at production, and everybody else needs the user's word for that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,12 +20,25 @@ pub const MOST_ROWS: usize = 1000;
 impl App {
     /// The database that a word means, freshly judged.
     pub fn database(&self, name: &str) -> Result<Database> {
-        self.find(&self.reach()?, name)
+        crate::find(&self.databases(false)?, name)
     }
 
-    pub fn open(&self, d: &Database) -> Result<Postgres> {
+    /// The same, but judged now. For everything that changes something.
+    pub fn fresh(&self, name: &str) -> Result<Database> {
+        crate::find(&self.databases(true)?, name)
+    }
+
+    pub fn open(&self, d: &Database) -> Result<Open<'_>> {
+        let open = |db| Open { app: self, identity: d.identity.clone(), db: Some(db) };
+        if let Ok(mut idle) = self.idle.lock()
+            && let Some((when, db)) = idle.get_mut(&d.identity).and_then(Vec::pop)
+            && when.elapsed() < Duration::from_secs(60)
+            && !db.is_closed()
+        {
+            return Ok(open(db));
+        }
         match d.address.kind {
-            Kind::Postgres => Postgres::connect(&d.address, &self.shell).map_err(|e| format!("{} can't be opened. {e}", d.name)),
+            Kind::Postgres => Postgres::connect(&d.address, &self.shell).map(open).map_err(|e| format!("{} can't be opened. {e}", d.name)),
             kind => Err(format!("Rowcomb can't open {} yet, only PostgreSQL", kind.word())),
         }
     }

@@ -13,6 +13,8 @@ For people and for coding agents alike. It is short on purpose: a rule that a te
    scripts/check.sh
    ```
 
+   It needs Rust. With Docker it also tests real databases, and with Node.js the page. What is missing is left out and named, and GitHub does all of it. After a change in `page/src`, commit what `npm run build` in `page` makes of it as well
+
 5. **Open a pull request.** Say what someone can do now that they couldn't before, how it was checked, and what is still open or not tried
 6. **The maintainer merges it** with a merge commit when every check is green. A red check is never merged, and never switched off to get there
 

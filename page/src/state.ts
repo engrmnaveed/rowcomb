@@ -1,0 +1,395 @@
+// Everything the page knows, in one place. Whoever changes something calls `draw` afterwards.
+import { ask, listen, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
+
+export interface GridState {
+  rows: Value[][]; columns: string[]; kinds: string[]; key: string[];
+  /** Whether there is more before the first and after the last row that is here. */
+  before: boolean; after: boolean;
+  /** The place of the first row that is here. After a jump to the end it isn't known, and rows are counted from there. */
+  skipped: number; fromEnd: boolean; tail: number;
+  /** Goes up when rows are left out at the front, and down when some are put there, so that the grid can stay where it is. */
+  front: number;
+  /** Goes up when the cursor was moved, and only then the grid follows it. */
+  moved: number;
+  /** The first row that can be seen. */
+  look: number;
+  /** The newest request. The answer to an older one doesn't count any more. */
+  ticket: number; stale: boolean;
+  row: number; column: number; busy: boolean; why: string; sort: string | null; down: boolean; find: string; hideGone: boolean;
+}
+export type Tab =
+  | { kind: "start" }
+  | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; finding: boolean }
+  | { kind: "structure"; db: string; table: string }
+  | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean }
+  | { kind: "question"; db: string; number: number; text: string; answer: Rows | null; why: string; busy: boolean; row: number }
+  | { kind: "event"; entry: Entry };
+export type Window3 = "databases" | "changes" | "record";
+export interface Confirm { title: string; points: string[]; yes: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
+
+export const state = {
+  start: null as Start | null,
+  why: "",
+  /** The window at the left, and whether it is open. */
+  left: "databases" as Window3,
+  shown: true,
+  /** Where the keys go. */
+  focus: "left" as "left" | "middle",
+  cursor: { databases: 0, changes: 0, record: 0 } as Record<Window3, number>,
+  open: new Set<string>(),
+  tables: {} as Record<string, Table[] | string>,
+  changes: {} as Record<string, Changes | string>,
+  since: {} as Record<string, string>,
+  record: [] as Entry[],
+  heardUpTo: 0,
+  tabs: [{ kind: "start" }] as Tab[],
+  tab: 0,
+  overlay: null as null | "menu" | "find" | "navigate" | "production",
+  overlayCursor: 0,
+  overlayText: "",
+  confirm: null as Confirm | null,
+  told: "",
+  narrow: false,
+  /** Production rows can be read by an agent that shares this page. The user has been told so. */
+  warned: new Set<string>(),
+};
+
+let drawer = () => {};
+let waiting = false;
+export function draw() {
+  if (waiting) return;
+  waiting = true;
+  // Not at the next picture, because a pane in the background gets none.
+  queueMicrotask(() => { waiting = false; drawer(); });
+}
+export function onDraw(f: () => void) { drawer = f; }
+
+export const db = (name: string): Db | undefined => state.start?.databases.find((d) => d.name === name);
+export const tab = (): Tab => state.tabs[state.tab] ?? { kind: "start" };
+/** The database that the current tab is about. */
+export function current(): string | null {
+  const t = tab();
+  if ("db" in t) return t.db;
+  const first = state.start?.databases.find((d) => d.remembers);
+  return first?.name ?? null;
+}
+export function tell(text: string) {
+  state.told = text;
+  draw();
+  setTimeout(() => { if (state.told === text) { state.told = ""; draw(); } }, 6000);
+}
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export async function begin() {
+  try {
+    state.start = await ask<Start>("start");
+    state.why = "";
+  } catch (e) { state.why = why(e); }
+  draw();
+  await loadRecord();
+  for (const d of state.start?.databases ?? []) if (d.remembers) void loadChanges(d.name);
+  hear();
+}
+export async function refreshStart() {
+  try { state.start = await ask<Start>("start"); } catch (e) { tell(why(e)); }
+  draw();
+}
+
+let heard: string | null | undefined;
+/** Hears about the database that is on the screen. */
+export function hear() {
+  const now = current();
+  if (now === heard) return;
+  heard = now;
+  listen(now, (what) => {
+    if (what === "record") void loadRecord();
+    else if (now) void changed(now);
+  });
+}
+let looking = false, missed = false;
+/** Something changed in a database. While an agent writes without a pause, looking at it may take a quarter of the time and not all of it. */
+async function changed(name: string) {
+  if (looking) { missed = true; return; }
+  looking = true;
+  const start = Date.now(), t = tab();
+  if (t.kind === "table" && t.db === name && !t.finding) await reload(t);
+  await loadChanges(name);
+  await new Promise((go) => setTimeout(go, Math.max(300, 3 * (Date.now() - start))));
+  looking = false;
+  if (missed) { missed = false; if (current() === name) void changed(name); }
+}
+
+export async function loadRecord() {
+  try {
+    state.record = (await ask<{ record: Entry[] }>("record")).record;
+    if (!state.heardUpTo) state.heardUpTo = state.record[0]?.time ?? 1;
+  } catch { /* The record is never worth a message. */ }
+  draw();
+}
+export async function loadTables(name: string) {
+  try { state.tables[name] = (await ask<{ tables: Table[] }>("structure", { database: name })).tables; } catch (e) { state.tables[name] = why(e); }
+  draw();
+}
+export async function loadChanges(name: string) {
+  if (!db(name)?.remembers) return;
+  try {
+    const had = db(name)?.checkpoints.length;
+    state.changes[name] = await ask<Changes>("changes", { database: name, since: state.since[name] ?? "" });
+    if (!had) await refreshStart();
+  } catch (e) { state.changes[name] = why(e); }
+  draw();
+}
+export const changesOf = (name: string, table: string) => {
+  const c = state.changes[name];
+  return typeof c === "object" ? c.tables.find((t) => t.table === table) : undefined;
+};
+
+export function openTab(t: Tab) {
+  const same = (o: Tab) => o.kind === t.kind && (!("db" in o) || ("db" in t && o.db === t.db)) && (!("table" in o) || ("table" in t && o.table === t.table)) && (o.kind !== "question" || (t.kind === "question" && o.number === t.number)) && (o.kind !== "event" || (t.kind === "event" && o.entry === t.entry));
+  const at = state.tabs.findIndex(same);
+  if (at >= 0) state.tab = at;
+  else { state.tabs.push(t); state.tab = state.tabs.length - 1; }
+  state.focus = "middle";
+  if (state.narrow) state.shown = false;
+  hear();
+  draw();
+}
+export function closeTab() {
+  if (state.tabs.length === 1) return;
+  state.tabs.splice(state.tab, 1);
+  state.tab = Math.max(0, state.tab - 1);
+  hear();
+  draw();
+}
+
+const PAGE = 200;
+const MOST = 5000;
+export const emptyGrid = (): GridState => ({ rows: [], columns: [], kinds: [], key: [], before: false, after: false, skipped: 0, fromEnd: false, tail: 0, front: 0, moved: 0, look: 0, ticket: 0, stale: false, row: 0, column: 0, busy: false, why: "", sort: null, down: false, find: "", hideGone: false });
+type TableTab = Extract<Tab, { kind: "table" }>;
+
+/** The values that name a row. Without a key, its place in the table stands at the end. */
+export const keyOf = (g: GridState, row: Value[]): string[] => (g.key.length ? g.key.map((k) => row[g.columns.indexOf(k)] ?? "") : [row[row.length - 1] ?? ""]);
+
+export async function openTable(name: string, table: string) {
+  const d = db(name);
+  if (d?.treated_as_production && !state.warned.has(name)) {
+    state.warned.add(name);
+    if (state.start?.person) { state.overlay = "production"; state.overlayText = `${name}\n${table}`; draw(); return; }
+  }
+  if (!Array.isArray(state.tables[name])) await loadTables(name);
+  const t: Tab = { kind: "table", db: name, table, grid: emptyGrid(), details: false, finding: false };
+  openTab(t);
+  const now = tab();
+  if (now.kind === "table" && !now.grid.rows.length) await load(now, "start");
+}
+
+async function get(t: TableTab, w: { after: string[]; back?: boolean; limit: number }): Promise<Rows | null> {
+  const g = t.grid, ticket = ++g.ticket;
+  g.busy = true;
+  draw();
+  try {
+    const r = await ask<Rows>("rows", { database: t.db, table: t.table, sort: g.sort, down: g.down, find: g.find, ...w });
+    if (ticket !== g.ticket) return null;
+    g.columns = r.columns; g.kinds = r.kinds; g.key = r.key ?? []; g.why = ""; g.busy = false;
+    return r;
+  } catch (e) {
+    if (ticket === g.ticket) { g.why = why(e); g.busy = false; draw(); }
+    return null;
+  }
+}
+/** Gets rows: from the start, from the end, or more in one of the directions. */
+export async function load(t: TableTab, where: "start" | "end" | "more" | "back") {
+  const g = t.grid;
+  // More rows can wait. A new start is what the user wants now, whatever is still on its way.
+  if (g.busy && (where === "more" || where === "back")) return;
+  if (where === "start" || where === "end") {
+    // Sorted by a column, the end has no key that it could begin with.
+    if (where === "end" && g.sort) return;
+    const r = await get(t, { after: [], back: where === "end", limit: PAGE });
+    if (!r) return;
+    const end = where === "end";
+    Object.assign(g, { rows: r.rows, before: end && r.more, after: !end && r.more, skipped: 0, fromEnd: end, tail: 0, front: 0, row: end ? Math.max(0, r.rows.length - 1) : 0, stale: false });
+    g.moved++;
+  } else if (where === "more") {
+    const last = g.rows[g.rows.length - 1];
+    if (!last) return;
+    const r = await get(t, { after: g.sort ? [String(g.skipped + g.rows.length)] : keyOf(g, last), limit: PAGE });
+    if (!r) return;
+    g.rows = g.rows.concat(r.rows); g.after = r.more; g.tail = Math.max(0, g.tail - r.rows.length);
+    const n = g.rows.length - MOST;
+    if (n > 0) { g.rows.splice(0, n); g.row = Math.max(0, g.row - n); g.before = true; g.skipped += n; g.front += n; }
+  } else {
+    const first = g.rows[0], limit = g.sort ? Math.min(PAGE, g.skipped) : PAGE;
+    if (!first || !limit) return;
+    // Sorted by a column, places are counted from the start, and going back is the same as starting earlier.
+    const r = await get(t, { after: g.sort ? [String(g.skipped - limit)] : keyOf(g, first), back: !g.sort, limit });
+    if (!r) return;
+    g.rows = r.rows.concat(g.rows); g.row += r.rows.length; g.front -= r.rows.length;
+    g.skipped = Math.max(0, g.skipped - r.rows.length);
+    g.before = g.sort ? g.skipped > 0 : r.more;
+    if (g.rows.length > MOST) { g.tail += g.rows.length - MOST; g.rows.length = MOST; g.row = Math.min(g.row, MOST - 1); g.after = true; }
+  }
+  draw();
+  if (g.stale) void reload(t);
+}
+/** Gets the rows around those that can be seen once more, and stays where the user is. */
+export async function reload(t: TableTab) {
+  const g = t.grid;
+  if (g.busy) { g.stale = true; return; }
+  g.stale = false;
+  const from = Math.max(0, g.look - 300), first = g.rows[0];
+  // What stands in front of the first row isn't known, so that row stays as it is and those behind it are read.
+  const keep = from === 0 && g.before && !g.sort && first ? 1 : 0;
+  const after = g.sort ? [String(g.skipped + from)] : from > 0 ? keyOf(g, g.rows[from - 1]!) : keep ? keyOf(g, first!) : [];
+  if (g.sort && g.skipped + from === 0) after.length = 0;
+  const had = g.rows.length;
+  const r = await get(t, { after, limit: Math.min(1000, Math.max(PAGE, had - from)) });
+  if (!r) return;
+  // The user may have moved the cursor meanwhile, so only now it is time to look where it is.
+  const at = g.rows[g.row], mark = at && JSON.stringify(keyOf(g, at));
+  g.rows = keep ? [first!, ...r.rows] : r.rows;
+  g.tail = r.more ? g.tail + Math.max(0, had - from - g.rows.length) : 0;
+  g.before = g.before || from > 0; g.after = r.more; g.skipped += from; g.front += from;
+  const same = g.rows.findIndex((x) => JSON.stringify(keyOf(g, x)) === mark);
+  g.row = same >= 0 ? same : Math.max(0, Math.min(g.row - from, g.rows.length - 1));
+  draw();
+  if (g.stale) void reload(t);
+}
+
+let questions = 0;
+export function newQuestion(text = "") {
+  const name = current();
+  if (!name) return tell("There is no database that can be asked");
+  if (!Array.isArray(state.tables[name])) void loadTables(name);
+  openTab({ kind: "question", db: name, number: ++questions, text, answer: null, why: "", busy: false, row: 0 });
+}
+export async function runQuestion() {
+  const t = tab();
+  if (t.kind !== "question" || t.busy || !t.text.trim()) return;
+  t.busy = true;
+  draw();
+  try { t.answer = await ask<Rows>("ask", { database: t.db, question: t.text }); t.why = ""; t.row = 0; } catch (e) { t.why = why(e); t.answer = null; }
+  t.busy = false;
+  draw();
+}
+
+export async function takeCheckpoint() {
+  const name = current();
+  if (!name || !db(name)?.remembers) return tell("Checkpoints are for local and development databases");
+  tell(`Taking a checkpoint of ${name}…`);
+  try {
+    await ask("checkpoint", { database: name });
+    delete state.since[name];
+    await refreshStart();
+    await loadChanges(name);
+    tell(`${name} is remembered as it is now`);
+  } catch (e) { tell(why(e)); }
+}
+
+const plural = (n: number, one: string) => `${n.toLocaleString("en")} ${one}${n === 1 ? "" : "s"}`;
+/** Asks before rolling back: one row, a table or everything. */
+export function askRollBack(what: "row" | "table" | "everything") {
+  const t = tab();
+  const name = current();
+  const c = name ? state.changes[name] : undefined;
+  if (!name || typeof c !== "object") return tell("There is nothing to roll back");
+  const table = "table" in t ? t.table : c.tables[state.cursor.changes]?.table;
+  const one = c.tables.find((x) => x.table === table);
+  let keys: Value[][] | undefined;
+  const points: string[] = [];
+  let title = `Roll back everything in ${name} to ${time(c.since.taken)}?`;
+  if (what !== "everything") {
+    if (!one) return tell("Nothing has changed in this table");
+    title = `Roll back ${one.table} to ${time(c.since.taken)}?`;
+    if (what === "row") {
+      const row = currentChange();
+      if (!row) return tell("This row hasn't changed");
+      if (!one.key.length) return tell("This table has no key, so it can only be rolled back as a whole");
+      keys = [row.key];
+      title = `Roll back this row of ${one.table} to ${time(c.since.taken)}?`;
+      points.push(!row.before ? "Removes the row, because it is new." : !row.now ? "Puts the row back." : "Puts the old values back.");
+    }
+  }
+  if (!keys) {
+    const all = what === "everything" ? c.tables : [one!];
+    const sum = (f: (t: (typeof all)[0]) => number) => all.reduce((n, t) => n + f(t), 0);
+    const parts = [
+      sum((t) => t.gone) && `puts back ${plural(sum((t) => t.gone), "row")}`,
+      sum((t) => t.changed) && `changes ${plural(sum((t) => t.changed), "row")} back`,
+      sum((t) => t.new) && `removes ${plural(sum((t) => t.new), "new row")}`,
+    ].filter(Boolean) as string[];
+    if (parts.length) points.push(parts.join(", ").replace(/^./, (x) => x.toUpperCase()) + ".");
+    for (const t of all) {
+      if (t.made) points.push(`Removes the new table ${t.table}.`);
+      if (t.dropped) points.push(`Makes the table ${t.table} again.`);
+      if (t.structure.length) points.push(`Makes ${t.table} again as it was: ${t.structure.join(", ").toLowerCase()}.`);
+    }
+    if (what === "everything" && c.others.length) points.push(`Takes back: ${c.others.join(", ").toLowerCase()}.`);
+  }
+  points.push("First takes a checkpoint of now, so this can be rolled back too.", "If any of this changed again since you looked, nothing is rolled back.");
+  state.confirm = {
+    title, points, yes: "Roll Back", since: Date.now(), why: "", busy: false,
+    go: async () => {
+      await ask("rollback", { database: name, since: c.since.id, seen: (await seenOf(name, c, what === "everything" ? undefined : table)), ...(what === "everything" ? {} : { table }), ...(keys ? { keys } : {}) });
+      await Promise.all([refreshStart(), loadChanges(name), loadTables(name)]);
+      for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
+      tell("Rolled back");
+    },
+  };
+  draw();
+}
+/** Names the changes of one table as the user sees them now. If they differ from those on the screen, somebody changed something. */
+async function seenOf(name: string, c: Changes, table?: string): Promise<string> {
+  if (!table) return c.seen;
+  const now = await ask<Changes>("changes", { database: name, table, since: c.since.id, most: 500 });
+  const ids = (x?: { rows: { id: string }[]; new: number; changed: number; gone: number; structure: string[] }) => JSON.stringify(x && [x.rows.map((r) => r.id), x.new, x.changed, x.gone, x.structure]);
+  if (ids(now.tables[0]) !== ids(c.tables.find((t) => t.table === table))) {
+    await loadChanges(name);
+    throw new Error("Somebody changed something since you looked, so nothing was rolled back. Look at the changes again");
+  }
+  return now.seen;
+}
+
+/** The change that the cursor is on, in a comparison or in a table. */
+export function currentChange() {
+  const t = tab();
+  if (t.kind === "changes") return changesOf(t.db, t.table)?.rows[t.row];
+  if (t.kind === "table") {
+    const row = t.grid.rows[t.grid.row];
+    const c = changesOf(t.db, t.table);
+    return row && c?.key.length ? c.rows.find((r) => r.now && JSON.stringify(r.key) === JSON.stringify(keyOf(t.grid, row))) : undefined;
+  }
+  return undefined;
+}
+export async function review() {
+  const t = tab();
+  if (t.kind !== "changes") return;
+  const c = changesOf(t.db, t.table);
+  const row = c?.rows[t.row];
+  if (!c || !row) return;
+  row.reviewed = !row.reviewed;
+  if (row.reviewed && t.row < c.rows.length - 1) t.row++;
+  draw();
+  try { await ask("review", { database: t.db, ids: [row.id], on: row.reviewed }); } catch (e) { tell(why(e)); }
+}
+export async function reviewTable() {
+  const t = tab();
+  if (t.kind !== "changes") return;
+  const c = changesOf(t.db, t.table);
+  if (!c) return;
+  const on = c.rows.some((r) => !r.reviewed);
+  c.rows.forEach((r) => (r.reviewed = on));
+  draw();
+  try { await ask("review", { database: t.db, ids: c.rows.map((r) => r.id), on }); } catch (e) { tell(why(e)); }
+}
+export async function stricter(name: string) {
+  try { await ask("label", { database: name, label: "production" }); await refreshStart(); tell(`${name} is production now`); } catch (e) { tell(why(e)); }
+}
+
+const two = (n: number) => String(n).padStart(2, "0");
+/** A time of today as 14:02, and any other with its day. */
+export function time(seconds: number): string {
+  const d = new Date(seconds * 1000), now = new Date();
+  const clock = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  return d.toDateString() === now.toDateString() ? clock : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${clock}`;
+}

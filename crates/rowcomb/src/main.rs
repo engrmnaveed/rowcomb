@@ -3,9 +3,13 @@
 //! It reads the arguments and hands them on. It must never hold behaviour of its own: that belongs in the crates below it,
 //! where the page and the commands share it.
 use rowcomb_app::{Answer, App, Result, Window, data::Who, labels::Person};
+use rowcomb_serve::Server;
+use serde_json::json;
 use std::{
     io::{BufRead as _, IsTerminal as _, Read as _, Write as _},
     process::ExitCode,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
@@ -13,7 +17,12 @@ const HELP: &str = "Rowcomb: a light database application that remembers what ch
 This is an early version. It works with PostgreSQL on this computer.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
-Usage: rowcomb <command>
+Usage: rowcomb [command]
+
+Without a command, it opens its page in your browser. In the same way:
+
+  page [--link]                   Opens the page. --link only prints a link, which works once
+  serve [--port <n>]              Serves the page until nobody needs it any more
 
   list                            The databases that this project's settings lead to
   structure <database> [table]    Its tables and columns
@@ -98,13 +107,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        [] | ["-h" | "--help" | "help", ..] => return say(HELP),
+        // Whoever has no terminal can't use a page either, and is better served with a list of commands.
+        [] if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) => return say(HELP),
+        ["-h" | "--help" | "help", ..] => return say(HELP),
         ["-V" | "--version"] => return say(concat!("rowcomb ", env!("CARGO_PKG_VERSION"))),
         ["guard", "--event"] => return event(false),
         ["guard", "--event", "--can-ask"] => return event(true),
         _ => {}
     }
-    let (first, rest) = (args[0], &args[1..]);
+    let (first, rest) = args.split_first().map_or(("page", &args[..]), |(f, r)| (*f, r));
     let done = match command(first, rest) {
         Ok(d) => d,
         Err(why) => {
@@ -129,6 +140,15 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
     let read = |valued: &[&str], plain: &[&str]| Words::read(rest, valued, plain);
     let as_text = |all: &[String]| -> Vec<String> { all.to_vec() };
     Ok(match name {
+        "page" => {
+            let w = read(&[], &["--link"])?;
+            app().and_then(|a| open_page(&a, who, w.has("--link")))
+        }
+        "serve" => {
+            let w = read(&["--port"], &["--quiet"])?;
+            let port = w.get("--port").map(|p| p.parse::<u16>().map_err(|_| "--port needs a number")).transpose()?;
+            app().and_then(|a| serve(a, who, port, w.has("--quiet")))
+        }
         "list" if rest.is_empty() => app().and_then(|a| a.list()),
         "status" if rest.is_empty() => app().and_then(|a| a.status()),
         "structure" => {
@@ -255,11 +275,78 @@ fn app() -> Result<App> {
     App::new(folder, std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect())
 }
 
+/// How long the page's server waits for somebody before it ends.
+const IDLE: Duration = Duration::from_secs(600);
+
+fn serve(mut app: App, who: Who, port: Option<u16>, quiet: bool) -> Result<Answer> {
+    app.patience = Duration::from_secs(3);
+    let server = Server::new(app, port)?;
+    if !quiet {
+        let link = server.link(who)?;
+        println!("Rowcomb's page, once: {link}\nIt ends ten minutes after the last page is closed.");
+        let _ = std::io::stdout().flush();
+    }
+    server.run(IDLE)?;
+    Ok(Answer { json: json!({"version": 1}), text: "Nobody needed the page any more".into() })
+}
+
+/// Gets a link from the server of this project, and starts it first if it doesn't run.
+fn open_page(app: &App, who: Who, only_link: bool) -> Result<Answer> {
+    let list = app.list()?.text;
+    let link = match Server::running(app, who) {
+        Some(l) => l,
+        None => {
+            let own = std::env::current_exe().map_err(|e| format!("Rowcomb can't find itself: {e}"))?;
+            let mut c = Command::new(own);
+            c.args(["serve", "--quiet"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            // It goes on when this terminal is closed, and doesn't hear a Ctrl+C that is meant for something else.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut c, 0);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0000_0008);
+            c.spawn().map_err(|e| format!("The page's server can't be started: {e}"))?;
+            let start = Instant::now();
+            loop {
+                if let Some(l) = Server::running(app, who) {
+                    break l;
+                }
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err("The page's server doesn't answer. Try it by hand with: rowcomb serve".into());
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+    };
+    let opened = !only_link && who == Who::Person && browser(&link);
+    let text = if opened {
+        format!("{list}\n\nThe page is open in your browser.")
+    } else {
+        format!("{list}\n\nOpen this link, which works once: {link}")
+    };
+    Ok(Answer { json: json!({"version": 1, "url": link, "note": "This link works once"}), text })
+}
+
+fn browser(link: &str) -> bool {
+    let (program, before): (&str, &[&str]) = match () {
+        _ if cfg!(target_os = "macos") => ("open", &[]),
+        _ if cfg!(windows) => ("rundll32", &["url.dll,FileProtocolHandler"]),
+        _ => ("xdg-open", &[]),
+    };
+    Command::new(program)
+        .args(before)
+        .arg(link)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Takes checkpoints in the background while the agent begins to work. This starts Rowcomb itself once more, and waits for nothing.
 fn remember() {
     if let Ok(own) = std::env::current_exe() {
-        let nothing = std::process::Stdio::null;
-        let _ = std::process::Command::new(own).args(["checkpoint", "--all"]).stdin(nothing()).stdout(nothing()).stderr(nothing()).spawn();
+        let nothing = Stdio::null;
+        let _ = Command::new(own).args(["checkpoint", "--all"]).stdin(nothing()).stdout(nothing()).stderr(nothing()).spawn();
     }
 }
 

@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 10. Small parts of our own for the page, and the built page in the repository
+
+*December 27, 2026*
+
+**Decided:** the page is TypeScript with Preact, and has a grid of its own. The program serves it with a few hundred lines of its own HTTP, on the parser `httparse`. What the build makes of the page lies in the repository, and the check compares it with its source.
+
+**Why:** the whole page takes 62 KB, and opens in a tenth of a second. A web framework for the server would bring about a hundred packages and an asynchronous runtime, for one user and one page. Because the built page is there, `cargo build` is enough to build Rowcomb, and nobody needs Node.js who doesn't work on the page.
+
+**It costs:** code that others have written before, with faults that others have found before. So the server refuses whatever our own page doesn't send. And two branches that both change the page have to build it again when they meet.
+
+**Think again if** the server has to do more than serve one page to one computer.
+
 ## 9. The memory covers whole databases, and asks PostgreSQL which rows are new
 
 *December 26, 2026*
