@@ -1,0 +1,8 @@
+/target
+/dist
+.DS_Store
+
+# What people keep for themselves. Rowcomb reads such files in other projects, so none may end up here by accident.
+.env
+.env.*
+/.claude/settings.local.json

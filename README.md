@@ -1,0 +1,41 @@
+# Rowcomb
+
+**A light database application that remembers what changed.** Look at your data, ask questions, see what is new, changed or gone since a checkpoint, whoever changed it, and roll it back. It works beside coding agents and keeps them away from the wrong database.
+
+> [!IMPORTANT]
+> **There is nothing to install yet.** This repository holds the plan and the first foundations. What you read below is what we are building, not what exists. Names, commands and limits may still change.
+
+## What it will be
+
+- **Light:** one small Rust program, installed with one command. It shows a local page, beside your agent's chat or in your browser. There is no desktop application
+- **Wide:** PostgreSQL first, then MySQL, SQLite and Redis built in, and others downloaded when you need them
+- **With a memory:** wherever data is shown, a mark says what changed since the checkpoint. One row, one table or everything can be rolled back
+- **Safe beside agents:** a guard stops a destructive command before it reaches a production database. Agents can look without holding a password
+- **Private:** no account, no usage tracking, and no AI of its own. Nothing leaves your computer
+
+It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-cant-do) says what it can't do.
+
+## Where it stands
+
+| Step | State |
+|---|---|
+| 1. Know which databases a project can reach, and guard them | Next |
+| 2. Measure whether checkpoints are fast enough | Next |
+| 3. Look, see what changed, roll back, for PostgreSQL | Waits for step 2 |
+| 4. Servers on other computers | Planned |
+
+[The product direction](docs/product-direction.md) has all the steps, what each must prove, and when we would stop.
+
+## Read more
+
+- [Product direction](docs/product-direction.md): what we build, for whom, in which order, and what we leave out
+- [Architecture](docs/architecture.md): the parts, the rules that protect them, safety and limits
+- [Interface](docs/interface.md): the page, the keys, and the commands for agents
+- [Decisions](docs/decisions.md): what was decided, when and why
+- [Contributing](CONTRIBUTING.md): how work gets done here
+
+Rowcomb is the sister of [Hexcomb](https://github.com/engrmnaveed/hexcomb), which reviews what agents did to your code. Neither needs the other.
+
+## Licence
+
+[Apache-2.0](LICENSE)
