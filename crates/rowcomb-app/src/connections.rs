@@ -159,7 +159,10 @@ impl App {
         let mut text = format!(
             "{name} is added. {}",
             if d.label.is_none() {
-                format!("It has no label, so it is treated as production. To say what it is: rowcomb label {name} staging")
+                // Never one label alone. Whoever copies this for a production database would call it something looser.
+                format!(
+                    "It has no label, so it is treated as production. To say what it is: rowcomb label {name} <production, staging or development>"
+                )
             } else {
                 format!("It is {}", d.label.map_or("", |l| l.word()))
             }

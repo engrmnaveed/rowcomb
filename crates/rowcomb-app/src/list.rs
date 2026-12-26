@@ -40,7 +40,7 @@ impl App {
             for d in &open {
                 text += &format!("  {}: {}\n", d.name, d.why);
             }
-            text += &format!("\nTo say what it is: rowcomb label {} staging", open[0].name);
+            text += &format!("\nTo say what it is: rowcomb label {} <production, staging or development>", open[0].name);
         }
         Ok(Answer { json, text })
     }
