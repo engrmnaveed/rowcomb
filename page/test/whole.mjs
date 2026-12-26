@@ -30,8 +30,9 @@ function project(name, port) {
   assert.match(agent(`psql postgres://postgres@localhost:${port}/${name} -c 'truncate table trees, harvests restart identity cascade'`), /took a checkpoint/);
   assert.match(agent(`psql postgres://postgres@localhost:${port}/orchard -c 'truncate people'`), /deny/);
   // Started here and not by `rowcomb page`, so that it can be ended for certain.
-  servers.push(spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" }));
-  return { name, run, home };
+  const server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
+  servers.push(server);
+  return { name, run, home, server };
 }
 
 async function walk(p, width, height) {
@@ -52,7 +53,7 @@ async function walk(p, width, height) {
   // What is cut off can't be seen, and doesn't make the window scroll either. So every part is asked where it ends.
   const fits = async (where) => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".top, .top .right, .tool, .tool .head kbd, .tree [role=treeitem], .tree .end, .mid, .bar, .btn, .side, .dialog")]
     .filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 0.5 && !e.closest(".halves")).map((e) => `${e.className}: ${e.textContent.slice(0, 40)}`)), [], `${where} is wider than the window`);
-  const did = (what) => console.log(`  ${width}: ${what}`);
+  const did = (what) => console.log(`  ${width}: ${what} (${memory(p.server)} MB)`);
 
   await page.goto(link);
   await see("Found in this project");
@@ -228,6 +229,8 @@ async function walk(p, width, height) {
   did("everything");
 }
 
+/** What a program takes now, in megabytes. */
+const memory = (s) => Math.round(Number(execFileSync("ps", ["-o", "rss=", "-p", String(s.pid)], { encoding: "utf8" })) / 1000);
 /** From docs/architecture.md. */
 function limit(what, is, most, unit) {
   console.log(`  ${what}: ${is} ${unit} of at most ${most}`);
@@ -261,7 +264,7 @@ try {
   // Both at once, because they have nothing in common but the server.
   const done = await Promise.allSettled(places.map((p) => walk(...p)));
   // After everything that was done with a million rows.
-  if (process.platform !== "win32") for (const s of servers) limit("the server's memory", Math.round(Number(execFileSync("ps", ["-o", "rss=", "-p", String(s.pid)], { encoding: "utf8" })) / 1000), 50, "MB");
+  for (const s of servers) limit("the server's memory", memory(s), 50, "MB");
   const failed = done.filter((d) => d.status === "rejected");
   for (const f of failed) console.error(f.reason);
   if (failed.length) process.exitCode = 1;

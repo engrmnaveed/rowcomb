@@ -112,7 +112,8 @@ pub(crate) fn difference(
         Ok(())
     })?;
     // Whether rows are gone shows in the numbers. Only then are all keys worth asking for.
-    let mut there: Option<HashSet<u64>> = None;
+    // A sorted list takes less than half the memory of a set, and a table can have many millions of rows.
+    let mut there: Option<Vec<u64>> = None;
     if mark.is_some() {
         let mut fresh = open.clone();
         store.read(c, k, &mut |line| {
@@ -120,11 +121,12 @@ pub(crate) fn difference(
             Ok(())
         })?;
         if k.rows + fresh.len() as u64 != rows {
-            let mut all = HashSet::with_capacity(rows as usize);
+            let mut all = Vec::with_capacity(rows as usize);
             db.lines(now, &key.iter().map(String::as_str).collect::<Vec<_>>(), None, &mut |line| {
-                all.insert(short(line));
+                all.push(short(line));
                 Ok(())
             })?;
+            all.sort_unstable();
             there = Some(all);
         }
     }
@@ -146,7 +148,7 @@ pub(crate) fn difference(
             }
             None => {
                 let gone = match &there {
-                    Some(all) => !all.contains(&id),
+                    Some(all) => all.binary_search(&id).is_err(),
                     // Everything was looked at, or nothing is gone.
                     None => mark.is_none(),
                 };
