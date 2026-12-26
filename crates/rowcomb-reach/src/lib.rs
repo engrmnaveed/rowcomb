@@ -33,14 +33,33 @@ pub struct Database {
     pub hint: Option<String>,
     /// Agents may see its rows, although it is production.
     pub rows: bool,
+    /// The user has agreed that checkpoints copy its rows to this computer. Only a database on another computer needs that.
+    pub copies: bool,
+    /// The user has added it by hand.
+    pub added: bool,
     /// Who listens on its port, if it is on this computer.
     pub listener: Option<Listener>,
 }
+
+/// A database that the user has added by hand.
+#[derive(Clone, Debug)]
+pub struct Added {
+    pub name: String,
+    pub address: Address,
+}
+/// Where these are found, in the place of a file's name.
+const BY_HAND: &str = "added by you";
 
 impl Database {
     /// Whether it has to be treated as production.
     pub fn is_production(&self) -> bool {
         matches!(self.label, None | Some(Label::Production))
+    }
+
+    /// Whether it is certain that its rows come from another computer.
+    pub fn is_elsewhere(&self) -> bool {
+        matches!(&self.address.at, At::Behind { .. })
+            || matches!(&self.address.at, At::Host(h, _) if !is_this_computer(h) && self.label != Some(Label::Local))
     }
 }
 
@@ -54,8 +73,12 @@ pub struct Reach {
 }
 
 impl Reach {
-    pub fn look(folder: &Path, outside: &Vars, labels: Labels, here: &dyn Listening) -> Reach {
-        let project = project::look(folder, outside);
+    pub fn look(folder: &Path, outside: &Vars, labels: Labels, added: &[Added], here: &dyn Listening) -> Reach {
+        let mut project = project::look(folder, outside);
+        for a in added {
+            let stage = project::stage_of(&a.name).map(String::from);
+            project.finds.push(Find { address: a.address.clone(), file: BY_HAND.into(), name: a.name.clone(), stage, service: None });
+        }
         let port = |f: &Find| match &f.address.at {
             At::Host(h, p) if is_this_computer(h) => Some(*p),
             _ => None,
@@ -80,6 +103,7 @@ impl Reach {
         let named: Vec<String> = groups.iter().filter(|g| !g.1[0].address.database.is_empty()).map(|g| server(&g.1[0])).collect();
         groups.retain(|g| !g.1[0].address.database.is_empty() || g.1.iter().any(|f| f.service.is_some()) || !named.contains(&g.0));
         for (id, finds) in groups {
+            // What the user has added by hand is what they want to use.
             // Of several spellings, the one that works on this computer is the most useful. A service's own name only works inside of Docker.
             let best = finds.iter().find(|f| matches!(&f.address.at, At::Host(h, _) if is_this_computer(h))).unwrap_or(&finds[0]);
             let address = match &best.address.at {
@@ -158,6 +182,7 @@ impl Reach {
                 (label, why, Some(who))
             }
             At::Host(h, _) => (None, format!("It runs on another computer, {h}, and nobody has said what it is"), None),
+            At::Behind { ssh, .. } => (None, format!("It is reached through {ssh}, and nobody has said what it is"), None),
         };
         // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
         let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));
@@ -168,17 +193,19 @@ impl Reach {
             );
         }
         // Then, what the user has said. A stricter word always holds, and a looser one only for the same listener.
-        let mut rows = false;
+        let (mut rows, mut copies) = (false, false);
         if let Some(said) = self.labels.0.get(id).filter(|_| !matches!(address.at, At::Unclear(_))) {
             let now = listener.as_ref().and_then(behind);
             if said.label >= Label::Staging || said.behind == now {
                 (label, why) = (Some(said.label), "You said so".into());
-                rows = said.rows;
+                (rows, copies) = (said.rows, said.copies);
             } else {
                 why = format!("You called it {}, but since then somebody else listens on its port. {why}", said.label.word());
             }
         }
-        Database { name: String::new(), address, identity: id.to_string(), found, label, why, hint: hint.map(String::from), rows, listener }
+        let added = finds.iter().any(|f| f.file == BY_HAND);
+        let hint = hint.map(String::from);
+        Database { name: String::new(), address, identity: id.to_string(), found, label, why, hint, rows, copies, added, listener }
     }
 
     /// Gives every database a short name, and makes equal ones different.
@@ -218,7 +245,13 @@ fn plain_name(d: &Database) -> String {
     if d.address.kind == Kind::Redis && !["", "0"].contains(&d.address.database.as_str()) {
         return format!("redis-{}", clean(&d.address.database));
     }
+    // The user has given it a name.
+    if let Some((_, name)) = d.found.iter().find(|f| f.0 == BY_HAND) {
+        return name.clone();
+    }
     match &d.address.at {
+        At::Behind { ssh, .. } if d.address.database.is_empty() => clean(ssh),
+        At::Behind { .. } => clean(&d.address.database),
         At::File(f) => clean(f.rsplit('/').next().unwrap_or(f)),
         // Redis has numbers instead of names.
         _ if !d.address.database.is_empty() && d.address.kind != Kind::Redis => clean(&d.address.database),

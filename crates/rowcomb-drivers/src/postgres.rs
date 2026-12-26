@@ -1,9 +1,10 @@
 //! PostgreSQL, and what speaks its language.
 mod memory;
+mod secure;
 mod structure;
 
-use crate::{Object, Result, Rows, Table, Window};
-use ::postgres::{Client, Config, NoTls, SimpleQueryMessage};
+use crate::{Object, Refused, Result, Rows, Table, Way, Window};
+use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
     text::Vars,
@@ -59,13 +60,15 @@ fn pass_file(shell: &Vars, host: &str, port: u16, database: &str, user: &str) ->
 }
 
 impl Postgres {
-    pub fn connect(address: &Address, shell: &Vars) -> Result<Postgres> {
+    pub fn connect(address: &Address, way: &Way) -> Result<Postgres> {
+        let shell = &way.shell;
         let (user, password) = address.login();
         let set = |n: &str| shell.get(n).filter(|v| !v.is_empty()).cloned();
         let user = user.or_else(|| set("PGUSER")).or_else(|| set("USER")).or_else(|| set("USERNAME")).unwrap_or("postgres".into());
         let database = if address.database.is_empty() { user.clone() } else { address.database.clone() };
         let mut c = Config::new();
         c.user(&user).dbname(&database).application_name("rowcomb").connect_timeout(Duration::from_secs(10));
+        let mut encrypted = false;
         let (host, port) = match &address.at {
             At::Host(h, p) if is_this_computer(h) => {
                 // `localhost` can be two addresses, and a server may listen on only one of them.
@@ -76,7 +79,21 @@ impl Postgres {
                 };
                 (h.clone(), *p)
             }
-            At::Host(..) => return Err("Servers on other computers can't be opened yet. That comes with encryption and tunnels".into()),
+            At::Host(h, p) => {
+                c.host(h).port(way.at.map_or(*p, |a| a.port()));
+                if let Some(a) = way.at {
+                    c.hostaddr(a.ip());
+                }
+                c.ssl_mode(if way.unencrypted { SslMode::Prefer } else { SslMode::Require });
+                encrypted = true;
+                (h.clone(), *p)
+            }
+            At::Behind { host, port, .. } => {
+                let here = way.at.ok_or("The tunnel isn't open")?;
+                c.host(host).hostaddr(here.ip()).port(here.port()).ssl_mode(SslMode::Prefer);
+                encrypted = true;
+                (host.clone(), *port)
+            }
             #[cfg(unix)]
             At::Socket(path) => {
                 let usual = ["/var/run/postgresql", "/tmp", "/private/tmp"];
@@ -89,12 +106,29 @@ impl Postgres {
         };
         if let Some(p) = password
             .map(|p| p.reveal().to_string())
+            .or_else(|| way.password.as_ref().map(|p| p.reveal().to_string()))
             .or_else(|| set("PGPASSWORD"))
             .or_else(|| pass_file(shell, &host, port, &database, &user))
         {
             c.password(p);
         }
-        let mut client = c.connect(NoTls).map_err(|e| said(&e))?;
+        let mut client = if encrypted {
+            let roots = address.setting("sslrootcert").filter(|r| r != "system").map(|r| way.folder.join(r));
+            let config = crate::tls::config(way, roots.as_deref())?;
+            c.connect(secure::Secure(config.into())).map_err(|e| {
+                let mut refused = way.refused.lock().unwrap();
+                if refused.is_none() && std::error::Error::source(&e).is_some_and(|s| s.to_string().contains("does not support TLS")) {
+                    *refused = Some(Refused::Unencrypted);
+                }
+                match &*refused {
+                    Some(Refused::Certificate { why, .. }) => format!("Its certificate is refused. {why}"),
+                    Some(Refused::Unencrypted) => "It offers no encryption".into(),
+                    None => said(&e),
+                }
+            })?
+        } else {
+            c.connect(NoTls).map_err(|e| said(&e))?
+        };
         // The same text for a value, whatever the server or the user's own settings say.
         let own = "set standard_conforming_strings = on; set datestyle = 'ISO'; set intervalstyle = 'postgres'; set extra_float_digits = 1; \
             set bytea_output = 'hex'; set client_min_messages = 'warning'; set lock_timeout = '10s'; set idle_in_transaction_session_timeout = '10min'";

@@ -825,6 +825,8 @@ pub fn identity(a: &Address, services: &BTreeMap<String, Option<u16>>) -> String
         },
         At::Socket(s) => format!("socket:{s}"),
         At::File(f) => format!("file:{f}"),
+        At::Behind { ssh, host, port } if is_this_computer(host) => format!("ssh:{ssh}:localhost:{port}"),
+        At::Behind { ssh, host, port } => format!("ssh:{ssh}:{host}:{port}"),
         At::Unclear(_) => format!("unclear:{}", a.whole.reveal().len()),
     };
     // Redis starts with number 0 when nobody says another one.

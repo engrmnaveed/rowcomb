@@ -70,9 +70,9 @@ impl Orchard {
         let mut shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
         let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
-        let staging = Said { label: Label::Staging, rows: false, behind: None };
+        let staging = Said { label: Label::Staging, rows: false, copies: false, behind: None };
         let labels = Labels(BTreeMap::from([("postgresql staging-db.orchard.example:5432 orchard_staging".into(), staging)]));
-        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, labels.clone(), &Ports)), &Ports)
+        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, labels.clone(), &[], &Ports)), &Ports)
     }
     fn check(&self, want: Answer, commands: &[&str]) {
         let wrong: Vec<_> = commands

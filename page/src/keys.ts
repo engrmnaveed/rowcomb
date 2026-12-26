@@ -83,9 +83,9 @@ export function back() {
   const t = tab();
   if (state.confirm) { if (!state.confirm.busy) state.confirm = null; }
   else if (state.overlay) state.overlay = null;
-  else if (t.kind === "table" && t.finding) t.finding = false;
+  else if (t.kind === "table" && t.finding) { t.finding = false; t.grid.typed = t.grid.find; }
   else if (t.kind === "table" && t.details && state.focus === "middle") t.details = false;
-  else if (t.kind === "table" && t.grid.find && state.focus === "middle") { t.grid.find = ""; void load(t, "start"); }
+  else if (t.kind === "table" && t.grid.find && state.focus === "middle") { t.grid.find = t.grid.typed = ""; void load(t, "start"); }
   else if (state.focus === "middle") { state.focus = "left"; state.shown = true; }
   else if (state.narrow && state.tabs.length > 1) { state.shown = false; state.focus = "middle"; }
   draw();

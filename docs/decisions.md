@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 11. A certificate must be right, and tunnels go through the user's own ssh
+
+*December 27, 2026*
+
+**Decided:** a server on another computer must prove its name with a certificate, or the user accepts exactly this one certificate in their own terminal. The address can't ask for less. Tunnels are made by the `ssh` that the user already has, one for each connection.
+
+**Why:** PostgreSQL's usual setting encrypts and doesn't check who is at the other end, so somebody in between can read everything, also the password. Asking once for each server is little work. And with their own `ssh`, people keep their keys, names and rules, and Rowcomb never sees them.
+
+**It costs:** a step more on the first day with a hosted database whose maker signs its own certificates. A new connection through `ssh` takes about as long as a login there. And the encryption library brings C code that has to be compiled.
+
+**Think again if** many people give up at that first step.
+
 ## 10. Small parts of our own for the page, and the built page in the repository
 
 *December 27, 2026*

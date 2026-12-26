@@ -15,7 +15,7 @@ export interface GridState {
   look: number;
   /** The newest request. The answer to an older one doesn't count any more. */
   ticket: number; stale: boolean;
-  row: number; column: number; busy: boolean; why: string; sort: string | null; down: boolean; find: string; hideGone: boolean;
+  row: number; column: number; busy: boolean; why: string; sort: string | null; down: boolean; find: string; /** What is being typed, until Enter makes it count. */ typed: string; hideGone: boolean;
 }
 export type Tab =
   | { kind: "start" }
@@ -164,7 +164,7 @@ export function closeTab() {
 
 const PAGE = 200;
 const MOST = 5000;
-export const emptyGrid = (): GridState => ({ rows: [], columns: [], kinds: [], key: [], before: false, after: false, skipped: 0, fromEnd: false, tail: 0, front: 0, moved: 0, look: 0, ticket: 0, stale: false, row: 0, column: 0, busy: false, why: "", sort: null, down: false, find: "", hideGone: false });
+export const emptyGrid = (): GridState => ({ rows: [], columns: [], kinds: [], key: [], before: false, after: false, skipped: 0, fromEnd: false, tail: 0, front: 0, moved: 0, look: 0, ticket: 0, stale: false, row: 0, column: 0, busy: false, why: "", sort: null, down: false, find: "", typed: "", hideGone: false });
 type TableTab = Extract<Tab, { kind: "table" }>;
 
 /** The values that name a row. Without a key, its place in the table stands at the end. */

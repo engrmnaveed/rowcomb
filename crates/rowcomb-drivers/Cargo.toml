@@ -12,9 +12,16 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aws-lc-rs = "1.20.0"
 postgres = "0.19.15"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+tokio = { version = "1", default-features = false }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 rowcomb-reach = { version = "0.0.0", path = "../rowcomb-reach" }
 
 [dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rowcomb-testing = { path = "../rowcomb-testing" }
+tempfile = "3.27.0"

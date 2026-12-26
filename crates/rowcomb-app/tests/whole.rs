@@ -129,7 +129,7 @@ fn with_docker_production_shows_agents_no_rows() {
     }
     assert!(app.rows("orchard", "people", &window, Who::Person).unwrap().text.contains("Somebody real"));
     for refused in [
-        app.checkpoint("orchard", false, &mut |_, _, _| {}).err(),
+        app.checkpoint("orchard", false, &mut Nobody, &mut |_, _, _| {}).err(),
         app.rollback("orchard", None, None, &mut Types("orchard", String::new())).err(),
     ] {
         assert!(refused.unwrap().contains("labelled production"));

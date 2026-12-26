@@ -37,9 +37,12 @@ const PAGE: [&str; 13] = [
 const AGENTS: [&str; 4] = ["claude", "codex", "copilot", "gemini"];
 
 /// The files that may start another program, each with its reason. Opening a project must never run anything from it.
-const STARTS_PROGRAMS: [(&str, &str); 3] = [
+const STARTS_PROGRAMS: [(&str, &str); 5] = [
     // Only Docker and Podman know which image is behind a port. They are found through PATH, never in the project.
     ("crates/rowcomb-reach/src/listening.rs", "asks which container listens on a port"),
+    // Only for a database that the user has added by hand, never for one that a project's file names.
+    ("crates/rowcomb-app/src/tunnel.rs", "starts the user's own ssh"),
+    ("crates/rowcomb-app/src/vault.rs", "asks the keychain of a Linux desktop"),
     ("crates/rowcomb/src/main.rs", "starts itself once more, for checkpoints in the background and for the page, and opens the browser"),
     ("crates/rowcomb-testing/src/lib.rs", "starts servers for tests, and is part of nothing that people get"),
 ];

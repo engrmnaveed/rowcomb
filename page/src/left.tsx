@@ -9,6 +9,8 @@ export function leftItems(): Item[] {
   const all: Item[] = [];
   const dbs = state.start?.databases ?? [];
   if (state.left === "databases") {
+    // Those of the project first, and then those that the user has added.
+    dbs.sort((a, b) => Number(a.added) - Number(b.added));
     for (const d of dbs) {
       all.push({ kind: "db", db: d.name });
       if (!state.open.has(d.name)) continue;
@@ -70,12 +72,14 @@ export function Left() {
     <aside class="tool" aria-label={title}>
       <div class="head"><span>{title}</span><kbd>{{ databases: "Alt+1", changes: "Alt+0", record: "Alt+9" }[state.left]}</kbd></div>
       <div class="body tree" role="tree" aria-label={title} aria-activedescendant={`item-${at}`}>
-        {state.left === "databases" && (dbs.length === 0 ? <p class="pad quiet">This project's settings lead to no database. Rowcomb reads .env and compose files, and the settings of common frameworks.</p> : <div class="grp">Found in this project</div>)}
+        {state.left === "databases" && (dbs.length === 0 ? <p class="pad quiet">This project's settings lead to no database. Rowcomb reads .env and compose files, and the settings of common frameworks.</p> : !dbs[0]!.added && <div class="grp">Found in this project</div>)}
         {state.left === "databases" && items.map((i) => {
           if (i.kind === "note") return <div class="l2 quiet wrap" key={i.text}>{i.text}</div>;
           if (i.kind === "db") {
             const d = dbs.find((d) => d.name === i.db)!;
-            return <div {...props(i)} class={cls(i, "l0")} key={d.name} title={d.address} aria-expanded={state.open.has(d.name)}><span class="faint">{state.open.has(d.name) ? "▾" : "▸"}</span><span class="kind">{short[d.kind] ?? "?"}</span><span class="name">{d.name}</span><span class="end"><Label d={d} /></span></div>;
+            const first = d.added && !dbs[dbs.indexOf(d) - 1]?.added;
+            const line = <div {...props(i)} class={cls(i, "l0")} key={d.name} title={d.address} aria-expanded={state.open.has(d.name)}><span class="faint">{state.open.has(d.name) ? "▾" : "▸"}</span><span class="kind">{short[d.kind] ?? "?"}</span><span class="name">{d.name}</span><span class="end"><Label d={d} /></span></div>;
+            return first ? <><div class="grp">Added by you</div>{line}</> : line;
           }
           const c = changesOf(i.db!, i.table!);
           return <div {...props(i)} class={cls(i, "l2")} key={`${i.db} ${i.table}`}><span class="name">▦ {i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}</span></div>;

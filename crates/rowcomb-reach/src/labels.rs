@@ -31,6 +31,8 @@ pub struct Said {
     pub label: Label,
     /// Agents may see its rows, although it is production.
     pub rows: bool,
+    /// Checkpoints may copy its rows from another computer to this one.
+    pub copies: bool,
     /// Who listened on the port when the user said it. If somebody else is there now, a loose label doesn't hold any more.
     pub behind: Option<String>,
 }
@@ -54,7 +56,15 @@ impl Labels {
         }
         let one = |(id, v): (&String, &Value)| {
             let label = v["label"].as_str().and_then(Label::from_word).ok_or_else(|| odd("a label isn't known"))?;
-            Ok((id.clone(), Said { label, rows: v["agents_see_rows"] == true, behind: v["behind"].as_str().map(String::from) }))
+            Ok((
+                id.clone(),
+                Said {
+                    label,
+                    rows: v["agents_see_rows"] == true,
+                    copies: v["checkpoints"] == true,
+                    behind: v["behind"].as_str().map(String::from),
+                },
+            ))
         };
         all["databases"].as_object().ok_or_else(|| odd("it lists no databases"))?.iter().map(one).collect::<io::Result<_>>().map(Labels)
     }
@@ -63,6 +73,9 @@ impl Labels {
     pub fn write(&self, file: &Path) -> io::Result<()> {
         let one = |(id, s): (&String, &Said)| {
             let mut v = json!({"label": s.label.word(), "agents_see_rows": s.rows});
+            if s.copies {
+                v["checkpoints"] = json!(true);
+            }
             if let Some(b) = &s.behind {
                 v["behind"] = json!(b);
             }
@@ -86,7 +99,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("deep/labels.json");
         assert_eq!(Labels::read(&file).unwrap(), Labels::default());
-        let said = |label, rows, behind: Option<&str>| Said { label, rows, behind: behind.map(String::from) };
+        let said = |label, rows, behind: Option<&str>| Said { label, rows, copies: rows, behind: behind.map(String::from) };
         let all = Labels(BTreeMap::from([
             ("a".into(), said(Label::Production, true, None)),
             ("b".into(), said(Label::Development, false, Some("node"))),

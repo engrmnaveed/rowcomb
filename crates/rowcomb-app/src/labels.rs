@@ -16,6 +16,13 @@ use serde_json::json;
 pub trait Person {
     /// Shows the question and returns what was typed. `None` if nobody is there to type.
     fn ask(&mut self, question: &str) -> Option<String>;
+    /// The same for a password, which isn't shown while it is typed.
+    fn secret(&mut self, question: &str) -> Option<String> {
+        self.ask(question)
+    }
+    fn is_there(&self) -> bool {
+        true
+    }
 }
 
 /// Nobody is there: an agent, a script or the page.
@@ -23,6 +30,9 @@ pub struct Nobody;
 impl Person for Nobody {
     fn ask(&mut self, _: &str) -> Option<String> {
         None
+    }
+    fn is_there(&self) -> bool {
+        false
     }
 }
 
@@ -70,7 +80,9 @@ impl App {
         }
         let mut labels = self.labels()?;
         match new {
-            Some(label) => labels.0.insert(d.identity.clone(), Said { label, rows: false, behind: d.listener.as_ref().and_then(behind) }),
+            Some(label) => labels
+                .0
+                .insert(d.identity.clone(), Said { label, rows: false, copies: false, behind: d.listener.as_ref().and_then(behind) }),
             None => labels.0.remove(&d.identity),
         };
         labels.write(&self.places.labels()).map_err(|e| format!("The label can't be saved: {e}"))?;
@@ -97,7 +109,10 @@ impl App {
             confirm(person, &what, &d, &format!("rowcomb allow-rows {}", d.name))?;
         }
         let mut labels = self.labels()?;
-        labels.0.insert(d.identity.clone(), Said { label: Label::Production, rows: yes, behind: d.listener.as_ref().and_then(behind) });
+        labels.0.insert(
+            d.identity.clone(),
+            Said { label: Label::Production, rows: yes, copies: false, behind: d.listener.as_ref().and_then(behind) },
+        );
         labels.write(&self.places.labels()).map_err(|e| format!("This can't be saved: {e}"))?;
         self.note(if yes { "allowed rows" } else { "refused rows" }, Some(&d.name), None, "");
         let text = if yes {
