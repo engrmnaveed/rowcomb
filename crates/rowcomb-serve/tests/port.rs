@@ -51,8 +51,8 @@ impl Place {
         let lines: String = all.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
         self.raw(&format!("{first} HTTP/1.1\r\n{lines}Content-Length: {}\r\n\r\n{body}", body.len()))
     }
-    /// Comes in through a link, as the page does, and returns its cookie.
-    fn enter(&self) -> String {
+    /// Comes in through a link, as the page does, and returns its cookie and the secret of the page.
+    fn enter(&self) -> (String, String) {
         let link = self.server.link(Who::Somebody).unwrap();
         let path = link.split_once(&format!(":{}", self.server.port)).unwrap().1.to_string();
         let (status, said) = self.send(&format!("GET {path}"), &[], "");
@@ -60,7 +60,9 @@ impl Place {
         let cookie = said.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
         assert_eq!(self.send(&format!("GET {path}"), &[], "").0, 403, "a link works once");
-        cookie.split(';').next().unwrap().to_string()
+        let page = said.lines().find_map(|l| l.strip_prefix("Location: /#")).unwrap();
+        assert!(page.len() == 64 && !cookie.contains(page), "{said}");
+        (cookie.split(';').next().unwrap().to_string(), page.to_string())
     }
 }
 fn app(dir: &tempfile::TempDir) -> App {
@@ -71,9 +73,9 @@ fn app(dir: &tempfile::TempDir) -> App {
 #[test]
 fn only_our_own_page_gets_in() {
     let (p, _) = Place::new(Duration::from_secs(600));
-    let cookie = p.enter();
+    let ((cookie, page), (_, other)) = (p.enter(), p.enter());
     let own = format!("http://127.0.0.1:{}", p.server.port);
-    let good = [("Cookie", cookie.as_str()), ("Origin", own.as_str()), ("Sec-Fetch-Site", "same-origin"), ("X-Rowcomb", "page")];
+    let good = [("Cookie", cookie.as_str()), ("Origin", own.as_str()), ("Sec-Fetch-Site", "same-origin"), ("X-Rowcomb", page.as_str())];
     let (status, said) = p.send("POST /api/start", &good, "{}");
     assert!(status == 200 && said.contains("db.orchard.example") && !said.contains("s3cret"), "{said}");
     assert_eq!(p.send("GET /", &[good[0]], "").0, 200);
@@ -101,6 +103,12 @@ fn only_our_own_page_gets_in() {
         ("nobody", "POST /api/start", with("Cookie", "")),
         ("somebody who guesses", "POST /api/start", with("Cookie", "rowcomb-1=00; rowcomb=1")),
         ("a form, which can't set our header", "POST /api/start", with("X-Rowcomb", "")),
+        // Every program at 127.0.0.1 that the user opens in the same browser gets the cookie, and it can write any header.
+        ("another program with our cookie", "POST /api/start", vec![good[0], ("X-Rowcomb", "page")]),
+        ("the same, with an origin that it made up", "POST /api/start", with("X-Rowcomb", "page")),
+        ("the same, with the secret of another page", "POST /api/start", vec![good[0], ("X-Rowcomb", other.as_str())]),
+        ("the news, for another program with our cookie", "GET /api/news", vec![good[0]]),
+        ("the news, with a secret at the wrong place", "GET /api/news?page=0", good.to_vec()),
         ("an address in a picture", "GET /api/start", good.to_vec()),
         ("the news, for another website", "GET /api/news", with("Origin", "https://evil.example")),
         ("the news, for nobody", "GET /api/news", with("Cookie", "")),
@@ -126,8 +134,8 @@ fn only_our_own_page_gets_in() {
 #[test]
 fn what_nobody_understands_is_refused() {
     let (p, _) = Place::new(Duration::from_secs(600));
-    let cookie = p.enter();
-    let head = format!("Host: 127.0.0.1:{}\r\nCookie: {cookie}\r\nX-Rowcomb: page\r\n", p.server.port);
+    let (cookie, page) = p.enter();
+    let head = format!("Host: 127.0.0.1:{}\r\nCookie: {cookie}\r\nX-Rowcomb: {page}\r\n", p.server.port);
     for (status, request) in [
         (400, "rubbish\r\n\r\n".to_string()),
         (400, format!("POST /api/start HTTP/1.1\r\n{head}Host: evil.example\r\n\r\n")),
@@ -149,7 +157,7 @@ fn what_nobody_understands_is_refused() {
 #[test]
 fn the_page_loads_nothing_from_elsewhere() {
     let (p, _) = Place::new(Duration::from_secs(600));
-    let cookie = p.enter();
+    let (cookie, _) = p.enter();
     for path in ["/", "/app.js", "/style.css", "/icon.svg"] {
         let (status, said) = p.send(&format!("GET {path}"), &[("Cookie", &cookie)], "");
         assert_eq!(status, 200, "{path}");
@@ -174,8 +182,8 @@ fn the_page_loads_nothing_from_elsewhere() {
 #[test]
 fn the_page_can_make_a_label_stricter_and_not_looser() {
     let (p, _) = Place::new(Duration::from_secs(600));
-    let cookie = p.enter();
-    let ask = |what: &str, body: &str| p.send(&format!("POST /api/{what}"), &[("Cookie", &cookie), ("X-Rowcomb", "page")], body);
+    let (cookie, page) = p.enter();
+    let ask = |what: &str, body: &str| p.send(&format!("POST /api/{what}"), &[("Cookie", &cookie), ("X-Rowcomb", &page)], body);
     assert_eq!(ask("label", r#"{"database":"orchard","label":"production"}"#).0, 200);
     for label in ["staging", "development", "local", "none"] {
         let (status, said) = ask("label", &format!(r#"{{"database":"orchard","label":"{label}"}}"#));
@@ -207,10 +215,10 @@ fn the_page_can_make_a_label_stricter_and_not_looser() {
 #[test]
 fn it_ends_when_nobody_needs_it() {
     let (p, run) = Place::new(Duration::from_secs(1));
-    let cookie = p.enter();
+    let (cookie, page) = p.enter();
     // A page that is open keeps it going.
     let mut news = TcpStream::connect(("127.0.0.1", p.server.port)).unwrap();
-    write!(news, "GET /api/news HTTP/1.1\r\nHost: localhost:{}\r\nCookie: {cookie}\r\n\r\n", p.server.port).unwrap();
+    write!(news, "GET /api/news?page={page} HTTP/1.1\r\nHost: localhost:{}\r\nCookie: {cookie}\r\n\r\n", p.server.port).unwrap();
     std::thread::sleep(Duration::from_secs(3));
     assert!(!run.is_finished());
     assert!(Server::running(&app(&p.dir), Who::Somebody).is_some_and(|l| l.contains("/open/")));

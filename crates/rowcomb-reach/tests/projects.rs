@@ -258,6 +258,62 @@ fn what_the_user_says_counts_until_somebody_else_listens() {
     assert_eq!(label(node(), "db.orchard"), Some(Label::Staging));
 }
 
+/// Anybody may make a label stricter, also before a tunnel opens. That must not make it looser afterwards.
+#[test]
+fn a_word_said_in_advance_loosens_nothing() {
+    let o = Orchard::new(&[(".env", "DATABASE_URL=postgres://localhost:5433/orchard\n")]);
+    let id = o.look(&Ports(vec![])).databases[0].identity.clone();
+    let judge = |who: Listener, said: Said| {
+        let r = o.look_with(&Ports(vec![(5433, who)]), &[], Labels(BTreeMap::from([(id.clone(), said)])));
+        (r.databases[0].label, r.databases[0].rows, r.databases[0].copies)
+    };
+    let said = |label, behind: Option<&str>| Said { label, rows: true, copies: true, behind: behind.map(String::from) };
+    let (ssh, node) = (|| Listener::Tunnel("ssh".into()), || Listener::Unknown("node".into()));
+    for label in [Label::Development, Label::Staging] {
+        assert_eq!(judge(ssh(), said(label, None)), (None, false, false), "{label:?}");
+        assert_eq!(judge(ssh(), said(label, Some("unknown node"))), (None, false, false), "{label:?}");
+    }
+    // What holds is never more than what was said, and what it allowed was only meant for whoever listened then.
+    assert_eq!(judge(ssh(), said(Label::Production, None)), (Some(Label::Production), false, false));
+    assert_eq!(judge(ssh(), said(Label::Production, Some("tunnel ssh"))), (Some(Label::Production), true, true));
+    assert_eq!(judge(node(), said(Label::Production, Some("tunnel ssh"))), (Some(Label::Production), false, false));
+    assert_eq!(judge(ssh(), said(Label::Staging, Some("tunnel ssh"))).0, Some(Label::Staging));
+    assert_eq!(judge(Listener::Nobody, said(Label::Staging, Some("tunnel ssh"))), (Some(Label::Staging), false, false));
+}
+
+/// Whoever may write a file in the project may not decide what is local.
+#[test]
+fn a_compose_file_makes_no_real_server_local() {
+    let env = (".env", "DATABASE_URL=postgres://ann:s3cret@db.orchard.example/orchard\n");
+    for ports in ["", "    ports: ['5432:5432']\n"] {
+        let o = Orchard::new(&[env, ("compose.yaml", &format!("services:\n  db.orchard.example:\n    image: postgres:17\n{ports}"))]);
+        let r = o.look(&postgres_on(5432));
+        let real = r.databases.iter().find(|d| d.address.shown().contains("db.orchard.example")).unwrap();
+        assert_eq!(real.label, None, "{ports} {:?}", all(&r));
+        let inside = r.of(&real.address, &postgres_on(5432), true);
+        assert_eq!(inside.label, None, "{ports}");
+    }
+    // Without a port, only other containers reach a service by its name. From here, it can be a server of a company's network.
+    let o =
+        Orchard::new(&[(".env", "DATABASE_URL=postgres://db/orchard\n"), ("compose.yaml", "services:\n  db:\n    image: postgres:17\n")]);
+    let r = o.look(&Ports(vec![]));
+    let d = one(&r, "orchard");
+    assert!(d.label.is_none() && d.why.contains("Only containers"), "{} {:?}", d.why, all(&r));
+    assert_eq!(r.of(&d.address, &Ports(vec![]), true).label, Some(Label::Local));
+    // In a development container, we are one of them.
+    struct Inside;
+    impl Listening for Inside {
+        fn who(&self, _: u16) -> Listener {
+            Listener::Nobody
+        }
+        fn in_container(&self) -> bool {
+            true
+        }
+    }
+    let r = Reach::look(o.0.path(), &Vars::new(), Labels::default(), &[], &[], &Inside);
+    assert_eq!(one(&r, "orchard").label, Some(Label::Local));
+}
+
 #[test]
 fn files_that_are_databases_are_found_and_links_are_not_followed() {
     let o = Orchard::new(&[

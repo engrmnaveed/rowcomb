@@ -6,6 +6,7 @@ pub mod change;
 pub mod connections;
 pub mod data;
 pub mod guard;
+mod hide;
 pub mod labels;
 pub mod list;
 pub mod memory;

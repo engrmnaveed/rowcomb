@@ -10,7 +10,7 @@ mod sql;
 use rowcomb_reach::{Database, Reach, address::At, labels::Label, listening::Listening, text::Vars};
 use std::path::{Path, PathBuf};
 
-pub use read::{Aim, Hit};
+pub use read::{Aim, Hit, is_inside};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Answer {

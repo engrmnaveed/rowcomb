@@ -159,9 +159,11 @@ impl Address {
         let unclear =
             |why: &str| Address { kind, at: At::Unclear(why.into()), database: database.clone(), user: None, whole: whole.clone() };
 
-        // Libraries disagree about which @ ends the password, so more than one could mean two different servers.
-        if front.matches('@').count() > 1 || (!front.contains('@') && tail.contains('@')) {
-            return unclear("Its password holds a character that programs read differently, such as @, / or #");
+        // Libraries disagree about which @ ends the password, so more than one could mean two different servers. What looks like the name of
+        // the database can then be a part of the password, so nobody may see it.
+        if front.matches('@').count() > 1 || tail.contains('@') {
+            let why = "Its password holds a character that programs read differently, such as @, / or #";
+            return Address { database: String::new(), ..unclear(why) };
         }
         let (user, hosts) = match front.split_once('@') {
             Some((who, hosts)) => (decode(who.split(':').next().unwrap_or("")).filter(|u| !u.is_empty()), hosts),
@@ -169,7 +171,7 @@ impl Address {
         };
         let mut at = match read_hosts(kind, looked_up, hosts) {
             Ok(at) => at,
-            Err(why) => return unclear(&why),
+            Err(why) => return Address { database: String::new(), ..unclear(&why) },
         };
 
         // What stands after the question mark can lead somewhere else than the host in front of it.
@@ -492,6 +494,12 @@ mod tests {
             "postgres://ann:s3cret@db.example/x",
             "postgres://ann:s3cret@${HOST}/x",
             "postgres://ann:s3cr@et@db.example/x",
+            "postgres://ann:pw/s3cret@db.example/x",
+            "postgres://ann:pw/s3cret/more@db.example:5432/x?sslmode=require",
+            "postgres://ann:pw?s3cret@db.example/x",
+            "postgres://ann:pw#s3cret@db.example/x",
+            "mysql://ann:p@pw/s3cret@db.example/x",
+            "mysql://ann:p@pw?s3cret@db.example/x",
             "sqlserver://db;user=ann;password=s3cret",
         ] {
             let a = Address::read(text).unwrap();

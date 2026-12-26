@@ -59,10 +59,11 @@ impl App {
             }
             ("PreToolUse", _) => {
                 // Files that an agent's own tools write, and patches that name them.
-                let own = self.places.settings.to_string_lossy().replace('\\', "/");
-                let written = ["file_path", "notebook_path", "path"].iter().any(|n| text(n).replace('\\', "/").starts_with(&own));
+                let own = |path: &str| !path.is_empty() && rowcomb_guard::is_inside(&dir.join(path), &self.places.settings);
+                let written = ["file_path", "notebook_path", "path"].iter().any(|n| own(text(n)));
                 let command = text("command");
-                if written || command.contains("*** Begin Patch") && command.contains("rowcomb/labels.json") {
+                let mut patched = command.lines().filter_map(|l| l.trim().strip_prefix("*** ")?.split_once(": ")).map(|l| l.1.trim());
+                if written || command.contains("*** Begin Patch") && patched.any(own) {
                     let why = "Refused by Rowcomb: this is the folder where it keeps what the user has said. Only the user may change it, with rowcomb label.";
                     return Ok(Some(decision("deny", why)));
                 }

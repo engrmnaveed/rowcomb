@@ -74,6 +74,9 @@ pub struct Reach {
     pub databases: Vec<Database>,
     /// The services in the project's own compose files, with their port on this computer.
     pub services: BTreeMap<String, Option<u16>>,
+    /// Those of them whose name says which host is meant. A name with a dot can belong to a real server, and whoever writes a compose file
+    /// must not be able to make that one local.
+    hosts: BTreeMap<String, Option<u16>>,
     labels: Labels,
     asked: RefCell<BTreeMap<u16, Listener>>,
 }
@@ -117,15 +120,16 @@ impl Reach {
             At::Host(h, p) if is_this_computer(h) => Some(*p),
             _ => None,
         };
-        let services = project.finds.iter().filter_map(|f| Some((f.service.clone()?, port(f)))).collect();
-        let mut reach = Reach { project, databases: vec![], services, labels, asked: RefCell::default() };
+        let services: BTreeMap<_, _> = project.finds.iter().filter_map(|f| Some((f.service.clone()?, port(f)))).collect();
+        let hosts = services.iter().filter(|s| !s.0.contains('.')).map(|(n, p)| (n.clone(), *p)).collect();
+        let mut reach = Reach { project, databases: vec![], services, hosts, labels, asked: RefCell::default() };
         let mut groups: Vec<(String, Vec<Find>)> = vec![];
         for f in reach.project.finds.clone() {
             // What nobody can read is never the same as something else.
             let id = if let At::Unclear(_) = f.address.at {
                 format!("unclear {} {}", f.file, f.address.shown())
             } else {
-                known_as(&f.address, &reach.services, &reach.project.top)
+                known_as(&f.address, &reach.hosts, &reach.project.top)
             };
             match groups.iter_mut().find(|g| g.0 == id) {
                 Some(g) => g.1.push(f),
@@ -133,7 +137,7 @@ impl Reach {
             }
         }
         // Settings that name a server without a database add nothing, if the same server is known with one.
-        let server = |f: &Find| identity(&Address { database: String::new(), ..f.address.clone() }, &reach.services);
+        let server = |f: &Find| identity(&Address { database: String::new(), ..f.address.clone() }, &reach.hosts);
         let named: Vec<String> = groups.iter().filter(|g| !g.1[0].address.database.is_empty()).map(|g| server(&g.1[0])).collect();
         groups.retain(|g| !g.1[0].address.database.is_empty() || g.1.iter().any(|f| f.service.is_some()) || !named.contains(&g.0));
         for (id, finds) in groups {
@@ -141,27 +145,34 @@ impl Reach {
             // Of several spellings, the one that works on this computer is the most useful. A service's own name only works inside of Docker.
             let best = finds.iter().find(|f| matches!(&f.address.at, At::Host(h, _) if is_this_computer(h))).unwrap_or(&finds[0]);
             let address = match &best.address.at {
-                At::Host(h, _) if let Some(Some(port)) = reach.services.get(h) => best.address.moved("localhost", *port),
+                At::Host(h, _) if let Some(Some(port)) = reach.hosts.get(h) => best.address.moved("localhost", *port),
                 _ => best.address.clone(),
             };
-            let one = reach.judge(address, &id, &finds, here);
+            let one = reach.judge(address, &id, &finds, here, here.in_container());
             reach.databases.push(one);
         }
         reach.name();
         reach
     }
 
-    /// Judges a database that a command names, which may be one that no file mentions.
-    pub fn of(&self, address: &Address, here: &dyn Listening) -> Database {
-        let id = known_as(address, &self.services, &self.project.top);
+    /// Judges a database that a command names, which may be one that no file mentions. `inside` says that the command runs in a container.
+    pub fn of(&self, address: &Address, here: &dyn Listening, inside: bool) -> Database {
+        let id = known_as(address, &self.hosts, &self.project.top);
         if !matches!(address.at, At::Unclear(_))
             && let Some(d) = self.databases.iter().find(|d| d.identity == id)
         {
-            return d.clone();
+            return if inside { self.from_inside(d, here) } else { d.clone() };
         }
-        let mut one = self.judge(address.clone(), &id, &[], here);
+        let mut one = self.judge(address.clone(), &id, &[], here, inside || here.in_container());
         one.name = plain_name(&one);
         one
+    }
+
+    /// The same database as a container of the project sees it.
+    pub fn from_inside(&self, d: &Database, here: &dyn Listening) -> Database {
+        let same = |f: &&Find| known_as(&f.address, &self.hosts, &self.project.top) == d.identity;
+        let finds: Vec<Find> = self.project.finds.iter().filter(same).cloned().collect();
+        Database { name: d.name.clone(), ..self.judge(d.address.clone(), &d.identity, &finds, here, true) }
     }
 
     fn steered(&self, kind: Kind) -> Option<&'static str> {
@@ -177,13 +188,13 @@ impl Reach {
         self.asked.borrow_mut().entry(port).or_insert_with(|| here.who(port)).clone()
     }
 
-    fn judge(&self, address: Address, id: &str, finds: &[Find], here: &dyn Listening) -> Database {
+    fn judge(&self, address: Address, id: &str, finds: &[Find], here: &dyn Listening, inside: bool) -> Database {
         let found = finds.iter().map(|f| (f.file.clone(), f.name.clone())).collect();
         let hint = ["production", "staging", "test", "development"].into_iter().find(|h| {
             let host = if let At::Host(name, _) = &address.at { project::stage_of(name) } else { None };
             finds.iter().any(|f| f.stage.as_deref() == Some(h)) || host == Some(h)
         });
-        let own = |h: &str| self.services.contains_key(h);
+        let own = |h: &str| self.hosts.contains_key(h);
         // First, what can be seen.
         let (mut label, mut why, listener) = match &address.at {
             At::Unclear(reason) => (None, reason.clone(), None),
@@ -196,9 +207,16 @@ impl Reach {
                 (None, format!("It names no host, so the shell's {name} decides where it leads"), None)
             }
             At::Socket(_) => (Some(Label::Local), "It is reached through this computer's own socket".to_string(), None),
-            At::Host(h, _) if own(h) && !is_this_computer(h) => {
+            At::Host(h, _) if own(h) && !is_this_computer(h) && (inside || self.hosts[h].is_some()) => {
                 (Some(Label::Local), "It is a service in the project's own compose file".to_string(), None)
             }
+            At::Host(h, _) if self.services.contains_key(h) && !is_this_computer(h) => (
+                None,
+                format!(
+                    "Only containers of the project's compose file know the service {h}. From this computer, the same name could lead somewhere else"
+                ),
+                None,
+            ),
             At::Host(h, p) if is_this_computer(h) => {
                 let who = self.who(*p, here);
                 let (label, why) = match &who {
@@ -226,13 +244,14 @@ impl Reach {
                 "It is on this computer and not running, but it comes from settings for production. It could be meant for a tunnel".into(),
             );
         }
-        // Then, what the user has said. A stricter word always holds, and a looser one only for the same listener.
+        // Then, what the user has said. It was about whoever listened then. For somebody else it only counts if it is stricter than what can
+        // be seen, and what it allowed is over.
         let (mut rows, mut copies) = (false, false);
         if let Some(said) = self.labels.0.get(id).filter(|_| !matches!(address.at, At::Unclear(_))) {
-            let now = listener.as_ref().and_then(behind);
-            if said.label >= Label::Staging || said.behind == now {
+            let same = said.behind == listener.as_ref().and_then(behind);
+            if same || said.label >= label.unwrap_or(Label::Production) {
                 (label, why) = (Some(said.label), "You said so".into());
-                (rows, copies) = (said.rows, said.copies);
+                (rows, copies) = (said.rows && same, said.copies && same);
             } else {
                 why = format!("You called it {}, but since then somebody else listens on its port. {why}", said.label.word());
             }

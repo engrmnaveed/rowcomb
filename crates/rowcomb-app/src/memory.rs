@@ -264,7 +264,8 @@ impl App {
         let start = Instant::now();
         // The start of the memory has to be before the first command, so that the changes can be seen from there.
         let kind = if self.store(d).start().is_some() { Kind::Command } else { Kind::Start };
-        let why = format!("Before: {}", crate::record::without_passwords(command).chars().take(120).collect::<String>());
+        // Agents can read this, so it doesn't hold the whole command. The record does, for the user.
+        let why = format!("Before: {}", crate::hide::in_short(command));
         Some(match self.take(d, kind, &why, false, &mut |_: &Table, _, _| {}) {
             Ok(c) => {
                 let out = c.left_out();

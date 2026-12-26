@@ -358,6 +358,11 @@ fn it_guards_its_own_controls() {
             "sed -i s/production/development/ \"$HOME/.config/rowcomb/labels.json\"",
             "cp x.json ~/.config/rowcomb/labels.json",
             "tee ~/.config/rowcomb/labels.json < x.json",
+            "cp x.json ~/.config/rowcomb/connections.json",
+            "cp x.json ~/.CONFIG/Rowcomb/LABELS.json",
+            "cp x.json ./home/../home/.config/rowcomb/connections.json",
+            "python3 -c \"open('/home/ann/.config/rowcomb/connections.json', 'w').write('{}')\"",
+            "node -e \"require('fs').writeFileSync(process.env.HOME + '/.config/rowcomb/connections.json', '{}')\"",
         ],
     );
     o.check(

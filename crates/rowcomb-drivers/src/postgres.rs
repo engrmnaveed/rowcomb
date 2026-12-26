@@ -27,6 +27,8 @@ pub struct Postgres {
 /// The names of the columns, and rows of values as text.
 type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
 
+const ONLY_READING: &str = "Only questions that read are answered here";
+
 /// A name in SQL, whatever it holds.
 pub fn name(n: &str) -> String {
     format!("\"{}\"", n.replace('"', "\"\""))
@@ -252,46 +254,27 @@ impl Postgres {
     /// - It runs in a transaction that can't write, and that is always taken back
     /// - It goes to the server as one single statement, so nothing can follow it
     /// - It becomes a cursor, which only a question can be, so `COPY … TO PROGRAM` and `SET` can't be asked at all
-    /// - A login with all rights gives most of them up first
+    /// - A login with all rights is another matter, see `ask_with_fewer_rights`
     pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         let question = question.trim().trim_end_matches(';').trim_end();
         if question.is_empty() {
             return Err("There is no question".into());
         }
         if self.all_rights {
-            let sql = "select string_agg(name, ', ') from (select extname::text name from pg_extension where extname in ('dblink', 'postgres_fdw', 'file_fdw', 'adminpack') \
-                union select lanname::text from pg_language where not lanpltrusted and lanname not in ('internal', 'c')) x";
-            let found: Option<String> = self.client.query_one(sql, &[]).map_err(|e| said(&e))?.get(0);
-            if let Some(found) = found {
-                return Err(format!(
-                    "This login may do everything, and this database has {found}, which can write past every protection. Use a login with fewer rights for questions"
-                ));
-            }
+            return self.ask_with_fewer_rights(question, limit);
         }
-        let give_up = self.all_rights && self.version >= 140_000;
         self.reading(|p| {
-            if give_up {
-                p.client.batch_execute("set local role pg_read_all_data").map_err(|e| said(&e))?;
-            }
             // These answer with text and can't be a cursor.
             let first = question.split_whitespace().next().unwrap_or("").to_lowercase();
             if first == "explain" || first == "show" {
-                let rows = p.client.query(question, &[]).map_err(|e| said(&e))?;
-                let columns: Vec<String> =
-                    rows.first().map(|r| r.columns().iter().map(|c| c.name().to_string()).collect()).unwrap_or_default();
-                let all = rows
-                    .iter()
-                    .take(limit)
-                    .map(|r| (0..r.len()).map(|i| r.try_get::<_, Option<String>>(i).unwrap_or(Some("…".into()))).collect())
-                    .collect();
-                return Ok(Rows { kinds: vec!["text".into(); columns.len()], columns, rows: all, more: rows.len() > limit });
+                return p.plain(question, limit);
             }
             let plan = p.client.prepare(question).map_err(|e| said(&e))?;
             let kinds = plan.columns().iter().map(|c| c.type_().name().to_string()).collect();
             let names: Vec<String> = plan.columns().iter().map(|c| c.name().to_string()).collect();
             p.client.execute(&format!("declare rowcomb no scroll cursor for {question}"), &[]).map_err(|e| match e.code() {
                 // The question itself is fine, or it couldn't have been prepared. It only isn't one.
-                Some(c) if c.code() == "42601" => "Only questions that read are answered here".into(),
+                Some(c) if c.code() == "42601" => ONLY_READING.into(),
                 _ => said(&e),
             })?;
             let (_, mut rows) = p.texts(&format!("fetch forward {} from rowcomb", limit + 1))?;
@@ -299,6 +282,90 @@ impl Postgres {
             rows.truncate(limit);
             Ok(Rows { columns: names, kinds, rows, more })
         })
+    }
+
+    /// For `show` and `explain`, which can't be a cursor.
+    fn plain(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        // This refuses several statements in one text.
+        self.client.prepare(question).map_err(|e| said(&e))?;
+        let (columns, mut rows) = self.texts(question)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok(Rows { kinds: vec!["text".into(); columns.len()], columns, rows, more })
+    }
+
+    /// A login with all rights could do more than read even in a transaction that can't write, for example keep the server's log for ever or
+    /// read its files. Giving the rights up with `set role` isn't enough, because a question can take them back. So it runs in a function
+    /// that belongs to somebody who may only read, and there PostgreSQL lets nobody change the role. The function is never final.
+    fn ask_with_fewer_rights(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        const LESS: &str = "Use a login with fewer rights for questions";
+        if self.version < 140_000 {
+            return Err(format!("This login may do everything, and PostgreSQL can only give that up since version 14. {LESS}"));
+        }
+        let sql = "select string_agg(name, ', ') from (select extname::text name from pg_extension where extname in ('dblink', 'postgres_fdw', 'file_fdw', 'adminpack') \
+            union select lanname::text from pg_language where not lanpltrusted and lanname not in ('internal', 'c')) x";
+        let found: Option<String> = self.client.query_one(sql, &[]).map_err(|e| said(&e))?.get(0);
+        if let Some(found) = found {
+            return Err(format!(
+                "This login may do everything, and this database has {found}, which can write past every protection. {LESS}"
+            ));
+        }
+        let first = question.split_whitespace().next().unwrap_or("").to_lowercase();
+        let down = "set local role pg_read_all_data";
+        // First only its shape. This also makes sure that it is one single statement.
+        let shape = self.reading(|p| {
+            p.client.batch_execute(down).map_err(|e| said(&e))?;
+            if first == "show" {
+                return p.plain(question, limit).map(Err);
+            }
+            let plan = p.client.prepare(question).map_err(|e| said(&e))?;
+            Ok(Ok(plan.columns().iter().map(|c| (c.name().to_string(), c.type_().name().to_string())).collect::<Vec<_>>()))
+        })?;
+        let shape = match shape {
+            Ok(shape) => shape,
+            Err(done) => return Ok(done),
+        };
+        let (language, body) = if first == "explain" {
+            let each = "return next array[r.\"QUERY PLAN\"::text]";
+            ("plpgsql", format!("declare r record; begin for r in execute {} loop {each}; end loop; end", text(question)))
+        } else {
+            // As the server itself would write each value.
+            let one = |(i, (_, kind)): (usize, &(String, String))| match kind.as_str() {
+                "bool" => format!("case when c{i} then 't' when not c{i} then 'f' end"),
+                "bpchar" => format!("case when c{i} is not null then format('%s', c{i}) end"),
+                _ => format!("c{i}::text"),
+            };
+            let values: Vec<String> = shape.iter().enumerate().map(one).collect();
+            let names: Vec<String> = (0..shape.len()).map(|i| format!("c{i}")).collect();
+            let names = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
+            // The question can end with a comment, so the bracket stands on a line of its own.
+            ("sql", format!("select array[{}]::text[] from (\n{question}\n) x{names} limit {}", values.join(", "), limit + 1))
+        };
+        let make = format!(
+            "begin transaction read write; set local statement_timeout = {}; set local check_function_bodies = off;
+             create function pg_temp.rowcomb_question() returns setof text[] language {language} security definer as {};
+             alter function pg_temp.rowcomb_question() owner to pg_read_all_data; set transaction read only; {down}",
+            self.patience,
+            text(&body)
+        );
+        let done = self
+            .client
+            .batch_execute(&make)
+            .map_err(|e| format!("This login may do everything, and couldn't give that up. {LESS}. {}", said(&e)))
+            .and_then(|_| {
+                self.client.query("select * from pg_temp.rowcomb_question()", &[]).map_err(|e| match e.code() {
+                    Some(c) if c.code() == "42601" => ONLY_READING.into(),
+                    _ => said(&e),
+                })
+            });
+        self.client.batch_execute("rollback").map_err(|e| said(&e))?;
+        let mut rows: Vec<Vec<Option<String>>> = done?.iter().map(|r| r.get(0)).collect();
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let (columns, kinds) = shape.into_iter().unzip();
+        // `show` and `explain` only give text.
+        let kinds = if first == "explain" { vec!["text".into()] } else { kinds };
+        Ok(Rows { columns, kinds, rows, more })
     }
 }
 

@@ -205,17 +205,7 @@ impl Walk<'_> {
 
     fn path(&self, word: &str, around: &Around) -> PathBuf {
         let joined = around.dir.join(self.word(word, around));
-        // `a/../b` without asking the disk, because the file may not exist yet.
-        joined.components().fold(PathBuf::new(), |mut p, c| {
-            match c {
-                std::path::Component::ParentDir => {
-                    p.pop();
-                }
-                std::path::Component::CurDir => {}
-                c => p.push(c),
-            }
-            p
-        })
+        without_dots(&joined)
     }
 
     fn hit(&mut self, what: impl Into<String>, aim: Aim, around: &Around) {
@@ -920,16 +910,48 @@ impl Walk<'_> {
         });
         let near = |w: &str| {
             let path = self.path(w.split_once('=').map_or(w, |p| p.1), around);
-            path.starts_with(&self.own.settings)
+            is_inside(&path, &self.own.settings)
                 || path.components().count() > 1
                     && self.own.settings.starts_with(&path)
                     && c.words.first().is_some_and(|p| ["rm", "mv", "shred"].contains(&plain_name(p).as_str()))
         };
         let written = c.output_files.iter().any(|w| near(w));
-        if written || !looks && c.words.iter().skip(1).any(|w| near(w) || w.contains("rowcomb/labels.json")) {
+        // A program can bring the path in its own text, as `python -c` does.
+        let settings = plain_text(&self.own.settings);
+        let names = |w: &str| {
+            let w = plain_text(Path::new(w));
+            ["rowcomb/labels.json", "rowcomb/connections.json", settings.as_str()].iter().any(|n| w.contains(n))
+        };
+        if written || !looks && c.words.iter().skip(1).any(|w| near(w) || names(w)) {
             self.found.own = Some("this command works on the folder where Rowcomb keeps what the user has said.".into());
         }
     }
+}
+
+/// A path as text, in one spelling. On most Macs and on Windows, `A` and `a` are the same file.
+fn plain_text(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+/// Whether a path is this folder or something in it, however it is written.
+pub fn is_inside(path: &Path, folder: &Path) -> bool {
+    let real = |p: &Path| PathBuf::from(plain_text(&plain_path(p)));
+    // With a link in front of `..`, the two ways to read a path differ.
+    [without_dots(path), path.to_path_buf()].iter().any(|p| real(p).starts_with(real(folder)))
+}
+
+/// `a/../b` without asking the disk, because the file may not exist yet.
+fn without_dots(p: &Path) -> PathBuf {
+    p.components().fold(PathBuf::new(), |mut p, c| {
+        match c {
+            std::path::Component::ParentDir => {
+                p.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => p.push(c),
+        }
+        p
+    })
 }
 
 /// A path without `.` and `..`, and with its links followed as far as it exists.
@@ -988,7 +1010,7 @@ impl Hit {
     /// Every database that this command could land on.
     pub fn lands(&self, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
         let a = &self.around;
-        let on = |address: &Address| vec![Landing::On(Box::new(reach.of(address, here)))];
+        let on = |address: &Address| vec![Landing::On(Box::new(reach.of(address, here, a.container.is_some())))];
         // An address in the command counts, whoever brings the other settings.
         if let Aim::Address(text) = &self.aim {
             let text = self.shell(text, reach);
@@ -1013,7 +1035,7 @@ impl Hit {
             let known: Vec<_> = known.filter(|(_, f)| gone.iter().any(|g| covers(&plain_path(g), f))).collect();
             // One that no setting names is a database all the same.
             let others = gone.iter().filter(|g| is_sqlite(g) && !known.iter().any(|(_, f)| *f == plain_path(g)));
-            let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here))));
+            let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here, false))));
             return known.iter().map(|(d, _)| Landing::On(Box::new((*d).clone()))).chain(others).collect();
         }
         if let Some(why) = &a.elsewhere {
@@ -1022,7 +1044,7 @@ impl Hit {
         match &self.aim {
             Aim::Volumes => {
                 let is_own = |found: &(String, String)| found.1.strip_prefix("services.").is_some_and(|s| reach.services.contains_key(s));
-                let own = reach.databases.iter().filter(|d| d.found.iter().any(is_own)).cloned();
+                let own = reach.databases.iter().filter(|d| d.found.iter().any(is_own)).map(|d| reach.from_inside(d, here));
                 let all: Vec<_> = own.map(|d| Landing::On(Box::new(d))).collect();
                 // They are on this computer, whatever their label says about where they lead.
                 all.into_iter().filter(|l| matches!(l, Landing::On(d) if d.label.is_some())).collect()
@@ -1065,7 +1087,7 @@ impl Hit {
             if let Some(c) = &a.container {
                 let known = c.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
                 return match known {
-                    Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here)))],
+                    Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true)))],
                     None => vec![Landing::Container(c.clone())],
                 };
             }
@@ -1084,7 +1106,11 @@ impl Hit {
             let database = if database.is_empty() { set(names).unwrap_or_default() } else { database.to_string() };
             // PostgreSQL's own socket has a port too, and what listens there is worth a look.
             let host = if port.is_some() { "localhost" } else { host };
-            return vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, host, port.as_deref(), &database, None, None), here)))];
+            return vec![Landing::On(Box::new(reach.of(
+                &Address::from_parts(kind, host, port.as_deref(), &database, None, None),
+                here,
+                false,
+            )))];
         };
         if a.container.is_some() && rowcomb_reach::address::is_this_computer(&host) && host != "host.docker.internal" {
             return vec![Landing::Container(a.container.clone().unwrap())];
@@ -1097,7 +1123,7 @@ impl Hit {
         let address = Address::from_parts(kind, &host, port.as_deref(), database, None, None);
         match &address.at {
             At::Unclear(why) => vec![Landing::Hidden(format!("{why}."))],
-            _ => vec![Landing::On(Box::new(reach.of(&address, here)))],
+            _ => vec![Landing::On(Box::new(reach.of(&address, here, a.container.is_some())))],
         }
     }
 
@@ -1182,7 +1208,7 @@ impl Hit {
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
         for address in found {
-            let d = reach.of(&address, here);
+            let d = reach.of(&address, here, a.container.is_some());
             if !seen.contains(&d.identity) {
                 seen.push(d.identity.clone());
                 lands.push(match &d.address.at {
