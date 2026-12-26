@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL on this computer. The other databases, and servers on other computers, come next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL. The other databases come next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -58,7 +58,7 @@ These hold as well, and get their test with the part they belong to:
 | Label | You | An agent that looks | An agent's destructive command | Checkpoints |
 |---|---|---|---|---|
 | **local** | Everything | Structure and rows | Runs after a checkpoint | Yes, by themselves |
-| **development,** on another computer | Everything | Structure and rows | Runs after a checkpoint, if they are on | After one question, with size and time |
+| **development,** on another computer | Everything | Structure and rows | Runs after a checkpoint, if they are on | After one question, which says how much is copied |
 | **staging** | Look and ask | Structure and rows | You are asked. Where the agent can't ask, it is refused | No |
 | **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
 | **no label** | As production | As production | As production | No |
@@ -141,13 +141,25 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 
 **Who opened the page decides what it shows.** A link that a person got in a terminal shows rows of production, after a warning. Any other link shows them only if the user has allowed rows.
 
+## Servers on other computers
+
+**Nothing is sent before the server has proved its name.** Its certificate must be valid, made for this name, and signed by somebody whom this computer trusts, or whom the address names with `sslrootcert`. Settings that ask for less, such as `sslmode=require` or `sslmode=disable`, change nothing about that.
+
+- **A server that can't prove it is refused,** with the reason. `rowcomb trust <database>` shows the certificate's fingerprint, and from then on exactly this certificate is accepted for this server. The next one is refused again
+- **A server without encryption is refused as well,** until the user has said with the same command that they know
+- **Through `ssh`:** `rowcomb connect <name> <address> --ssh <server>` uses the user's own `ssh`, with its keys, names and known servers. `ssh -W` hands over a single connection, so no port stays open, and it ends when Rowcomb does. Behind the tunnel, encryption is used if the server offers it, and no certificate is asked for, because `ssh` has proved where the way leads
+- **No project can start `ssh`.** Only a database that the user has added by hand has a tunnel
+- **Only a person can add a database, remove it, or accept a certificate**
+
+[One test](../crates/rowcomb-drivers/tests/servers.rs) shows a real server's refused and accepted certificates, and [another](../crates/rowcomb-app/tests/servers.rs) goes through a real SSH server. What isn't there yet: certificates that a client shows, and an `ssh` that has to ask for something.
+
 ## Where things live
 
 | What | Where |
 |---|---|
 | A password from a project's file | Stays there |
-| A password typed into Rowcomb | The system's keychain. On a server without one, in memory only |
-| Labels, and what the user allowed | Rowcomb's own settings folder |
+| A password typed into Rowcomb | The system's keychain: on macOS and Windows directly, on Linux through `secret-tool`. Where there is none, nowhere, and `PGPASSWORD` can stand in |
+| Labels, databases added by hand without their password, accepted certificates, and what the user allowed | Rowcomb's own settings folder |
 | Checkpoints and the record | Rowcomb's own state folder, readable by the user only. They hold data as plainly as the development database does |
 | In the project | Nothing |
 

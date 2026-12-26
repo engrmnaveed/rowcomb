@@ -1,8 +1,8 @@
 //! Random changes on a real PostgreSQL. What changed and what a roll back must bring back is known from the server's own programs,
 //! `psql` and `pg_dump`, and never from Rowcomb.
-use rowcomb_drivers::postgres::Postgres;
+use rowcomb_drivers::{Way, postgres::Postgres};
 use rowcomb_memory::{Changes, Kind, Store, What};
-use rowcomb_reach::{address::Address, text::Vars};
+use rowcomb_reach::address::Address;
 use rowcomb_testing::Container;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,7 +78,7 @@ impl Orchard<'_> {
     }
     fn open(&self) -> Postgres {
         let a = Address::read(&format!("postgres://postgres@localhost:{}/{}", self.c.port, self.name)).unwrap();
-        Postgres::connect(&a, &Vars::new()).unwrap()
+        Postgres::connect(&a, &Way::default()).unwrap()
     }
     /// The structure and the counters, from `pg_dump`.
     fn structure(&self) -> String {

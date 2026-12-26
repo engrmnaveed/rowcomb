@@ -2,12 +2,15 @@
 //!
 //! Everything here answers with data and with words for people. It must never know whether a terminal, a page or an agent asked,
 //! except where only a person may decide. Then it has to be told that a person is there.
+pub mod connections;
 pub mod data;
 pub mod guard;
 pub mod labels;
 pub mod list;
 pub mod memory;
 pub mod record;
+mod tunnel;
+mod vault;
 
 use rowcomb_drivers::postgres::Postgres;
 pub use rowcomb_drivers::{Table, Window};
@@ -41,13 +44,15 @@ pub struct Places {
     pub settings: PathBuf,
     /// What Rowcomb has collected: checkpoints and the record.
     pub state: PathBuf,
+    /// Everything is in one folder of its own, for a trial or a test. The system's keychain is left alone then.
+    pub trial: bool,
 }
 impl Places {
     /// `ROWCOMB_HOME` puts everything into one folder. Tests need that.
     pub fn from(shell: &Vars) -> Result<Places> {
         let var = |n: &str| shell.get(n).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
         if let Some(home) = var("ROWCOMB_HOME") {
-            return Ok(Places { settings: home.join("settings"), state: home.join("state") });
+            return Ok(Places { settings: home.join("settings"), state: home.join("state"), trial: true });
         }
         let home = var("HOME").or(var("USERPROFILE"));
         let place = |given: &str, windows: &str, own: &str| {
@@ -59,6 +64,7 @@ impl Places {
         Ok(Places {
             settings: place("XDG_CONFIG_HOME", "APPDATA", ".config")?,
             state: place("XDG_STATE_HOME", "LOCALAPPDATA", ".local/state")?,
+            trial: false,
         })
     }
     pub fn labels(&self) -> PathBuf {
@@ -76,7 +82,7 @@ pub struct App {
     pub patience: Duration,
     found: Mutex<Option<(Instant, Vec<Database>)>>,
     /// Connections that nobody uses right now, by the identity of their database.
-    idle: Mutex<BTreeMap<String, Vec<(Instant, Postgres)>>>,
+    idle: Mutex<BTreeMap<String, Vec<(Instant, Line)>>>,
 }
 
 /// A short name for a longer text, for files.
@@ -84,31 +90,37 @@ pub fn short_name(text: &str) -> String {
     rowcomb_memory::name_of(text.as_bytes())
 }
 
+/// A connection, and the tunnel that it goes through.
+pub(crate) struct Line {
+    db: Postgres,
+    _tunnel: Option<tunnel::Tunnel>,
+}
+
 /// A connection that goes back to the others when it isn't needed any more.
 pub struct Open<'a> {
     app: &'a App,
     identity: String,
-    db: Option<Postgres>,
+    line: Option<Line>,
 }
 impl std::ops::Deref for Open<'_> {
     type Target = Postgres;
     fn deref(&self) -> &Postgres {
-        self.db.as_ref().unwrap()
+        &self.line.as_ref().unwrap().db
     }
 }
 impl std::ops::DerefMut for Open<'_> {
     fn deref_mut(&mut self) -> &mut Postgres {
-        self.db.as_mut().unwrap()
+        &mut self.line.as_mut().unwrap().db
     }
 }
 impl Drop for Open<'_> {
     fn drop(&mut self) {
-        let db = self.db.take().filter(|d| !d.is_closed());
-        if let (Some(db), Ok(mut idle)) = (db, self.app.idle.lock()) {
+        let line = self.line.take().filter(|l| !l.db.is_closed());
+        if let (Some(line), Ok(mut idle)) = (line, self.app.idle.lock()) {
             let same = idle.entry(self.identity.clone()).or_default();
             same.retain(|c| c.0.elapsed() < Duration::from_secs(60));
             if same.len() < 3 {
-                same.push((Instant::now(), db));
+                same.push((Instant::now(), line));
             }
         }
     }
@@ -146,7 +158,7 @@ impl App {
     }
 
     pub fn reach(&self) -> Result<Reach> {
-        Ok(Reach::look(&self.folder, &self.shell, self.labels()?, &*self.here))
+        Ok(Reach::look(&self.folder, &self.shell, self.labels()?, &self.added()?, &*self.here))
     }
 
     /// The database that a word means: its name, or its address as `rowcomb list` shows it.

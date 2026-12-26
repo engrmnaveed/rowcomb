@@ -1,0 +1,243 @@
+//! Databases that the user has added by hand, and servers whose certificate they have accepted.
+use crate::{
+    Answer, App, Result, VERSION,
+    labels::{Person, confirm},
+    list::describe,
+    tunnel::is_server,
+    vault,
+};
+use rowcomb_drivers::Refused;
+use rowcomb_reach::{
+    Added, Database,
+    address::{Address, At, Kind, is_this_computer},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Connection {
+    name: String,
+    /// The top of the project that it belongs to.
+    folder: String,
+    /// Without a password.
+    address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ssh: Option<String>,
+}
+
+/// What the user has accepted for one server.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Trusted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+    /// It offers no encryption, and the user knows.
+    #[serde(default)]
+    pub unencrypted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct All {
+    version: u32,
+    connections: Vec<Connection>,
+    trusted: BTreeMap<String, Trusted>,
+}
+
+/// Only a person in their own terminal, because the next command goes where this says.
+fn only_a_person(command: &str) -> String {
+    format!("Only a person can do this, in their own terminal: {command}")
+}
+
+impl App {
+    fn connections(&self) -> Result<All> {
+        let file = self.places.settings.join("connections.json");
+        match fs::read(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(All { version: 1, connections: vec![], trusted: BTreeMap::new() }),
+            Err(e) => Err(format!("{} can't be read: {e}", file.display())),
+            Ok(text) => match serde_json::from_slice::<All>(&text) {
+                Ok(all) if all.version == 1 => Ok(all),
+                Ok(_) => Err(format!("{} was written by another version of Rowcomb", file.display())),
+                Err(e) => Err(format!("{} can't be read: {e}", file.display())),
+            },
+        }
+    }
+    fn write_connections(&self, all: &All) -> Result<()> {
+        let dir = &self.places.settings;
+        let next = dir.join(format!(".connections-{}", std::process::id()));
+        fs::create_dir_all(dir)
+            .and_then(|_| fs::write(&next, serde_json::to_string_pretty(all)? + "\n"))
+            .and_then(|_| fs::rename(&next, dir.join("connections.json")))
+            .map_err(|e| format!("This can't be saved: {e}"))
+    }
+    fn top(&self) -> String {
+        rowcomb_reach::project::top_of(&self.folder).to_string_lossy().into_owned()
+    }
+
+    /// The connections of this project, for finding databases.
+    pub(crate) fn added(&self) -> Result<Vec<Added>> {
+        let top = self.top();
+        let of = |c: Connection| {
+            let a = Address::read(&c.address)?;
+            Some(Added {
+                name: c.name,
+                address: match c.ssh {
+                    Some(s) => a.behind(&s),
+                    None => a,
+                },
+            })
+        };
+        Ok(self.connections()?.connections.into_iter().filter(|c| Path::new(&c.folder) == Path::new(&top)).filter_map(of).collect())
+    }
+
+    /// Which server an address means, for what was accepted. The database on it makes no difference.
+    fn server(a: &Address) -> String {
+        match &a.at {
+            At::Host(h, p) => format!("{h}:{p}"),
+            At::Behind { ssh, host, port } => format!("{host}:{port} through {ssh}"),
+            _ => String::new(),
+        }
+    }
+    pub(crate) fn trusted(&self, a: &Address) -> Result<Trusted> {
+        Ok(self.connections()?.trusted.get(&Self::server(a)).cloned().unwrap_or_default())
+    }
+    pub(crate) fn account(d: &Database) -> String {
+        format!("{} {}", d.identity, d.address.user.as_deref().unwrap_or(""))
+    }
+
+    pub fn connect(&self, name: &str, address: &str, ssh: Option<&str>, person: &mut dyn Person) -> Result<Answer> {
+        let command = format!("rowcomb connect {name} <address>");
+        if !person.is_there() {
+            return Err(only_a_person(&command));
+        }
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c)) || name.starts_with('-') {
+            return Err("A name can have letters, digits, and - _ .".into());
+        }
+        let a =
+            Address::read(address).ok_or("This is no address of a database. It looks like postgres://ann@db.orchard.example/orchard")?;
+        match &a.at {
+            At::Unclear(why) => return Err(format!("It isn't clear where this leads. {why}")),
+            At::Host(h, _) if h.contains(|c: char| c.is_whitespace() || c.is_control()) => {
+                return Err("Its host is no name of a server".into());
+            }
+            At::Host(..) => {}
+            _ if ssh.is_some() => {
+                return Err("Through ssh, the address needs a host. If the database runs on that server itself, it is localhost".into());
+            }
+            _ => {}
+        }
+        if let Some(s) = ssh.filter(|s| !is_server(s)) {
+            return Err(format!("\"{s}\" is no name of a server for ssh"));
+        }
+        let plain = a.without_password().ok_or("Put the password in front of the host, or leave it out, and Rowcomb asks for it")?;
+        let mut all = self.connections()?;
+        if self.reach()?.databases.iter().any(|d| d.name == name) {
+            return Err(format!(
+                "{name} is the name of another database here. Take another one, or remove it first: rowcomb disconnect {name}"
+            ));
+        }
+        let one = Connection { name: name.into(), folder: self.top(), address: plain.whole.reveal().into(), ssh: ssh.map(String::from) };
+        all.connections.push(one);
+        let given = a.login().1;
+        let password = match given {
+            Some(p) => Some(p),
+            None if a.kind == Kind::Sqlite => None,
+            None => {
+                let who = a.user.clone().map_or(String::new(), |u| format!(" of {u}"));
+                person
+                    .secret(&format!("Password{who} for {} (Enter if there is none): ", a.shown()))
+                    .filter(|p| !p.is_empty())
+                    .map(rowcomb_reach::address::Secret::new)
+            }
+        };
+        self.write_connections(&all)?;
+        let d = self.fresh(name)?;
+        let kept = match &password {
+            Some(p) => vault::set(&self.places, &Self::account(&d), p).err(),
+            None => None,
+        };
+        self.note("connected", Some(name), None, &d.address.shown());
+        let mut text = format!(
+            "{name} is added. {}",
+            if d.label.is_none() {
+                format!("It has no label, so it is treated as production. To say what it is: rowcomb label {name} staging")
+            } else {
+                format!("It is {}", d.label.map_or("", |l| l.word()))
+            }
+        );
+        if let Some(why) = &kept {
+            text += &format!("\n{why}");
+        } else if a.kind == Kind::Postgres {
+            // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
+            match self.open(&d) {
+                Ok(_) => text += "\nIt can be opened.",
+                Err(why) => text += &format!("\n{why}"),
+            }
+        }
+        Ok(Answer { json: json!({"version": VERSION, "database": describe(&d)}), text })
+    }
+
+    pub fn disconnect(&self, name: &str, person: &mut dyn Person) -> Result<Answer> {
+        let d = self.database(name)?;
+        let mut all = self.connections()?;
+        let (top, before) = (self.top(), all.connections.len());
+        all.connections.retain(|c| !(c.name == name && c.folder == top));
+        if all.connections.len() == before {
+            return Err(format!("{name} comes from the project's own files, and wasn't added by hand"));
+        }
+        confirm(
+            person,
+            &format!("Remove {name} at {}, and its password. The database itself isn't touched.", d.address.shown()),
+            &d,
+            &format!("rowcomb disconnect {name}"),
+        )?;
+        vault::remove(&self.places, &Self::account(&d));
+        self.write_connections(&all)?;
+        self.note("disconnected", Some(name), None, "");
+        Ok(Answer { json: json!({"version": VERSION, "removed": name}), text: format!("{name} is removed") })
+    }
+
+    /// Accepts the certificate that a server shows now, or that it has none.
+    pub fn trust(&self, name: &str, person: &mut dyn Person) -> Result<Answer> {
+        let d = self.fresh(name)?;
+        let command = format!("rowcomb trust {name}");
+        if !person.is_there() {
+            return Err(only_a_person(&command));
+        }
+        if !matches!(&d.address.at, At::Host(h, _) if !is_this_computer(h)) {
+            return Err(format!("{name} is reached without a certificate of its own, so there is nothing to accept"));
+        }
+        let (refused, why) = self.try_out(&d);
+        let (what, now) = match refused {
+            None if why.is_none() => {
+                return Ok(Answer {
+                    json: json!({"version": VERSION, "database": name, "accepted": false}),
+                    text: format!("The certificate of {name} is fine, and nothing has to be accepted"),
+                });
+            }
+            None => return Err(why.unwrap_or_default()),
+            Some(Refused::Certificate { why, print }) => (
+                format!(
+                    "{} shows this certificate, and Rowcomb refuses it. {why}.\n  SHA-256 {print}\nCompare it with what the server's owner says. From now on only this one is accepted for this server.",
+                    Self::server(&d.address)
+                ),
+                Trusted { certificate: Some(print), unencrypted: false },
+            ),
+            Some(Refused::Unencrypted) => (
+                format!(
+                    "{} offers no encryption. Everybody on the way can read and change what is sent, also the password.",
+                    Self::server(&d.address)
+                ),
+                Trusted { certificate: None, unencrypted: true },
+            ),
+        };
+        confirm(person, &what, &d, &command)?;
+        let mut all = self.connections()?;
+        self.note("trusted", Some(name), None, now.certificate.as_deref().unwrap_or("no encryption"));
+        all.trusted.insert(Self::server(&d.address), now);
+        self.write_connections(&all)?;
+        Ok(Answer {
+            json: json!({"version": VERSION, "database": name, "accepted": true}),
+            text: format!("Accepted, for {}", Self::server(&d.address)),
+        })
+    }
+}

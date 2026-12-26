@@ -35,7 +35,7 @@ impl Orchard {
     }
     fn look_with(&self, here: &Ports, shell: &[(&str, &str)], labels: Labels) -> Reach {
         let shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Reach::look(self.0.path(), &shell, labels, here)
+        Reach::look(self.0.path(), &shell, labels, &[], here)
     }
 }
 
@@ -240,7 +240,7 @@ fn what_the_user_says_counts_until_somebody_else_listens() {
     let node = || Listener::Unknown("node".into());
     let first = o.look(&Ports(vec![(5433, node())]));
     let id = |r: &Reach, shown: &str| r.databases.iter().find(|d| d.address.shown().contains(shown)).unwrap().identity.clone();
-    let said = |label, behind: Option<&str>| Said { label, rows: false, behind: behind.map(String::from) };
+    let said = |label, behind: Option<&str>| Said { label, rows: false, copies: false, behind: behind.map(String::from) };
     let labels = Labels(BTreeMap::from([
         (id(&first, "localhost"), said(Label::Development, Some("unknown node"))),
         (id(&first, "db.orchard"), said(Label::Staging, None)),

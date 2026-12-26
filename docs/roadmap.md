@@ -56,10 +56,10 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 
 | Piece | Proof |
 |---|---|
-| **4.1** Connections added by hand, with encryption and a checked certificate | A wrong or expired certificate is refused |
-| **4.2** Tunnels through the user's own `ssh` | Against a real SSH server in a container |
-| **4.3** Passwords in the system's keychain | They are in no file, answer or log. Tests never touch a person's own keychain |
-| **4.4** Production: a marked frame, and structure only for agents | No command and no request from the page gets rows for an agent without the user's word |
+| **4.1** (done) Connections added by hand, with encryption and a checked certificate | A wrong or expired certificate is refused |
+| **4.2** (done) Tunnels through the user's own `ssh` | Against a real SSH server in a container |
+| **4.3** (done) Passwords in the system's keychain | They are in no file, answer or log. Tests never touch a person's own keychain |
+| **4.4** (done) Production: a marked frame, and structure only for agents | No command and no request from the page gets rows for an agent without the user's word |
 
 ## The first release
 

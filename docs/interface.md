@@ -1,6 +1,6 @@
 # Rowcomb interface
 
-*December 27, 2026. For PostgreSQL on this computer, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
+*December 27, 2026. For PostgreSQL, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
 
 ## The commands
 
@@ -19,7 +19,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
 | `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
-**Only for the user, in their own terminal:** `rowcomb label`, `rowcomb allow-rows`, `rowcomb rollback` and `rowcomb forget`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
+**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb rollback` and `rowcomb forget`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
 
 ### What every answer keeps to
 

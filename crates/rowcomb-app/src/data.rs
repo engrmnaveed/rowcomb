@@ -1,7 +1,11 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
-use crate::{Answer, App, Open, Result, VERSION, columns, list::describe, record::ago};
-use rowcomb_drivers::{Rows, Table, Window, postgres::Postgres};
-use rowcomb_reach::{Database, address::Kind, labels::Label};
+use crate::{Answer, App, Line, Open, Result, VERSION, columns, list::describe, record::ago, tunnel::Tunnel, vault};
+use rowcomb_drivers::{Refused, Rows, Table, Way, Window, postgres::Postgres};
+use rowcomb_reach::{
+    Database,
+    address::{At, Kind},
+    labels::Label,
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -29,17 +33,59 @@ impl App {
     }
 
     pub fn open(&self, d: &Database) -> Result<Open<'_>> {
-        let open = |db| Open { app: self, identity: d.identity.clone(), db: Some(db) };
+        let open = |line| Open { app: self, identity: d.identity.clone(), line: Some(line) };
         if let Ok(mut idle) = self.idle.lock()
-            && let Some((when, db)) = idle.get_mut(&d.identity).and_then(Vec::pop)
+            && let Some((when, line)) = idle.get_mut(&d.identity).and_then(Vec::pop)
             && when.elapsed() < Duration::from_secs(60)
-            && !db.is_closed()
+            && !line.db.is_closed()
         {
-            return Ok(open(db));
+            return Ok(open(line));
         }
-        match d.address.kind {
-            Kind::Postgres => Postgres::connect(&d.address, &self.shell).map(open).map_err(|e| format!("{} can't be opened. {e}", d.name)),
-            kind => Err(format!("Rowcomb can't open {} yet, only PostgreSQL", kind.word())),
+        let mut way = Way { shell: self.shell.clone(), folder: crate::top_of(&self.folder), ..Way::default() };
+        self.new_line(d, &mut way).map(open).map_err(|why| {
+            let refused = way.refused.lock().is_ok_and(|r| r.is_some());
+            let more = if refused {
+                format!(".\nIf you know that this is right, say so in your own terminal: rowcomb trust {}", d.name)
+            } else {
+                String::new()
+            };
+            format!("{} can't be opened. {}{more}", d.name, why.trim_end_matches('.'))
+        })
+    }
+
+    /// Tries to connect, and returns what was wrong with the server's encryption, and what was wrong at all.
+    pub(crate) fn try_out(&self, d: &Database) -> (Option<Refused>, Option<String>) {
+        let mut way = Way { shell: self.shell.clone(), folder: crate::top_of(&self.folder), ..Way::default() };
+        let why = self.new_line(d, &mut way).err();
+        let refused = way.refused.lock().ok().and_then(|r| r.clone());
+        (refused, why)
+    }
+
+    fn new_line(&self, d: &Database, way: &mut Way) -> Result<Line> {
+        if d.address.kind != Kind::Postgres {
+            return Err(format!("Rowcomb can't open {} yet, only PostgreSQL", d.address.kind.word()));
+        }
+        // A password that the address holds counts more, and then the keychain isn't asked at all.
+        if d.added && d.address.login().1.is_none() {
+            way.password = vault::get(&self.places, &App::account(d));
+        }
+        let mut tunnel = None;
+        match &d.address.at {
+            At::Behind { ssh, host, port } => {
+                let t = Tunnel::open(ssh, host, *port, &self.shell)?;
+                (way.at, way.safe) = (Some(t.at), true);
+                tunnel = Some((t, ssh));
+            }
+            At::Host(..) => {
+                let trusted = self.trusted(&d.address)?;
+                (way.certificate, way.unencrypted) = (trusted.certificate, trusted.unencrypted);
+            }
+            _ => {}
+        }
+        match Postgres::connect(&d.address, way) {
+            Ok(db) => Ok(Line { db, _tunnel: tunnel.map(|t| t.0) }),
+            // What went wrong in the tunnel says more than that the connection broke.
+            Err(why) => Err(tunnel.and_then(|(t, ssh)| t.complaint(ssh)).unwrap_or(why)),
         }
     }
 

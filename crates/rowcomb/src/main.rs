@@ -36,6 +36,9 @@ Without a command, it opens its page in your browser. In the same way:
 
 Only for you, in your own terminal:
 
+  connect <name> <address>        Add a database by hand. --ssh <server> goes through your own ssh
+  disconnect <database>           Remove one that you added
+  trust <database>                Accept a certificate that this computer doesn't know, after a look at it
   label <database> <label>        Say what a database is: development, staging, production or none
   allow-rows <database> [no]      Let agents see rows of a production database
   rollback <database> [table]     Put back what changed. --since <checkpoint>
@@ -61,6 +64,12 @@ impl Person for Terminal {
         let mut typed = String::new();
         std::io::stdin().lock().read_line(&mut typed).ok()?;
         Some(typed)
+    }
+    fn secret(&mut self, question: &str) -> Option<String> {
+        if self.is_there() { rpassword::prompt_password(question).ok() } else { None }
+    }
+    fn is_there(&self) -> bool {
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
     }
 }
 
@@ -195,7 +204,7 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
                             eprint!("\r\x1b[K{} of {all}: {}", i + 1, t.name);
                         }
                     };
-                    let done = app().and_then(|a| a.checkpoint(d, w.has("--large"), &mut news));
+                    let done = app().and_then(|a| a.checkpoint(d, w.has("--large"), &mut Terminal, &mut news));
                     if std::io::stderr().is_terminal() {
                         eprint!("\r\x1b[K");
                     }
@@ -231,6 +240,21 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
                     "Say which database, and what it is: rowcomb label <database> <development, staging, production or none>".into()
                 );
             }
+        },
+        "connect" => {
+            let w = read(&["--ssh"], &[])?;
+            let [n, a] = w.words.as_slice() else {
+                return Err("Give it a name and an address: rowcomb connect orchard postgres://ann@db.orchard.example/orchard".into());
+            };
+            app().and_then(|x| x.connect(n, a, w.get("--ssh"), &mut Terminal))
+        }
+        "disconnect" => match rest {
+            [d] => app().and_then(|a| a.disconnect(d, &mut Terminal)),
+            _ => return Err("Say which database: rowcomb disconnect <database>".into()),
+        },
+        "trust" => match rest {
+            [d] => app().and_then(|a| a.trust(d, &mut Terminal)),
+            _ => return Err("Say which database: rowcomb trust <database>".into()),
         },
         "allow-rows" => match rest {
             [d] => app().and_then(|a| a.allow_rows(d, true, &mut Terminal)),

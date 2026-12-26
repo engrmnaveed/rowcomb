@@ -13,6 +13,11 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 step "Tests, and the rules of the architecture"
 # One failure must not hide the others.
 cargo test --workspace --locked --no-fail-fast
+# Only where nobody's own passwords are. GitHub throws its machines away. On Linux there is no desktop, so there is no keychain either.
+if [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(uname)" != Linux ]; then
+  step "The system's keychain"
+  cargo test --locked -p rowcomb-app --lib -- --ignored with_a_keychain
+fi
 step "The page"
 # The built page is in the repository, so that nobody needs Node.js to build Rowcomb. It has to be what its source says.
 if command -v npm >/dev/null; then

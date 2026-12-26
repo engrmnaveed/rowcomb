@@ -1,6 +1,6 @@
 //! Against a real PostgreSQL in a container.
-use rowcomb_drivers::{Table, Window, postgres::Postgres};
-use rowcomb_reach::{address::Address, text::Vars};
+use rowcomb_drivers::{Table, Way, Window, postgres::Postgres};
+use rowcomb_reach::address::Address;
 use rowcomb_testing::Container;
 
 const ORCHARD: &str = "
@@ -16,7 +16,7 @@ const ORCHARD: &str = "
 
 fn open(c: &Container, user: &str) -> Postgres {
     let a = Address::read(&format!("postgres://{user}@localhost:{}/orchard_dev?schema=public", c.port)).unwrap();
-    Postgres::connect(&a, &Vars::new()).unwrap()
+    Postgres::connect(&a, &Way::default()).unwrap()
 }
 fn orchard() -> Container {
     let c = Container::postgres("orchard_dev", &[]);

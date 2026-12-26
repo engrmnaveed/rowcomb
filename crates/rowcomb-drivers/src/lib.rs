@@ -4,11 +4,48 @@
 //! the database itself, not by a look at the text.
 pub mod lines;
 pub mod postgres;
+pub mod tls;
 
 use serde::{Deserialize, Serialize};
 
 /// What went wrong, as a sentence for people. It never holds a password.
 pub type Result<T> = std::result::Result<T, String>;
+
+/// What it takes to connect, besides the address.
+#[derive(Clone, Default)]
+pub struct Way {
+    /// The user's own settings, such as `PGPASSWORD`.
+    pub shell: rowcomb_reach::text::Vars,
+    /// The project's folder, for files that an address names.
+    pub folder: std::path::PathBuf,
+    /// From the keychain.
+    pub password: Option<rowcomb_reach::address::Secret>,
+    /// Where to connect, in place of asking which computer has this name. The certificate must be made for the name all the same.
+    pub at: Option<std::net::SocketAddr>,
+    /// It goes through a tunnel, so it is encrypted already.
+    pub safe: bool,
+    /// The one certificate that the user has accepted for this server.
+    pub certificate: Option<String>,
+    /// The user has accepted that this server offers no encryption.
+    pub unencrypted: bool,
+    /// Why the server was refused, if it was because of its encryption.
+    pub refused: std::sync::Arc<std::sync::Mutex<Option<Refused>>>,
+}
+impl Way {
+    pub(crate) fn any_certificate(&self) -> bool {
+        self.safe || self.unencrypted
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    /// The reason is a sentence for people, and the other its fingerprint.
+    Certificate {
+        why: String,
+        print: String,
+    },
+    Unencrypted,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {

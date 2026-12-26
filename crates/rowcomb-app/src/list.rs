@@ -13,6 +13,7 @@ pub fn describe(d: &Database) -> Value {
         "treated_as_production": d.is_production(),
         "why": d.why,
         "hint": d.hint,
+        "added": d.added,
         "found": d.found.iter().map(|(file, name)| json!({"file": file, "name": name})).collect::<Vec<_>>(),
     })
 }

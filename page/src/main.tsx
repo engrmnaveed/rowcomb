@@ -37,6 +37,7 @@ function StartTab() {
           ))}
         </tbody>
       </table>
+      <p class="quiet">To add another one, in your own terminal: <code>rowcomb connect {"<name> <address>"}</code>. With <code>--ssh {"<server>"}</code> it goes through your own ssh.</p>
       <p class="quiet keys"><Key k="↑ ↓" /> move <Key k="Enter" /> open <Key k="Ctrl+Shift+A" /> find any action</p>
     </div>
   );

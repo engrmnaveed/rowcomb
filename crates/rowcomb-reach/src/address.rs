@@ -89,6 +89,12 @@ pub enum At {
     /// A socket in the file system, or the one that the database's own library picks when the address names no host.
     Socket(String),
     Host(String, u16),
+    /// Through a server that the user reaches with `ssh`. The host is a name on that server's side.
+    Behind {
+        ssh: String,
+        host: String,
+        port: u16,
+    },
     /// The text doesn't say it with certainty. The reason is a sentence for people.
     Unclear(String),
 }
@@ -238,6 +244,41 @@ impl Address {
         (self.user.clone(), password.filter(|p| !p.is_empty()).map(Secret))
     }
 
+    /// The same address as seen from a server that is reached with `ssh`.
+    pub fn behind(self, ssh: &str) -> Address {
+        match self.at {
+            At::Host(host, port) => Address { at: At::Behind { ssh: ssh.into(), host, port }, ..self },
+            _ => self,
+        }
+    }
+
+    /// The same address without its password. `None` if one stands at a place where it can't be taken out for certain.
+    pub fn without_password(&self) -> Option<Address> {
+        let whole = self.whole.reveal();
+        let lower = whole.to_ascii_lowercase();
+        if ["password=", "pwd=", "pass=", "passwd="].iter().any(|p| lower.contains(p)) {
+            return None;
+        }
+        let plain = match whole.split_once("://") {
+            Some((scheme, rest)) => {
+                let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+                let (front, more) = rest.split_at(end);
+                match front.rsplit_once('@') {
+                    Some((who, host)) => format!("{scheme}://{}@{host}{more}", who.split(':').next().unwrap_or("")),
+                    None => whole.to_string(),
+                }
+            }
+            None => whole.to_string(),
+        };
+        Some(Address { whole: Secret::new(plain), ..self.clone() }).filter(|a| a.login().1.is_none())
+    }
+
+    /// One of the settings after the question mark, such as `sslrootcert`.
+    pub fn setting(&self, name: &str) -> Option<String> {
+        let query = self.whole.reveal().split_once('?')?.1.split('#').next()?;
+        query.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == name).and_then(|p| decode(p.1)).filter(|v| !v.is_empty())
+    }
+
     /// The same database under another host, for a service that only Docker knows by its name.
     pub fn moved(&self, host: &str, port: u16) -> Address {
         let (user, password) = self.login();
@@ -254,6 +295,7 @@ impl Address {
             At::Socket(path) => format!("{}://{path}{name}", self.kind.word()),
             At::Host(h, p) if h.contains(':') => format!("{}://[{h}]:{p}{name}", self.kind.word()),
             At::Host(h, p) => format!("{}://{h}:{p}{name}", self.kind.word()),
+            At::Behind { ssh, host, port } => format!("{}://{host}:{port}{name} through {ssh}", self.kind.word()),
             At::Unclear(_) => format!("{}://…{name}", self.kind.word()),
         }
     }

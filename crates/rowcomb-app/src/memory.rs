@@ -22,6 +22,10 @@ impl App {
             return Err(format!("Rowcomb can't remember {} yet, only PostgreSQL", d.address.kind.word()));
         }
         match d.label {
+            Some(Label::Local | Label::Development) if d.is_elsewhere() && !d.copies => Err(format!(
+                "{0} is on another computer, and a checkpoint copies its rows to this one. To turn that on, the user takes the first one in their own terminal: rowcomb checkpoint {0}",
+                d.name
+            )),
             Some(Label::Local | Label::Development) => Ok(()),
             Some(l) => {
                 Err(format!("{} is labelled {}. Checkpoints and rolling back are for local and development databases", d.name, l.word()))
@@ -40,8 +44,24 @@ impl App {
         Ok(c)
     }
 
-    pub fn checkpoint(&self, name: &str, large: bool, news: rowcomb_memory::News) -> Result<Answer> {
-        let d = self.database(name)?;
+    pub fn checkpoint(&self, name: &str, large: bool, person: &mut dyn Person, news: rowcomb_memory::News) -> Result<Answer> {
+        let mut d = self.fresh(name)?;
+        if d.label == Some(Label::Development) && d.is_elsewhere() && !d.copies && person.is_there() {
+            let bytes: i64 = self.open(&d)?.tables()?.iter().map(|t| t.bytes).sum();
+            let what = format!(
+                "{} is on another computer, at {}. A checkpoint copies its rows to this one, about {} of them, and keeps them until they are pushed out by newer ones.\nFrom now on Rowcomb takes them by itself, before an agent begins to work and before a command that destroys something.",
+                d.name,
+                d.address.shown(),
+                size(bytes)
+            );
+            confirm(person, &what, &d, &format!("rowcomb checkpoint {name}"))?;
+            let mut labels = self.labels()?;
+            if let Some(said) = labels.0.get_mut(&d.identity) {
+                said.copies = true;
+            }
+            labels.write(&self.places.labels()).map_err(|e| format!("This can't be saved: {e}"))?;
+            d = self.fresh(name)?;
+        }
         let start = Instant::now();
         let c = self.take(&d, Kind::Start, "By hand", large, news)?;
         let skipped: Vec<String> = c.tables.iter().filter(|t| t.file.is_none()).map(|t| t.table.shown()).collect();
