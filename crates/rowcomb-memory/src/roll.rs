@@ -53,7 +53,15 @@ impl Store {
         match done {
             Ok(changes) => db.finish().map(|_| Done { changes, before }),
             Err(why) => {
+                let half = db.is_half_done();
                 db.rest()?;
+                if half {
+                    let why = why.trim_end_matches(", so nothing was rolled back");
+                    return Err(format!(
+                        "{why}. This is left half done, because the database makes some steps final at once. The way back to how it was before is the checkpoint {}",
+                        before.id
+                    ));
+                }
                 Err(why)
             }
         }

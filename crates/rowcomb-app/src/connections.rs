@@ -166,7 +166,7 @@ impl App {
         );
         if let Some(why) = &kept {
             text += &format!("\n{why}");
-        } else if a.kind == Kind::Postgres {
+        } else if [Kind::Postgres, Kind::MySql].contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
                 Ok(_) => text += "\nIt can be opened.",

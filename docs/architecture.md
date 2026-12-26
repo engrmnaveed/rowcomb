@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL and SQLite. The other databases come next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL, SQLite, MySQL and MariaDB. Redis comes next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -63,7 +63,7 @@ These hold as well, and get their test with the part they belong to:
 | **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
 | **no label** | As production | As production | As production | No |
 
-**A checkpoint before a destructive command** is only possible for PostgreSQL and SQLite so far. On another local database the command simply runs, and the agent isn't told that a copy exists.
+**A checkpoint before a destructive command** is possible for PostgreSQL, SQLite, MySQL and MariaDB so far. On another local database the command simply runs, and the agent isn't told that a copy exists.
 
 - **A label is made stricter on the page** with one key, and **loosened only in the user's own terminal** with `rowcomb label <database> <label>`. The guard refuses that command when an agent runs it
 - A name such as `.env.production`, or "staging" in an address, is shown as a hint. It never loosens anything
@@ -134,6 +134,15 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **A deleted file can be put back,** because the guard knows that `rm dev.db`, `git clean -fdx` and an overwritten file destroy a database
 - **What changed** is found by reading everything, unless the file is the same as before
 - **Structure is rolled back in the same single step as rows.** Not covered are full-text indexes and other virtual tables. A full-text index that belongs to a table is built again from it
+
+### MySQL and MariaDB
+
+- **We speak their protocol ourselves.** It answers in text, which is what the memory needs, and so a server can be held to exactly one certificate. We never tell it that we could send files or several statements at once, so no server and no question can make us do that
+- **Reading only:** the server first only reads a question, on its own and as a part of another question. Only something that has rows to give and can stand there passes, which leaves out every statement that does something, calls a procedure or writes a file. It then runs in a transaction that can't write. [A test](../crates/rowcomb-drivers/tests/mysql.rs) tries 58 ways past it, as `root` and as an ordinary login. What isn't kept back: `load_file()`, with which a login that has the right to can read files of the server
+- **Rows are rolled back in one step, structure isn't.** These servers make every change of structure final at once. So Rowcomb says before it starts that such a roll back can be left half done, and if that happens, it names the checkpoint from just before. The same goes for tables with triggers, because a trigger can only be switched off by removing it, and for old kinds of tables such as MyISAM
+- **What changed** is found by reading everything, because these servers can't tell which rows are new
+- **Times of the type `timestamp` are shown in UTC** in tables and changes, and as the server likes in the answer to a question
+- **Not covered:** rights, partitions as something of their own, MariaDB's sequences, and tables without a key can only be rolled back as a whole
 
 ## The page, and how its port is protected
 

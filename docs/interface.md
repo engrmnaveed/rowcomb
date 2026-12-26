@@ -1,6 +1,6 @@
 # Rowcomb interface
 
-*December 27, 2026. For PostgreSQL and SQLite, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
+*December 27, 2026. For PostgreSQL, SQLite, MySQL and MariaDB, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
 
 ## The commands
 

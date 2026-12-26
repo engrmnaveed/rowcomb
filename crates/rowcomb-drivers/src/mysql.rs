@@ -1,0 +1,421 @@
+//! MySQL and MariaDB.
+//!
+//! Times of the type `timestamp` are shown in UTC, because the server would show them in the zone of the session otherwise, where one hour
+//! exists twice each year.
+mod memory;
+mod protocol;
+
+use crate::{Column, Driver, Link, Object, Result, Rows, Table, Way, Window};
+use protocol::{Cell, Line, Told};
+use rowcomb_reach::address::Address;
+use std::time::Duration;
+
+pub struct Mysql {
+    line: Line,
+    /// The database that all of this is about.
+    db: String,
+    maria: bool,
+    /// Something was made final although the whole isn't done.
+    half: bool,
+    /// Counters that wait until everything else is final, because setting them would make it so.
+    counters: Vec<crate::Counter>,
+    /// How long a question may take.
+    pub patience: Duration,
+}
+
+pub(crate) fn name(n: &str) -> String {
+    format!("`{}`", n.replace('`', "``"))
+}
+/// Text in a statement. Backslashes count, because our sessions say so.
+pub(crate) fn text(t: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'\''];
+    for b in t {
+        match b {
+            0 => out.extend_from_slice(b"\\0"),
+            b'\'' | b'\\' => out.extend_from_slice(&[b'\\', *b]),
+            b => out.push(*b),
+        }
+    }
+    out.push(b'\'');
+    out
+}
+fn quoted(t: &str) -> String {
+    String::from_utf8_lossy(&text(t.as_bytes())).into_owned()
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// Columns that hold bytes and no text. They are shown as `\x` and the bytes.
+pub(crate) fn is_binary(kind: &str) -> bool {
+    let first = kind.split(['(', ' ']).next().unwrap_or("");
+    first.ends_with("blob")
+        || ["binary", "varbinary", "vector", "geometry", "point", "linestring", "polygon", "geometrycollection", "geomcollection"]
+            .contains(&first)
+        || first.starts_with("multi")
+}
+/// How a value stands in a statement.
+pub(crate) fn literal(value: &[u8], kind: &str) -> Vec<u8> {
+    if let Some(bytes) = value.strip_prefix(b"\\x").filter(|h| is_binary(kind) && h.iter().all(u8::is_ascii_hexdigit)) {
+        return [b"x'", bytes, b"'"].concat();
+    }
+    // As text, `5` would mean the bits of the letter 5.
+    if kind.starts_with("bit") && !value.is_empty() && value.iter().all(u8::is_ascii_digit) {
+        return value.to_vec();
+    }
+    text(value)
+}
+fn shown(v: Cell, binary: bool) -> Option<String> {
+    v.map(|v| if binary { format!("\\x{}", hex(v)) } else { String::from_utf8_lossy(v).into_owned() })
+}
+
+impl Mysql {
+    pub fn connect(address: &Address, way: &Way) -> Result<Mysql> {
+        let (user, password) = address.login();
+        let set = |n: &str| way.shell.get(n).filter(|v| !v.is_empty()).cloned();
+        let user = user.or_else(|| set("USER")).or_else(|| set("USERNAME")).unwrap_or("root".into());
+        let password =
+            password.or_else(|| way.password.clone()).map(|p| p.reveal().to_string()).or_else(|| set("MYSQL_PWD")).unwrap_or_default();
+        if address.database.is_empty() {
+            return Err("The address names no database".into());
+        }
+        let line = Line::connect(address, way, &user, &password, &address.database)?;
+        let maria = line.version.contains("MariaDB");
+        let mut db = Mysql { line, db: address.database.clone(), maria, half: false, counters: vec![], patience: Duration::from_secs(30) };
+        db.settle()?;
+        Ok(db)
+    }
+
+    /// Brings the session into the state that everything here counts on.
+    fn settle(&mut self) -> Result<()> {
+        self.line.patience(Duration::from_secs(600));
+        self.run("set names utf8mb4")?;
+        self.run("set session sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO,ALLOW_INVALID_DATES', time_zone = '+00:00', lock_wait_timeout = 10, innodb_lock_wait_timeout = 10")?;
+        if !self.maria {
+            // Otherwise the server tells what it knew yesterday. Old ones don't know this setting, and have no such memory.
+            let _ = self.run("set session information_schema_stats_expiry = 0");
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, sql: &str) -> Result<()> {
+        self.line.ask(sql, &mut |_, _| Ok(())).map(|_| ())
+    }
+    /// Our own questions, with every value as text.
+    fn texts(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>> {
+        let mut all = vec![];
+        self.line.ask(sql, &mut |_, row| {
+            all.push(row.iter().map(|v| shown(*v, false)).collect());
+            Ok(())
+        })?;
+        Ok(all)
+    }
+    fn full(&self, t: &str) -> String {
+        format!("{}.{}", name(&self.db), name(t))
+    }
+
+    pub fn tables(&mut self) -> Result<Vec<Table>> {
+        let db = quoted(&self.db);
+        let of = |r: &[Option<String>], i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+        let columns = self.texts(&format!(
+            "select table_name, column_name, column_type, is_nullable, column_default, extra from information_schema.columns where table_schema = {db} order by table_name, ordinal_position"
+        ))?;
+        let keys = self.texts(&format!(
+            "select table_name, column_name from information_schema.statistics where table_schema = {db} and index_name = 'PRIMARY' order by table_name, seq_in_index"
+        ))?;
+        let links = self.texts(&format!(
+            "select table_name, constraint_name, column_name, referenced_table_name, referenced_column_name from information_schema.key_column_usage \
+             where table_schema = {db} and referenced_table_name is not null order by table_name, constraint_name, ordinal_position"
+        ))?;
+        let list = self.texts(&format!(
+            "select table_name, table_type, table_rows, coalesce(data_length, 0) + coalesce(index_length, 0) from information_schema.tables where table_schema = {db} order by table_name"
+        ))?;
+        let mut all = vec![];
+        for t in &list {
+            let n = of(t, 0);
+            let mut own: Vec<(String, Link)> = vec![];
+            for l in links.iter().filter(|l| of(l, 0) == n) {
+                if own.last().is_none_or(|x| x.0 != of(l, 1)) {
+                    own.push((of(l, 1), Link { columns: vec![], to: of(l, 3), to_columns: vec![] }));
+                }
+                if let Some((_, link)) = own.last_mut() {
+                    link.columns.push(of(l, 2));
+                    link.to_columns.push(of(l, 4));
+                }
+            }
+            let column = |c: &Vec<Option<String>>| {
+                let extra = of(c, 5).to_uppercase();
+                let generated = extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED") || extra.contains("PERSISTENT");
+                Column {
+                    name: of(c, 1),
+                    kind: of(c, 2),
+                    nullable: of(c, 3) == "YES",
+                    default: c.get(4).cloned().flatten().filter(|d| d != "NULL"),
+                    generated,
+                }
+            };
+            let kind = match of(t, 1).as_str() {
+                "BASE TABLE" => "table",
+                "SEQUENCE" => "sequence",
+                _ => "view",
+            };
+            if kind == "sequence" {
+                continue;
+            }
+            all.push(Table {
+                schema: String::new(),
+                kind: kind.into(),
+                columns: columns.iter().filter(|c| of(c, 0) == n).map(column).collect(),
+                key: keys.iter().filter(|k| of(k, 0) == n).map(|k| of(k, 1)).collect(),
+                links: own.into_iter().map(|l| l.1).collect(),
+                rows: of(t, 2).parse().ok().filter(|_| kind == "table"),
+                bytes: of(t, 3).parse().unwrap_or(0),
+                name: n,
+            });
+        }
+        Ok(all)
+    }
+
+    /// Everything that can be made again. Indexes, checks and links are a part of their table here.
+    pub fn objects(&mut self) -> Result<Vec<Object>> {
+        let db = quoted(&self.db);
+        let mut all = vec![];
+        let list = self.texts(&format!(
+            "select table_name, table_type from information_schema.tables where table_schema = {db} order by table_type, table_name"
+        ))?;
+        for t in &list {
+            let (Some(n), Some(kind)) = (&t[0], &t[1]) else { continue };
+            let is_table = kind == "BASE TABLE";
+            if !is_table && kind != "VIEW" {
+                continue;
+            }
+            let sql = self.texts(&format!("show create {} {}", if is_table { "table" } else { "view" }, self.full(n)))?;
+            let mut sql = sql.first().and_then(|r| r.get(1).cloned().flatten()).unwrap_or_default();
+            if is_table && let Some(i) = sql.rfind("\n) ").and_then(|end| sql[end..].find(" AUTO_INCREMENT=").map(|i| end + i)) {
+                // The counter is kept on its own.
+                let end = sql[i + 1..].find(' ').map_or(sql.len(), |e| i + 1 + e);
+                sql.replace_range(i..end, "");
+            }
+            all.push(Object { kind: if is_table { "table" } else { "view" }.into(), name: name(n), of: None, sql });
+        }
+        // Whatever holds statements was made under rules that say how to read them.
+        let with_mode = |mode: &Option<String>, sql: &Option<String>| {
+            format!("/* {} */ {}", mode.as_deref().unwrap_or(""), sql.as_deref().unwrap_or(""))
+        };
+        for r in self.texts(&format!(
+            "select routine_type, routine_name from information_schema.routines where routine_schema = {db} order by 1, 2"
+        ))? {
+            let (Some(kind), Some(n)) = (&r[0], &r[1]) else { continue };
+            let found = self.texts(&format!("show create {kind} {}", self.full(n)))?;
+            let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
+            all.push(Object { kind: kind.to_lowercase(), name: name(n), of: None, sql });
+        }
+        for r in self.texts(&format!("select trigger_name, event_object_table from information_schema.triggers where trigger_schema = {db} order by event_object_table, action_timing, event_manipulation, action_order"))? {
+            let (Some(n), Some(t)) = (&r[0], &r[1]) else { continue };
+            let found = self.texts(&format!("show create trigger {}", self.full(n)))?;
+            let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
+            all.push(Object { kind: "trigger".into(), name: name(n), of: Some(name(t)), sql });
+        }
+        for r in self.texts(&format!("select event_name from information_schema.events where event_schema = {db} order by 1"))? {
+            let Some(n) = &r[0] else { continue };
+            let found = self.texts(&format!("show create event {}", self.full(n)))?;
+            let sql = found.first().map(|f| with_mode(&f[1], &f[3])).unwrap_or_default();
+            all.push(Object { kind: "event".into(), name: name(n), of: None, sql });
+        }
+        Ok(all)
+    }
+
+    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("", |x| x.kind.as_str());
+        let from = self.full(&t.name);
+        // Nothing names a row of a table without a key, so only its place can be counted.
+        let by_place = t.key.is_empty();
+        let mut wanted: Vec<String> = vec![];
+        if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
+            let like = quoted(&format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+            let any: Vec<_> = t
+                .columns
+                .iter()
+                .filter(|c| !is_binary(&c.kind))
+                .map(|c| format!("convert({} using utf8mb4) like {like}", name(&c.name)))
+                .collect();
+            wanted.push(if any.is_empty() { "false".into() } else { format!("({})", any.join(" or ")) });
+        }
+        let condition = |wanted: &[String]| if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
+        let down = if w.back { "desc" } else { "asc" };
+        let mut order: Vec<String> = t.key.iter().map(|k| format!("{} {down}", name(k))).collect();
+        let (mut skip, mut limit) = (0u64, w.limit as u64 + 1);
+        if let Some((column, falling)) = &w.sort {
+            if !t.columns.iter().any(|c| c.name == *column) {
+                return Err(format!("{} has no column {column}", t.name));
+            }
+            order.insert(0, format!("{} {}", name(column), if *falling != w.back { "desc" } else { "asc" }));
+            skip = w.after.first().and_then(|n| n.parse().ok()).unwrap_or(0);
+        } else if by_place {
+            let at: Option<u64> = w.after.first().and_then(|n| n.parse().ok());
+            if w.back {
+                let end = match at {
+                    Some(n) => n.saturating_sub(1),
+                    None => self
+                        .texts(&format!("select count(*) from {from}{}", condition(&wanted)))?
+                        .first()
+                        .and_then(|r| r[0].as_ref()?.parse().ok())
+                        .unwrap_or(0),
+                };
+                skip = end.saturating_sub(w.limit as u64);
+                limit = end - skip;
+            } else {
+                skip = at.unwrap_or(0);
+            }
+        } else if !w.after.is_empty() {
+            if w.after.len() != t.key.len() {
+                return Err(format!("The key of {} has {} parts", t.name, t.key.len()));
+            }
+            let values: Vec<String> =
+                t.key.iter().zip(&w.after).map(|(k, v)| String::from_utf8_lossy(&literal(v.as_bytes(), kind(k))).into_owned()).collect();
+            let up = if w.back { "<" } else { ">" };
+            // The server uses its index for this form, and not for `(a, b) > (1, 2)`.
+            let steps: Vec<String> = (0..values.len())
+                .map(|i| {
+                    let same = (0..i).map(|j| format!("{} = {}", name(&t.key[j]), values[j]));
+                    format!("({})", same.chain([format!("{} {up} {}", name(&t.key[i]), values[i])]).collect::<Vec<_>>().join(" and "))
+                })
+                .collect();
+            wanted.push(format!("{} {up}= {}", name(&t.key[0]), values[0]));
+            wanted.push(format!("({})", steps.join(" or ")));
+        }
+        let columns: Vec<String> =
+            t.columns.iter().map(|c| if c.kind.starts_with("bit") { format!("{} + 0", name(&c.name)) } else { name(&c.name) }).collect();
+        let order = if order.is_empty() { String::new() } else { format!(" order by {}", order.join(", ")) };
+        let sql = format!("select {} from {from}{}{order} limit {limit} offset {skip}", columns.join(", "), condition(&wanted));
+        let binary: Vec<bool> = t.columns.iter().map(|c| is_binary(&c.kind)).collect();
+        let mut rows: Vec<Vec<Option<String>>> = vec![];
+        self.limited(|m| {
+            m.line.ask(&sql, &mut |_, row| {
+                let mut one: Vec<Option<String>> = row.iter().zip(&binary).map(|(v, b)| shown(*v, *b)).collect();
+                if by_place {
+                    one.push(Some((skip + rows.len() as u64 + 1).to_string()));
+                }
+                rows.push(one);
+                Ok(())
+            })
+        })?;
+        let from_place = by_place && w.back && w.sort.is_none();
+        let more = if from_place { skip > 0 } else { rows.len() > w.limit };
+        rows.truncate(w.limit);
+        if w.back && !from_place {
+            rows.reverse();
+        }
+        Ok(Rows {
+            columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+            kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
+            rows,
+            more,
+        })
+    }
+
+    /// Does something that may take too long.
+    fn limited<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let most = self.patience.as_millis();
+        self.run(&if self.maria {
+            format!("set session max_statement_time = {}", most as f64 / 1000.0)
+        } else {
+            format!("set session max_execution_time = {most}")
+        })?;
+        // If the server doesn't stop by itself, we stop listening.
+        self.line.patience(self.patience + Duration::from_secs(5));
+        let done = f(self);
+        self.line.patience(Duration::from_secs(600));
+        if !self.line.is_broken() {
+            self.run(if self.maria { "set session max_statement_time = 0" } else { "set session max_execution_time = 0" })?;
+        }
+        done.map_err(|e| if e.contains("(3024)") || e.contains("(1969)") { "It took too long and was stopped".into() } else { e })
+    }
+
+    /// One question by somebody else. The server keeps it from writing:
+    ///
+    /// - First it only reads the statement. One that has no rows to give isn't a question
+    /// - Then it reads it once more as a part of another question. Only something that can stand there passes, and that is never a
+    ///   statement that does something, calls a procedure or writes a file
+    /// - It runs in a transaction that can't write, and that is always taken back
+    /// - We never tell the server that we could send several statements at once
+    /// - Afterwards the session forgets everything
+    pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        let question = question.trim().trim_end_matches(';').trim_end();
+        if question.is_empty() {
+            return Err("There is no question".into());
+        }
+        let only = "Only questions that read are answered here";
+        // Functions that somebody has added to the server itself can do anything. Whoever may see this list may often call them.
+        if let Ok(own) = self.texts("select name from mysql.func")
+            && let Some(n) = own.first().and_then(|r| r[0].clone())
+        {
+            return Err(format!(
+                "This server has a function that was added to it, {n}, which can do anything. Use another server for questions"
+            ));
+        }
+        let first = question.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
+        // These can't be a part of a question, and all of them only read.
+        let tells = ["show", "explain", "describe", "desc"].contains(&first.as_str());
+        if !tells {
+            match self.line.read_only_check(question) {
+                Ok(0) => return Err(only.into()),
+                Err((_, why)) => return Err(why),
+                Ok(_) => {}
+            }
+            match self.line.read_only_check(&format!("select 1 from (\n{question}\n) as rowcomb_question")) {
+                // Two columns with one name are fine in an answer, and only not in the middle of a question.
+                Ok(_) | Err((1060, _)) => {}
+                Err(_) => return Err(only.into()),
+            }
+        }
+        let done = self.limited(|m| {
+            // As the server's owner has set it up, so that the answer is the one that others get.
+            m.run(&format!("set session sql_mode = @@global.sql_mode, time_zone = @@global.time_zone, sql_select_limit = {}", limit + 1))?;
+            m.run("start transaction read only")?;
+            let mut rows = vec![];
+            let told: Vec<Told> = m.line.ask(question, &mut |told, row| {
+                if rows.len() <= limit {
+                    rows.push(row.iter().zip(told).map(|(v, t)| shown(*v, t.binary)).collect());
+                }
+                Ok(())
+            })?;
+            let more = rows.len() > limit;
+            rows.truncate(limit);
+            Ok(Rows {
+                columns: told.iter().map(|t| t.name.clone()).collect(),
+                kinds: told.iter().map(|t| t.kind.to_string()).collect(),
+                rows,
+                more,
+            })
+        });
+        if !self.line.is_broken() {
+            self.run("rollback")?;
+            self.line.reset()?;
+            self.settle()?;
+        }
+        done
+    }
+}
+
+impl Driver for Mysql {
+    fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        Mysql::rows(self, t, w)
+    }
+    fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        Mysql::ask(self, question, limit)
+    }
+    fn pulse(&mut self) -> Result<String> {
+        let own = if self.maria {
+            "'Handler_write', 'Handler_update', 'Handler_delete'"
+        } else {
+            "'Innodb_rows_inserted', 'Innodb_rows_updated', 'Innodb_rows_deleted'"
+        };
+        let sql = format!(
+            "show global status where variable_name in ({own}, 'Com_create_table', 'Com_drop_table', 'Com_alter_table', 'Com_truncate', 'Com_rename_table', 'Com_drop_db')"
+        );
+        Ok(self.texts(&sql)?.iter().map(|r| r[1].clone().unwrap_or_default()).collect::<Vec<_>>().join(" "))
+    }
+    fn is_closed(&self) -> bool {
+        self.line.is_broken()
+    }
+}

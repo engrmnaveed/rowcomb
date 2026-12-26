@@ -9,7 +9,11 @@ use rowcomb_reach::{
     address::{Address, At, is_this_computer},
     text::Vars,
 };
-use std::{path::Path, time::Duration};
+use std::{
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    time::Duration,
+};
 
 pub struct Postgres {
     pub(crate) client: Client,
@@ -72,11 +76,13 @@ impl Postgres {
         let (host, port) = match &address.at {
             At::Host(h, p) if is_this_computer(h) => {
                 // `localhost` can be two addresses, and a server may listen on only one of them.
-                if h == "localhost" {
-                    c.host("127.0.0.1").host("::1").port(*p).port(*p)
-                } else {
-                    c.host(h).port(*p)
+                // The one that answers counts. With both, a wrong password at the first would be reported as nobody at the second.
+                let answers = |ip: &str| {
+                    ip.parse().is_ok_and(|ip| TcpStream::connect_timeout(&SocketAddr::new(ip, *p), Duration::from_secs(5)).is_ok())
                 };
+                let place =
+                    if h == "localhost" { ["127.0.0.1", "::1"].into_iter().find(|ip| answers(ip)).unwrap_or("127.0.0.1") } else { h };
+                c.host(place).port(*p);
                 (h.clone(), *p)
             }
             At::Host(h, p) => {

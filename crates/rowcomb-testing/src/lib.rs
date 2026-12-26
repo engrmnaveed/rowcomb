@@ -98,4 +98,37 @@ impl Container {
     pub fn psql(&self, database: &str, sql: &str) -> String {
         self.run(&["psql", "-h", "127.0.0.1", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", "-qAtX", "-c", sql])
     }
+
+    /// MySQL or MariaDB with an empty database. The login is `root` with the password `s3cret`.
+    pub fn mysql(image: &str, database: &str, options: &[&str]) -> Container {
+        let named = format!("MYSQL_DATABASE={database}");
+        let own = ["--memory", "1g", "-e", "MYSQL_ROOT_PASSWORD=s3cret", "-e", &named, "-e", "MARIADB_AUTO_UPGRADE=0"];
+        // It is thrown away, so it doesn't have to survive anything.
+        let quick = ["--innodb-flush-log-at-trx-commit=0", "--innodb-doublewrite=0", "--skip-log-bin", "--innodb-buffer-pool-size=128M"];
+        let c = Container::start("mysql", image, 3306, &[&own[..], options].concat(), &quick);
+        // While it sets itself up, it doesn't listen on the network.
+        wait_for("MySQL", || c.try_mysql(database, "select 1").is_ok());
+        c
+    }
+
+    /// Asks through the server's own program. Every row is a line, with tabs between its values.
+    pub fn mysql_ask(&self, database: &str, sql: &str) -> String {
+        self.try_mysql(database, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+    pub fn try_mysql(&self, database: &str, sql: &str) -> Result<String, String> {
+        // The program has another name in MariaDB's image.
+        let ask = "exec $(command -v mysql || command -v mariadb) -uroot -h127.0.0.1 --protocol=tcp --default-character-set=utf8mb4 --batch --raw -N \"$1\" -e \"$2\"";
+        let out = Command::new("docker")
+            .args(["exec", "-e", "MYSQL_PWD=s3cret", &self.name, "sh", "-c", ask, "sh", database, sql])
+            .stdin(Stdio::null())
+            .output()
+            .expect("these tests need Docker");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end_matches('\n').to_string();
+        if out.status.success() { Ok(text(&out.stdout)) } else { Err(text(&out.stderr)) }
+    }
+    /// The structure of a database, as the server's own program writes it. What it can't read any more is in there as an error.
+    pub fn mysql_structure(&self, database: &str) -> String {
+        let dump = "$(command -v mysqldump || command -v mariadb-dump) -uroot -h127.0.0.1 --protocol=tcp --no-data --routines --triggers --events --skip-comments --no-tablespaces --skip-lock-tables --force \"$1\" 2>&1; true";
+        docker(&["exec", "-e", "MYSQL_PWD=s3cret", &self.name, "sh", "-c", dump, "sh", database])
+    }
 }

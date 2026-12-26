@@ -44,6 +44,8 @@ pub struct Changes {
     pub others: Vec<String>,
     /// Names exactly these changes. If somebody changes something meanwhile, it is another one.
     pub seen: String,
+    /// What a person has to know before they roll this back.
+    pub careful: Option<String>,
 }
 
 /// How a comparison is done. Rolling back needs whole lines, and showing needs some rows.
@@ -251,12 +253,11 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
     all.extend(
         old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| format!("The column {} is gone", o.name)),
     );
+    // Each database writes the name of a table in its own way: with its schema or without, and in quotes of two kinds.
     let of = |all: &[Object], t: &Table| {
-        let ends = [format!(".{}", t.name), format!(".\"{}\"", t.name.replace('"', "\"\""))];
-        all.iter()
-            .filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| *n == t.name || ends.iter().any(|e| n.ends_with(e))))
-            .cloned()
-            .collect::<Vec<_>>()
+        let plain = [t.name.clone(), format!("\"{}\"", t.name.replace('"', "\"\"")), format!("`{}`", t.name.replace('`', "``"))];
+        let own = |n: &String| plain.iter().any(|p| n == p || n.strip_suffix(p.as_str()).is_some_and(|front| front.ends_with('.')));
+        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(own)).cloned().collect::<Vec<_>>()
     };
     all.extend(objects(&of(was, old), &of(is, new)));
     all
@@ -266,7 +267,9 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
 fn objects(was: &[Object], is: &[Object]) -> Vec<String> {
     let find = |all: &[Object], o: &Object| all.iter().find(|x| x.kind == o.kind && x.name == o.name).cloned();
     let short = |o: &Object| {
-        o.name.strip_prefix(&format!("{} ", o.of.as_deref().unwrap_or(""))).unwrap_or(&o.name).trim_start_matches("public.").to_string()
+        let own = o.name.strip_prefix(&format!("{} ", o.of.as_deref().unwrap_or(""))).unwrap_or(&o.name).trim_start_matches("public.");
+        let bare = ['"', '`'].iter().find_map(|q| own.strip_prefix(*q)?.strip_suffix(*q).filter(|n| !n.contains(*q)));
+        bare.unwrap_or(own).to_string()
     };
     let mut all = vec![];
     // That something new or gone has an owner goes without saying.
@@ -293,7 +296,14 @@ impl Store {
     pub fn changes(&self, db: &mut dyn Keep, c: &Checkpoint, only: Option<&str>, most: usize) -> Result<Changes> {
         let identity = db.identity()?;
         db.hold_still()?;
-        let done = db.objects().and_then(|is| self.changes_now(db, c, &identity, &is, only, most));
+        let done = db.objects().and_then(|is| self.changes_now(db, c, &identity, &is, only, most)).and_then(|mut found| {
+            let structure = !found.others.is_empty() || found.tables.iter().any(|t| t.made || t.dropped || !t.structure.is_empty());
+            let tables: Vec<String> = found.tables.iter().map(|t| t.table.clone()).collect();
+            if !tables.is_empty() || structure {
+                found.careful = db.caveat(structure, &tables)?;
+            }
+            Ok(found)
+        });
         db.rest()?;
         done
     }

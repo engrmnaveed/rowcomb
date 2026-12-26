@@ -110,6 +110,15 @@ fn with_docker_what_an_agent_destroys_comes_back() {
         assert_eq!((mode("checkpoints"), mode("record.jsonl")), (0o700, 0o600));
     }
 
+    // The whole database can go as well. Then somebody has to make an empty one first.
+    o.c.psql("orchard", "drop database orchard_dev with (force)");
+    let why = o.app().changes(Some("orchard_dev"), None, None).unwrap_err();
+    assert!(why.contains("rowcomb rollback orchard_dev"), "{why}");
+    o.c.psql("orchard", "create database orchard_dev");
+    o.app().rollback("orchard_dev", None, None, &mut Types("orchard_dev", String::new())).unwrap();
+    assert_eq!(o.c.psql("orchard_dev", "select count(*), sum(kilos) from harvests"), "100|5050");
+
+    let app = o.app();
     app.forget("orchard_dev", &mut Types("orchard_dev", String::new())).unwrap();
     assert!(app.changes(Some("orchard_dev"), None, None).unwrap_err().contains("no checkpoint"));
 }
