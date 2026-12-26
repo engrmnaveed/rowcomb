@@ -53,22 +53,18 @@ impl Tool {
         }
         let host = filled(&self.host);
         // `orchard_test${WORKER}` is `orchard_test` as long as nobody sets the variable.
-        let database = filled(&self.database).map(|d| match d.split_once("${") {
-            Some((front, _)) if !front.is_empty() => front.to_string(),
-            _ => d,
+        let database = filled(&self.database).map(|mut d| {
+            while let Some((front, back)) = d.split_once("${").and_then(|(f, r)| Some((f, r.split_once('}')?.1))) {
+                d = format!("{front}{back}");
+            }
+            d
         });
         if host.is_none() && database.is_none() {
             return None;
         }
         let kind = self.kind?;
         if kind == Kind::Sqlite {
-            return database.map(|d| Address {
-                kind,
-                at: At::File(d),
-                database: String::new(),
-                user: None,
-                whole: crate::address::Secret::new(""),
-            });
+            return database.map(|d| Address::file(&d));
         }
         let (port, user, password) = (filled(&self.port), filled(&self.user), filled(&self.password));
         Some(Address::from_parts(
@@ -260,6 +256,13 @@ impl Project {
         for (name, address) in databases_in(&vars) {
             self.add(address, file.clone(), &name, None);
         }
+        if let Some((name, given)) = sqlite_in(&vars) {
+            // Laravel has a default of its own for the file.
+            let laravel = path.parent().is_some_and(|d| d.join("artisan").exists());
+            if let Some(given) = given.or(laravel.then(|| "database/database.sqlite".into())) {
+                self.add(Address::file(&given), file.clone(), &name, None);
+            }
+        }
         self.env_files.insert(file, vars);
     }
 
@@ -275,13 +278,7 @@ impl Project {
         let file = self.short(path);
         let ends = |all: &[&str]| all.iter().any(|e| name.ends_with(e));
         if ends(&[".db", ".sqlite", ".sqlite3", ".db3"]) && is_sqlite(path) {
-            let address = Address {
-                kind: Kind::Sqlite,
-                at: At::File(file.clone()),
-                database: String::new(),
-                user: None,
-                whole: crate::address::Secret::new(""),
-            };
+            let address = Address::file(&file);
             return self.finds.push(Find { address, file, name: String::new(), stage: None, service: None });
         }
         let wanted = |p: &mut Self, f: fn(&mut Self, &str, &str)| {
@@ -290,7 +287,9 @@ impl Project {
             }
         };
         let is_yaml = ends(&[".yml", ".yaml"]);
-        if is_yaml && (name.starts_with("docker-compose") || name.starts_with("compose.") || name.starts_with("compose-")) {
+        let is_compose = name.starts_with("docker-compose") || name.starts_with("compose.") || name.starts_with("compose-");
+        // Some projects give their compose files names such as `docker/postgresql.yml`.
+        if is_yaml && (is_compose || file.contains("docker")) {
             wanted(self, |p, file, text| {
                 let services = yaml(text).iter().filter_map(|d| d.get("services")).flat_map(|s| s.map().to_vec()).collect();
                 p.compose_files.push((file.to_string(), services))
@@ -301,7 +300,7 @@ impl Project {
             wanted(self, Self::drizzle)
         } else if name == "database.yml" {
             wanted(self, Self::rails)
-        } else if name.starts_with("application") && (is_yaml || name.ends_with(".properties")) {
+        } else if (name.starts_with("application") || file.contains("src/main/resources/")) && (is_yaml || name.ends_with(".properties")) {
             wanted(self, Self::spring)
         } else if name.starts_with("appsettings") && name.ends_with(".json") {
             wanted(self, Self::dotnet)
@@ -371,7 +370,17 @@ impl Project {
         let helper = ["exporter", "admin", "commander", "express", "insight", "backup", "proxy", "bouncer", "studio"]
             .iter()
             .any(|w| image.contains(w));
-        let Some(kind) = Kind::from_word(&image).filter(|k| !helper && *k != Kind::Sqlite) else {
+        // A container that only runs a database's own command for a moment, such as `psql`, is no server.
+        let mut said = vec![];
+        ["command", "entrypoint"].iter().filter_map(|n| s.get(n)).for_each(|n| n.flat("", &mut said));
+        let once = ["psql", "createdb", "pg_dump", "pg_restore", "pg_isready", "redis-cli", "mysql ", "mongosh"];
+        let client = once.iter().any(|c| said.iter().any(|t| t.1.contains(c)));
+        // An image that the project builds itself has no telling name, but the settings of the database's own image give it away.
+        let built = s.get("build").is_some() && s.get("ports").is_some();
+        let by_settings =
+            [("POSTGRES_PASSWORD", Kind::Postgres), ("MYSQL_ROOT_PASSWORD", Kind::MySql), ("MARIADB_ROOT_PASSWORD", Kind::MySql)];
+        let given = || by_settings.iter().find(|(n, _)| built && env.contains_key(*n)).map(|b| b.1);
+        let Some(kind) = Kind::from_word(&image).or_else(given).filter(|k| !helper && !client && *k != Kind::Sqlite) else {
             // An app names the databases that it uses.
             for (name, address) in databases_in(&env) {
                 self.add(address, file.to_string(), &format!("{service}.{name}"), None);
@@ -415,7 +424,7 @@ impl Project {
                 }
                 n => (known(self, n.at("published")?), known(self, n.at("target")?)),
             };
-            (inside.parse() == Ok(kind.port())).then(|| out.parse::<u16>().ok()).flatten()
+            (inside.parse() == Ok(kind.port())).then(|| out.parse::<u16>().ok()).flatten().filter(|p| *p > 0)
         });
         // Without a port of this computer, only the project's other services reach it, by its name.
         let (host, port) = match outside {
@@ -675,6 +684,7 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
             found.push((name.clone(), a));
         }
     }
+    let lite = sqlite_in(vars).map(|s| s.0);
     for (name, host) in vars {
         let Some(front) = ["HOSTNAME", "HOST", "SERVER"].iter().find_map(|e| name.strip_suffix(e)) else { continue };
         let of = |ends: &[&str]| ends.iter().find_map(|e| vars.get(&format!("{front}{e}"))).map(String::as_str).filter(|v| !v.is_empty());
@@ -683,7 +693,9 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
         let port = of(&["PORT"]);
         let is_database =
             said.is_some() || Kind::from_word(&about).is_some() || about.split('_').any(|w| ["DB", "DATABASE", "SQL", "PG"].contains(&w));
-        if !is_database || host.is_empty() {
+        // Settings for a server that aren't used, because the same settings choose a file.
+        let unused = lite.as_ref().is_some_and(|l| l.starts_with(front));
+        if !is_database || host.is_empty() || unused {
             continue;
         }
         let by_port = || {
@@ -699,6 +711,19 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
         }
     }
     found
+}
+
+/// The setting that chooses SQLite, such as `DB_CONNECTION=sqlite`, and the file that the settings around it name, if they do.
+fn sqlite_in(vars: &Vars) -> Option<(String, Option<String>)> {
+    let chooses = ["CONNECTION", "CLIENT", "DRIVER", "DIALECT", "ENGINE", "TYPE", "ADAPTER", "PROVIDER"];
+    vars.iter().find_map(|(name, value)| {
+        let front = chooses.iter().find_map(|c| name.strip_suffix(c)).filter(|f| f.contains("DB") || f.contains("DATABASE"))?;
+        if Kind::from_word(value) != Some(Kind::Sqlite) {
+            return None;
+        }
+        let path = ["FILENAME", "FILE", "PATH", "STORAGE", "DATABASE", "NAME"].iter().find_map(|e| vars.get(&format!("{front}{e}")));
+        Some((name.clone(), path.filter(|p| !p.is_empty() && !p.starts_with(':')).cloned()))
+    })
 }
 
 /// `Host=localhost;Database=orchard;Username=…`, as .NET writes it.
@@ -753,5 +778,7 @@ pub fn identity(a: &Address, services: &BTreeMap<String, Option<u16>>) -> String
         At::File(f) => format!("file:{f}"),
         At::Unclear(_) => format!("unclear:{}", a.whole.reveal().len()),
     };
-    format!("{} {at} {}", a.kind.word(), a.database)
+    // Redis starts with number 0 when nobody says another one.
+    let database = if a.kind == Kind::Redis && a.database == "0" { "" } else { &a.database };
+    format!("{} {at} {database}", a.kind.word())
 }

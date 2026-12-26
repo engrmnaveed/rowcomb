@@ -66,7 +66,7 @@ impl Reach {
         for f in reach.project.finds.clone() {
             // What nobody can read is never the same as something else.
             let id = if let At::Unclear(_) = f.address.at {
-                format!("unclear {} {}", f.file, f.name)
+                format!("unclear {} {}", f.file, f.address.shown())
             } else {
                 identity(&f.address, &reach.services)
             };
@@ -82,7 +82,11 @@ impl Reach {
         for (id, finds) in groups {
             // Of several spellings, the one that works on this computer is the most useful. A service's own name only works inside of Docker.
             let best = finds.iter().find(|f| matches!(&f.address.at, At::Host(h, _) if is_this_computer(h))).unwrap_or(&finds[0]);
-            let one = reach.judge(best.address.clone(), &id, &finds, here);
+            let address = match &best.address.at {
+                At::Host(h, _) if let Some(Some(port)) = reach.services.get(h) => best.address.moved("localhost", *port),
+                _ => best.address.clone(),
+            };
+            let one = reach.judge(address, &id, &finds, here);
             reach.databases.push(one);
         }
         reach.name();
@@ -211,6 +215,9 @@ pub fn behind(who: &Listener) -> Option<String> {
 fn plain_name(d: &Database) -> String {
     let clean = |s: &str| s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect::<String>();
     let service = d.found.iter().find_map(|f| f.1.strip_prefix("services."));
+    if d.address.kind == Kind::Redis && !["", "0"].contains(&d.address.database.as_str()) {
+        return format!("redis-{}", clean(&d.address.database));
+    }
     match &d.address.at {
         At::File(f) => clean(f.rsplit('/').next().unwrap_or(f)),
         // Redis has numbers instead of names.

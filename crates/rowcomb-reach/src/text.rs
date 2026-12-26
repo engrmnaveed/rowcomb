@@ -88,7 +88,8 @@ pub fn fill(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
             match (known(&name).filter(|v| !v.is_empty()), otherwise) {
                 (Some(v), _) => out.push_str(&v),
                 (None, Some(o)) if o.len() < 2000 => out.push_str(&fill(o, known)),
-                _ => out.push_str(&format!("${{{body}}}")),
+                // Without the message that may stand behind the name, because that can hold any character.
+                _ => out.push_str(&format!("${{{name}}}")),
             }
             rest = after;
         } else {

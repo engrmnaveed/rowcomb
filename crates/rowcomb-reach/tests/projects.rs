@@ -98,6 +98,8 @@ fn a_rails_project_has_a_database_for_each_environment() {
         "{found:?}"
     );
     assert!(found.contains(&("orchard".into(), "postgresql://db.orchard.example:5432/orchard".into(), "none")), "{found:?}");
+    let lite = "test:\n  primary:\n    adapter: sqlite3\n    database: db/test<%= ENV['N'] %>/primary.sqlite3\n";
+    assert_eq!(all(&Orchard::new(&[("config/database.yml", lite)]).look(&Ports(vec![])))[0].1, "db/test/primary.sqlite3");
     let stages: Vec<_> = r.project.tools.iter().map(|t| t.stage.clone().unwrap()).collect();
     assert_eq!(stages, ["development", "test", "production", "production"]);
 }
@@ -158,6 +160,33 @@ fn other_frameworks() {
         let got: Vec<_> = all(&r).into_iter().collect();
         assert_eq!(got.iter().map(|g| (g.0.clone(), g.1.clone(), g.2)).collect::<Vec<_>>(), found, "{file}");
     }
+}
+
+#[test]
+fn sqlite_can_be_chosen_by_a_setting() {
+    let laravel = [("artisan", ""), (".env", "DB_CONNECTION=sqlite\nDB_HOST=127.0.0.1\nREDIS_HOST=127.0.0.1\n")];
+    let found = want(&[("database.sqlite", "database/database.sqlite", "local"), ("redis", "redis://127.0.0.1:6379", "local")]);
+    assert_eq!(all(&Orchard::new(&laravel).look(&Ports(vec![]))), found);
+    let node = [(".env", "DB_CLIENT=better-sqlite3\nDB_FILENAME=db/data\nDB_HOST=localhost\nDB_PORT=5432\n")];
+    assert_eq!(all(&Orchard::new(&node).look(&Ports(vec![]))), want(&[("data", "db/data", "local")]));
+}
+
+#[test]
+fn compose_files_belong_together() {
+    let compose = "services:
+  app:
+    environment: {DATABASE_URL: 'postgres://ann:s3cret@db/orchard', LOGS: 'postgres://ann:${PW:?set it}@logs.orchard.example/logs'}
+  db:
+    image: postgres:17
+    environment: [POSTGRES_DB=orchard]
+  setup:
+    image: postgres:17
+    command: psql -h db
+";
+    let o = Orchard::new(&[("compose.yml", compose), ("compose.override.yml", "services:\n  db:\n    ports: ['5439:5432']\n")]);
+    let r = o.look(&postgres_on(5439));
+    let logs = ("logs", "postgresql://logs.orchard.example:5432/logs", "none");
+    assert_eq!(all(&r), want(&[logs, ("orchard", "postgresql://localhost:5439/orchard", "local")]));
 }
 
 /// The reason this product exists: production behind a local address.

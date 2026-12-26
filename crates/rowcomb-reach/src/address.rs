@@ -226,6 +226,25 @@ impl Address {
         Address { kind, at, database: database.to_string(), user: user.map(String::from), whole: Secret::new(whole) }
     }
 
+    pub fn file(path: &str) -> Address {
+        Address { kind: Kind::Sqlite, at: file(path), database: String::new(), user: None, whole: Secret::new(path) }
+    }
+
+    /// The name and the password for connecting.
+    pub fn login(&self) -> (Option<String>, Option<Secret>) {
+        let whole = self.whole.reveal();
+        let front = whole.split_once("://").map_or("", |w| w.1).split(['/', '?', '#']).next().unwrap_or("");
+        let password = front.split_once('@').and_then(|f| f.0.split_once(':')).and_then(|p| decode(p.1));
+        (self.user.clone(), password.filter(|p| !p.is_empty()).map(Secret))
+    }
+
+    /// The same database under another host, for a service that only Docker knows by its name.
+    pub fn moved(&self, host: &str, port: u16) -> Address {
+        let (user, password) = self.login();
+        let password = password.as_ref().map(Secret::reveal);
+        Address::from_parts(self.kind, host, Some(&port.to_string()), &self.database, user.as_deref(), password)
+    }
+
     /// The address for people and agents. It never holds a password, and no name of a user either.
     pub fn shown(&self) -> String {
         let name = if self.database.is_empty() { String::new() } else { format!("/{}", self.database) };
@@ -441,6 +460,15 @@ mod tests {
         let a = Address::from_parts(Kind::Postgres, "db.example", Some("5432"), "x", Some("ann"), Some("s3cr/@et"));
         assert!(!format!("{a:?} {}", a.shown()).contains("s3cr"));
         assert_eq!(Address::read(a.whole.reveal()).unwrap().at, host("db.example", 5432), "what connects must lead to the same place");
+    }
+
+    #[test]
+    fn a_login_is_read_and_can_move() {
+        let a = Address::read("postgres://ann:s3cr%40t@db:5432/orchard").unwrap().moved("localhost", 5433);
+        let (user, password) = a.login();
+        assert_eq!((a.shown().as_str(), user.as_deref()), ("postgresql://localhost:5433/orchard", Some("ann")));
+        assert_eq!(password.unwrap().reveal(), "s3cr@t");
+        assert_eq!(Address::read("redis://:s3cret@localhost").unwrap().login().1.unwrap().reveal(), "s3cret");
     }
 
     #[test]
