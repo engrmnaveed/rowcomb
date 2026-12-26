@@ -17,7 +17,7 @@ It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-c
 
 ## Where it stands
 
-The foundation is being laid. First we measure whether checkpoints are fast enough, then come the guard and PostgreSQL. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
+Checkpoints were measured first, and they are fast enough: 1 GB is copied in about 3 seconds and put back in about 10. [The measurements](docs/measurements.md) say what that shows and what it doesn't. The guard is next, and then PostgreSQL. [The roadmap](docs/roadmap.md) shows every piece and where it stands.
 
 [The product direction](docs/product-direction.md) has all the steps, what each must prove, and when we would stop.
 

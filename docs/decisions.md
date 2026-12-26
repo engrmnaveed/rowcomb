@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 9. The memory covers whole databases, and asks PostgreSQL which rows are new
+
+*December 26, 2026*
+
+**Decided:** checkpoints are copies of whole tables, as planned. For PostgreSQL, what is new since a checkpoint comes from the transaction number that the server keeps with each row, not from fingerprints. Fingerprints stay for databases that have no such number. When everything is put back, indexes and links are made again afterwards, in the same transaction.
+
+**Why:** [the measurements](measurements.md). A copy of 1 GB takes 3 seconds and putting it back 10, where a minute each was the limit.
+
+**It costs:** a way of its own for PostgreSQL, and a check that the server and the database are still the same ones. If they aren't, the whole table is read.
+
+**Think again if** a real database shows a change that this way misses. The tests look for that with random changes.
+
 ## 8. Measure checkpoints before building the guard
 
 *December 26, 2026*
