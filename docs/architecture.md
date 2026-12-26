@@ -95,7 +95,7 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 | `.env` and `.env.*` | Addresses such as `DATABASE_URL` and `REDIS_URL`, and single settings for host, port, name and password |
 | Compose files | Database services, their ports and settings |
 | `prisma/schema.prisma`, `drizzle.config.*` | Which setting holds the address |
-| `config/database.yml`, `application.properties`, `appsettings.json` | Connections of Rails, Spring and .NET, per environment |
+| `config/database.yml`, `application.properties`, `appsettings.json`, `config/*.exs` | Connections of Rails, Spring, .NET and Phoenix, per environment |
 | The environment of the shell it was started from | The same names |
 
 **A password found in a project stays in its file.** It is read at the moment of connecting, and no copy is kept.
@@ -106,6 +106,9 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 2. **It finds where the command lands:** an address in the command, a setting given with it, a file it loads, the environment it names, and then the project's settings for that tool
 3. **The label decides**
 4. **If it can't tell,** it refuses when production or a database without a label is within reach
+5. **It looks a second time,** at each whole command and without caring how it is put together. If it holds something that destroys, names a program for databases or an address, and names production, it is refused, also if the first look has understood it in another way. Options and tools change faster than any list of them
+
+It follows a line as a shell would: variables, `export $(cat .env.production | xargs)`, files that the line itself has written, pipes and text on the input, scripts of `npm`, `make`, `just` and `composer`, containers and `ssh`. What it can't see counts as unseen, and not as harmless. [One test](../crates/rowcomb-guard/tests/ordinary.rs) puts ten ways to destroy into 38 surroundings, once towards production and once towards this computer.
 
 It answers within milliseconds: most commands destroy nothing and are recognised at once, and only for the others the project's settings are read. That happens anew every time, so nothing can be out of date or tampered with. **It also guards its own controls:** an agent's command or edit that would change Rowcomb's own settings is refused in the same way.
 

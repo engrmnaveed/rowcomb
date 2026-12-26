@@ -54,12 +54,13 @@ pub const RULES: &[Rule] = &[
     ),
     rule("rails", &["rails", "rake"], &[&["db:truncate_all", "db:seed:replant"]], &[], EMPTY),
     rule("rails", &["rails", "rake"], &[&["db:rollback*", "db:migrate:down*", "db:migrate:redo*"]], &[], UNDO),
+    rule("rails", &["rails", "rake"], &[&["db:migrate"], &["VERSION=0"]], &[], UNDO),
     rule("laravel", &["artisan"], &[&["migrate:fresh", "migrate:refresh"]], &[], RESET),
     rule("laravel", &["artisan"], &[&["db:wipe"]], &[], "drop every table"),
     rule("laravel", &["artisan"], &[&["migrate:reset", "migrate:rollback"]], &[], UNDO),
-    rule("django", &["manage.py", "django-admin"], &[&["flush"]], &[], EMPTY),
-    rule("django", &["manage.py", "django-admin"], &[&["reset_db"]], &[], DROP),
-    rule("django", &["manage.py", "django-admin"], &[&["migrate"], &["zero"]], &[], UNDO),
+    rule("django", &["manage.py", "django-admin", "django"], &[&["flush"]], &[], EMPTY),
+    rule("django", &["manage.py", "django-admin", "django"], &[&["reset_db"]], &[], DROP),
+    rule("django", &["manage.py", "django-admin", "django"], &[&["migrate"], &["zero"]], &[], UNDO),
     rule("alembic", &["alembic"], &[&["downgrade"]], &[], UNDO),
     rule("alembic", &["flask"], &[&["db"], &["downgrade"]], &[], UNDO),
     rule("sequelize", &["sequelize", "sequelize-cli"], &[&["db:drop"]], &[], DROP),
@@ -71,6 +72,9 @@ pub const RULES: &[Rule] = &[
     rule("dotnet", &["dotnet-ef"], &[&["database"], &["drop"]], &[], DROP),
     rule("dotnet", &["dotnet-ef"], &[&["database"], &["update"], &["0"]], &[], UNDO),
     rule("flyway", &["flyway"], &[&["clean"]], &[], "drop everything in the schema"),
+    rule("flyway", &["mvn", "mvnw", "gradle", "gradlew"], &[&["flyway:clean", "flywayClean"]], &[], "drop everything in the schema"),
+    rule("liquibase", &["mvn", "mvnw", "gradle", "gradlew"], &[&["liquibase:dropAll", "dropAll"]], &[], "drop everything in the schema"),
+    rule("liquibase", &["mvn", "mvnw"], &[&["liquibase:rollback*"]], &[], UNDO),
     rule("liquibase", &["liquibase"], &[&["dropAll", "drop-all"]], &[], "drop everything in the schema"),
     rule("liquibase", &["liquibase"], &[&["rollback*"]], &[], UNDO),
     rule("supabase", &["supabase"], &[&["db"], &["reset"]], &[], RESET),
@@ -121,8 +125,18 @@ impl Rule {
     pub fn fits(&self, program: &str, words: &[String]) -> bool {
         let is = |pattern: &str, word: &str| match pattern.strip_suffix('*') {
             Some(front) => word.starts_with(front),
-            None => word == pattern,
+            // `mix do ecto.drop, ecto.create`
+            None => word.trim_end_matches(',') == pattern,
         };
+        // Asking for help, or for what it would do, does nothing.
+        let harmless = ["--help", "--pretend", "--plan", "--dry-run", "-dryRunOutput"];
+        if words.iter().any(|w| harmless.contains(&w.as_str())) || words.first().is_some_and(|w| w == "help") {
+            return false;
+        }
+        // Rules for a firewall and the like hold no data.
+        if self.tool == HOST && words.iter().any(|w| w.ends_with("-rule") || w.ends_with("-admin") || w == "parameter") {
+            return false;
+        }
         let mut rest = words.iter().filter(|w| !w.starts_with('-'));
         // Tasks such as `db:drop` can stand anywhere, and `rake` takes several.
         self.programs.contains(&program)

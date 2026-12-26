@@ -19,14 +19,13 @@ impl App {
     }
 
     fn judge(&self, command: &str, dir: &Path) -> Verdict {
-        let here = self.in_folder(dir);
-        judge(command, dir, &self.own(), &self.shell, &|| here.reach(), &*self.here)
+        judge(command, dir, &self.own(), &self.shell, &|d| self.in_folder(d).reach(), &*self.here)
     }
 
     /// For anyone who wants to know before running something.
     pub fn guard(&self, command: &str) -> Answer {
         let v = self.judge(command, &self.folder);
-        let touched: Vec<_> = v.touched.iter().map(describe).collect();
+        let touched: Vec<_> = v.touched.iter().map(|t| describe(t)).collect();
         let text = match v.answer {
             Say::Allow if v.touched.is_empty() => "This may run".to_string(),
             Say::Allow => {
@@ -55,7 +54,7 @@ impl App {
                     .flatten()
                     .filter(|(k, _)| ["sql", "query", "statement", "command", "queries"].contains(&k.to_lowercase().as_str()));
                 let all = questions.map(|(_, v)| v.as_str().map_or(v.to_string(), String::from)).collect::<Vec<_>>().join(";\n");
-                judge_question(&all, &|| self.in_folder(&dir).reach())
+                judge_question(&all, &dir, &|d| self.in_folder(d).reach())
             }
             ("PreToolUse", _) => {
                 // Files that an agent's own tools write, and patches that name them.
@@ -84,8 +83,8 @@ impl App {
         Ok(match verdict.answer {
             // What is destroyed on purpose can be brought back. The agent goes on as usual and hears about it.
             Say::Allow if !verdict.touched.is_empty() => {
-                let told: Vec<_> = verdict.touched.iter().filter_map(|d| here.before_command(d, command)).collect();
-                verdict.touched.iter().for_each(|d| here.note("let through", Some(&d.name), Some(command), ""));
+                let told: Vec<_> = verdict.touched.iter().filter_map(|t| self.in_folder(&t.folder).before_command(t, command)).collect();
+                verdict.touched.iter().for_each(|t| self.in_folder(&t.folder).note("let through", Some(&t.name), Some(command), ""));
                 (!told.is_empty())
                     .then(|| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": told.join("\n")}}))
             }

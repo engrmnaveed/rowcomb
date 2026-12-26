@@ -16,7 +16,7 @@
 
 ## What the maintainer does before
 
-**Somebody who hasn't written the code reviews it,** a person or an agent with a fresh start. They look for ways to lose data, to get past the rules, and to make Rowcomb say something untrue. The first review found twelve faults that every test had missed. Each finding gets a test that fails without its fix.
+**Somebody who hasn't written the code reviews it,** a person or an agent with a fresh start. They look for ways to lose data, to get past the rules, and to make Rowcomb say something untrue. Each finding gets a test that fails without its fix. Before the first release there were three of them, and every one found faults that all our tests had missed: roll backs that said "done" and weren't, and more than a hundred ordinary commands that went past the guard.
 
 ## What only the owner does
 

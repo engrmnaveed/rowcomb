@@ -107,7 +107,7 @@ fn a_rails_project_has_a_database_for_each_environment() {
 #[test]
 fn other_frameworks() {
     type Found = [(&'static str, &'static str, &'static str)];
-    let cases: [(&str, &str, &Found); 9] = [
+    let cases: [(&str, &str, &Found); 12] = [
         (
             ".env",
             "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=orchard\nDB_USERNAME=ann\nDB_PASSWORD=s3cret\nMAIL_HOST=mail.example\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n",
@@ -147,6 +147,21 @@ fn other_frameworks() {
             "config/config.json",
             r#"{"development": {"username": "root", "password": null, "database": "orchard_dev", "host": "127.0.0.1", "dialect": "mysql"}, "production": {"use_env_variable": "NOT_SET", "dialect": "mysql"}}"#,
             &[("orchard_dev", "mysql://127.0.0.1:3306/orchard_dev", "local")],
+        ),
+        (
+            "config/dev.exs",
+            "import Config\n\n# hostname: \"no.example\"\nconfig :orchard, Orchard.Repo,\n  username: \"ann\",\n  password: \"s3cret\",\n  hostname: \"localhost\",\n  database: \"orchard_dev\"\n\nconfig :orchard, OrchardWeb.Endpoint, http: [port: 4000], url: [host: \"no.example\"]\n",
+            &[("orchard_dev", "postgresql://localhost:5432/orchard_dev", "local")],
+        ),
+        (
+            "config/test.exs",
+            "config :orchard, Orchard.Repo,\n  hostname: System.get_env(\"DB_HOST\") || \"localhost\",\n  database: \"orchard_test#{System.get_env(\"MIX_TEST_PARTITION\")}\"\n",
+            &[("orchard_test", "postgresql://localhost:5432/orchard_test", "local")],
+        ),
+        (
+            "config/runtime.exs",
+            "if config_env() == :prod do\n  database_url =\n    System.get_env(\"DATABASE_URL\", \"ecto://ann:s3cret@db.orchard.example/orchard\")\n  config :orchard, Orchard.Repo,\n    url: database_url,\n    pool_size: 10\nend\n",
+            &[("orchard", "postgresql://db.orchard.example:5432/orchard", "none")],
         ),
         (
             "knexfile.js",

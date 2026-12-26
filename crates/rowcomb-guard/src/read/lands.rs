@@ -1,0 +1,386 @@
+//! Where a command that destroys something would land.
+use super::{Aim, Around, Hit, clients::UNSEEN, covers, file_of, plain_path, read_file};
+use crate::Landing;
+use rowcomb_reach::{
+    Database, Reach,
+    address::{Address, At, Kind, is_this_computer},
+    labels::Label,
+    listening::Listening,
+    project::{Tool, databases_in, is_sqlite, stage_of},
+    text::{Vars, env_file, fill},
+};
+use std::path::{Path, PathBuf};
+
+/// The value of a variable, for a folder and a part of the settings such as `production`.
+type Lookup<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<String> + 'a;
+
+impl Hit {
+    pub(crate) fn unseen(what: String) -> Hit {
+        Hit { what, aim: Aim::Nothing(String::new()), around: Around::default() }
+    }
+
+    /// Every database that this command could land on.
+    pub fn lands(&self, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+        let all = self.targets(reach, here);
+        if self.around.tunnels.is_empty() {
+            return all;
+        }
+        // Nobody listens yet on a port that the same line is about to open, so it can't be judged by who does.
+        let through = |l: Landing| match &l {
+            Landing::On(d) => match &d.address.at {
+                At::Host(h, port) if is_this_computer(h) => {
+                    let opens = |t: &&(Vec<String>, String)| t.0.is_empty() || t.0.contains(&port.to_string());
+                    match self.around.tunnels.iter().find(opens) {
+                        Some((_, name)) => Landing::Hidden(format!("{name} in the same line opens a way to another computer.")),
+                        None => l,
+                    }
+                }
+                _ => l,
+            },
+            _ => l,
+        };
+        all.into_iter().map(through).collect()
+    }
+
+    fn targets(&self, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+        let a = &self.around;
+        let on = |address: &Address| vec![Landing::On(Box::new(reach.of(address, here, a.container.is_some())))];
+        if let Aim::Hidden(why) = &self.aim {
+            return vec![Landing::Hidden(why.clone())];
+        }
+        if let Aim::Mentions(text) = &self.aim {
+            return self.mentioned(text, reach, here);
+        }
+        // On another computer, the files, the ports and the variables are others than here.
+        if let Some(why) = &a.elsewhere {
+            let far = |h: &str| !h.contains('$') && !h.starts_with('/') && !is_this_computer(h);
+            let named = match &self.aim {
+                Aim::Address(t) => Address::read(t).is_some_and(|a| matches!(&a.at, At::Host(h, _) if far(h))),
+                Aim::Parts { kind, host: Some(h), .. } => *kind != Kind::Sqlite && far(h),
+                Aim::Files(gone) => {
+                    let is_one = |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3"].iter().any(|x| e == *x));
+                    if !gone.iter().any(is_one) {
+                        return vec![];
+                    }
+                    false
+                }
+                _ => false,
+            };
+            if !named {
+                return vec![Landing::Hidden(format!("{why}."))];
+            }
+        }
+        // An address in the command counts, whoever brings the other settings.
+        if let Aim::Address(text) = &self.aim {
+            let text = self.shell(text, reach);
+            return match Address::read(&text) {
+                Some(address) if !matches!(address.at, At::Unclear(_)) => on(&address),
+                _ if text.contains('$') => vec![Landing::Hidden("The address comes from a variable that isn't set here.".into())],
+                _ => vec![Landing::Hidden("The address in it can't be read with certainty.".into())],
+            };
+        }
+        if let Aim::Parts { kind, host, port, database } = &self.aim {
+            if *kind == Kind::Sqlite {
+                return on(&file_of(Path::new(database), reach));
+            }
+            return self.client(*kind, host.clone(), port.clone(), &self.shell(database, reach), reach, here);
+        }
+        if let Aim::Files(gone) = &self.aim {
+            let top = &reach.project.top;
+            let known = reach
+                .databases
+                .iter()
+                .filter_map(|d| if let At::File(f) = &d.address.at { Some((d, plain_path(&top.join(f)))) } else { None });
+            let known: Vec<_> = known.filter(|(_, f)| gone.iter().any(|g| covers(&plain_path(g), f))).collect();
+            // One that no setting names is a database all the same.
+            let others = gone.iter().filter(|g| is_sqlite(g) && !known.iter().any(|(_, f)| *f == plain_path(g)));
+            let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here, false))));
+            return known.iter().map(|(d, _)| Landing::On(Box::new((*d).clone()))).chain(others).collect();
+        }
+        match &self.aim {
+            Aim::Volumes => {
+                let is_own = |found: &(String, String)| found.1.strip_prefix("services.").is_some_and(|s| reach.services.contains_key(s));
+                let own = reach.databases.iter().filter(|d| d.found.iter().any(is_own)).map(|d| reach.from_inside(d, here));
+                let all: Vec<_> = own.map(|d| Landing::On(Box::new(d))).collect();
+                // They are on this computer, whatever their label says about where they lead.
+                all.into_iter().filter(|l| matches!(l, Landing::On(d) if d.label.is_some())).collect()
+            }
+            Aim::Nothing(why) => vec![Landing::Unknown(why.clone())],
+            // Doctrine, dbmate and others can be told which variable holds the address.
+            Aim::Named(name) => {
+                let own = || self.env_file(name).or_else(|| reach.project.variable(&self.dir_in(reach), name, None));
+                match a.set.get(name).cloned().or_else(own).as_deref().and_then(Address::read) {
+                    Some(address) if !matches!(address.at, At::Unclear(_)) => on(&address),
+                    _ => vec![Landing::Hidden(format!("The address stands in {name}, which can't be read."))],
+                }
+            }
+            Aim::Tool { tool, file, stage } => match &a.unseen {
+                Some(why) => vec![Landing::Hidden(format!("{why}."))],
+                None => self.tool(tool, file.as_deref(), stage.as_deref(), reach, here),
+            },
+            _ => vec![],
+        }
+    }
+
+    /// The second look: databases that are treated as production and that the command names in any way.
+    fn mentioned(&self, text: &str, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+        let text = self.shell(text, reach);
+        let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || "\"'`;()<>|&,=".contains(c)).collect();
+        // `db.orchard.example` isn't named by `staging-db.orchard.example`.
+        let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '.');
+        let names = |w: &str, h: &str| {
+            let w = w.to_lowercase();
+            w.match_indices(h).any(|(i, _)| !part(w[..i].chars().next_back()) && !part(w[i + h.len()..].chars().next()))
+        };
+        let named = |d: &&Database| {
+            let host = matches!(&d.address.at, At::Host(h, _) if !is_this_computer(h) && words.iter().any(|w| names(w, h)));
+            // A file with settings for production.
+            let file = |f: &(String, String)| {
+                let own = f.0.rsplit('/').next().unwrap_or(&f.0);
+                own.starts_with(".env.") && words.iter().any(|w| w.rsplit('/').next() == Some(own))
+            };
+            host || d.found.iter().any(file)
+        };
+        let mut all: Vec<Database> = reach.databases.iter().filter(|d| d.is_production()).filter(named).cloned().collect();
+        // One that no file of the project mentions.
+        for a in text.split(|c: char| c.is_whitespace() || "\"'`".contains(c)).filter_map(Address::read) {
+            if matches!(&a.at, At::Host(h, _) if !is_this_computer(h)) {
+                let d = reach.of(&a, here, self.around.container.is_some());
+                if d.is_production() && !all.iter().any(|o| o.identity == d.identity) {
+                    all.push(d);
+                }
+            }
+        }
+        all.into_iter().map(|d| Landing::On(Box::new(d))).collect()
+    }
+
+    /// The folder in which the command runs, as the project names it.
+    fn dir_in(&self, reach: &Reach) -> String {
+        let dir = self.around.dir.canonicalize().unwrap_or(self.around.dir.clone());
+        dir.strip_prefix(&reach.project.top).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/")
+    }
+
+    /// A variable from the files with settings that the command brings.
+    fn env_file(&self, name: &str) -> Option<String> {
+        let one = |f: &PathBuf| self.around.text_of(f).and_then(|t| env_file(&t, &self.around.set).into_iter().find(|v| v.name == name));
+        self.around.env_files.iter().rev().find_map(one).map(|v| v.value)
+    }
+
+    /// The folder whose project this is about. A command can go to the project next door, or name a file there.
+    pub fn folder(&self) -> PathBuf {
+        let named = match &self.aim {
+            Aim::Tool { file: Some(f), .. } => Some(self.around.dir.join(f)).filter(|p| p.is_file()),
+            _ => None,
+        };
+        named.and_then(|p| Some(plain_path(&p).parent()?.to_path_buf())).unwrap_or(self.around.dir.clone())
+    }
+
+    /// Fills in what the command itself, the commands before it and the shell have set.
+    fn shell(&self, text: &str, reach: &Reach) -> String {
+        let outside = |n: &str| reach.project.outside.get(n).filter(|_| self.around.elsewhere.is_none());
+        fill(text, &|n| self.around.set.get(n).or_else(|| outside(n)).cloned())
+    }
+
+    fn client(
+        &self,
+        kind: Kind,
+        host: Option<String>,
+        port: Option<String>,
+        database: &str,
+        reach: &Reach,
+        here: &dyn Listening,
+    ) -> Vec<Landing> {
+        let a = &self.around;
+        let set = |names: &[&str]| {
+            names.iter().find_map(|n| a.set.get(*n).cloned().or_else(|| reach.project.outside.get(*n).cloned())).filter(|v| !v.is_empty())
+        };
+        let (hosts, ports, names): (&[&str], &[&str], &[&str]) = match kind {
+            Kind::Postgres => (&["PGHOSTADDR", "PGHOST"], &["PGPORT"], &["PGDATABASE"]),
+            Kind::MySql => (&["MYSQL_HOST"], &["MYSQL_TCP_PORT"], &[]),
+            _ => (&[], &[], &[]),
+        };
+        let Some(host) = host.map(|h| self.shell(&h, reach)).or_else(|| if a.container.is_some() { None } else { set(hosts) }) else {
+            // Without a host, a program talks to the computer or the container that it runs on.
+            if let Some(why) = &a.unseen {
+                return vec![Landing::Hidden(format!("{why}."))];
+            }
+            if let Some(c) = &a.container {
+                let known = c.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
+                return match known {
+                    Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true)))],
+                    None => vec![Landing::Container(c.clone())],
+                };
+            }
+            if kind == Kind::Postgres && set(&["PGSERVICE"]).is_some() {
+                return vec![Landing::Hidden("It uses a service that is defined somewhere else.".into())];
+            }
+            if kind == Kind::MySql
+                && set(&["HOME"])
+                    .and_then(|h| read_file(&Path::new(&h).join(".my.cnf")))
+                    .is_some_and(|t| t.lines().any(|l| l.trim().starts_with("host")))
+            {
+                return vec![Landing::Hidden("The host comes from the user's own .my.cnf.".into())];
+            }
+            let host = if kind == Kind::Postgres { "" } else { "localhost" };
+            let port = port.or_else(|| set(ports));
+            let database = if database.is_empty() { set(names).unwrap_or_default() } else { database.to_string() };
+            // PostgreSQL's own socket has a port too, and what listens there is worth a look.
+            let host = if port.is_some() { "localhost" } else { host };
+            return vec![Landing::On(Box::new(reach.of(
+                &Address::from_parts(kind, host, port.as_deref(), &database, None, None),
+                here,
+                false,
+            )))];
+        };
+        if a.container.is_some() && rowcomb_reach::address::is_this_computer(&host) && host != "host.docker.internal" {
+            return vec![Landing::Container(a.container.clone().unwrap())];
+        }
+        let port = port.map(|p| self.shell(&p, reach)).or_else(|| set(ports));
+        let address = Address::from_parts(kind, &host, port.as_deref(), database, None, None);
+        match &address.at {
+            At::Unclear(why) => vec![Landing::Hidden(format!("{why}."))],
+            _ => vec![Landing::On(Box::new(reach.of(&address, here, a.container.is_some())))],
+        }
+    }
+
+    fn tool(&self, tool: &str, file: Option<&str>, stage: Option<&str>, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+        let a = &self.around;
+        let p = &reach.project;
+        let dir = self.dir_in(reach);
+        // The command sets the address itself, and to something that can't be seen here. Then no other address counts.
+        let about = |n: &str| {
+            let any = |all: &[&str]| all.iter().any(|w| n.contains(w));
+            any(&["DATABASE", "DB_", "POSTGRES", "PG", "MYSQL", "MONGO", "REDIS", "DSN"]) && !any(&["PASS", "PWD", "USER", "SECRET", "KEY"])
+        };
+        if let Some((n, _)) = a.set.iter().find(|(n, v)| v.starts_with('$') && about(n)) {
+            return vec![Landing::Hidden(format!("{n} is set to something that can't be seen here."))];
+        }
+        // The last one that was named counts most.
+        let texts: Vec<Option<String>> = a.env_files.iter().rev().map(|f| a.text_of(f)).collect();
+        let settings = |t: &String| env_file(t, &p.outside).into_iter().map(|v| (v.name, v.value)).collect::<Vars>();
+        let loaded: Vec<Vars> = texts.iter().flatten().map(settings).collect();
+        let from_files = |n: &str| loaded.iter().find_map(|v| v.get(n)).cloned();
+        let lost = texts.iter().any(|t| t.as_ref().is_none_or(|t| t.contains(UNSEEN)));
+        if lost && loaded.iter().all(|l| l.is_empty()) {
+            return vec![Landing::Hidden("The file with its settings can't be read.".into())];
+        }
+        // One that `unset` has emptied is as good as none.
+        let given = |n: &str| a.set.get(n).filter(|v| !v.is_empty()).cloned();
+        // Helpers disagree about what counts more, the shell or the file they load. So both ways are looked at.
+        let ways: [Box<Lookup>; 2] = [
+            Box::new(|d, n, s| given(n).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
+            Box::new(|d, n, s| given(n).or_else(|| p.outside.get(n).cloned()).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
+        ];
+        let mut found: Vec<Address> = vec![];
+        for known in &ways {
+            let at = |t: &Tool| t.file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+            let within = |a: &str, b: &str| b.is_empty() || a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+            // In a project with several parts, the one that the command runs in counts, and then its neighbours.
+            let near = |t: &&&Tool| within(&at(t), &dir) || within(&dir, &at(t)) && !at(t).is_empty();
+            let beside = |t: &&&Tool| at(t).split('/').next() == dir.split('/').next();
+            let fits = |t: &&Tool| {
+                t.tool == tool
+                    && file.is_none_or(|f| t.file.ends_with(f.trim_start_matches("./")) || f.ends_with(&t.file))
+                    && match (tool, stage, &t.stage) {
+                        // In development, Rails drops the test database as well.
+                        ("rails", Some("development"), Some(s)) => s == "development" || s == "test",
+                        ("django", Some(module), _) => {
+                            t.file.trim_end_matches(".py").replace('/', ".").ends_with(module.trim_end_matches(".py"))
+                        }
+                        (_, Some(want), Some(s)) => s == want,
+                        _ => true,
+                    }
+            };
+            let all: Vec<&Tool> = p.tools.iter().filter(fits).collect();
+            let some = |by: &dyn Fn(&&&Tool) -> bool| all.iter().filter(|t| by(t)).copied().collect::<Vec<_>>();
+            let tools = [some(&near), some(&beside), all.clone()].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+            // A file that the command names, and that Rowcomb doesn't know.
+            if let Some(f) = file.filter(|_| tools.is_empty()) {
+                let text = a.text_of(&a.dir.join(f)).unwrap_or_default();
+                let own = |w: &str| w.find("://").and_then(|_| Address::read(w.rsplit_once(['=', ' ']).map_or(w, |x| x.1)));
+                let named: Vec<Address> = text.split(|c: char| c.is_whitespace() || "\"'`".contains(c)).filter_map(own).collect();
+                if named.is_empty() && matches!(stage_of(f), Some("production" | "staging")) {
+                    return vec![Landing::Unknown(format!("{f} decides it, and Rowcomb can't read that file."))];
+                }
+                found.extend(named);
+            }
+            for t in &tools {
+                let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
+                let own = t
+                    .env_file
+                    .as_ref()
+                    .and_then(|f| p.env_files.iter().find(|(path, _)| path.ends_with(f.trim_start_matches("./"))))
+                    .map(|f| f.1);
+                let value = |n: &str| {
+                    given(n)
+                        .or_else(|| own.and_then(|v| v.get(n)).cloned())
+                        .or_else(|| known(at, n, t.stage.as_deref()))
+                        .or_else(|| known(&dir, n, t.stage.as_deref()))
+                };
+                if let Some(mut address) = t.address(&value) {
+                    if let At::File(path) = &address.at {
+                        address.at = At::File(p.settle(&t.file, path));
+                    }
+                    found.push(address);
+                }
+                // Rails puts `DATABASE_URL` over what its settings say. Phoenix may do so, if somebody has set it on purpose.
+                if (tool == "rails" || tool == "ecto" && given("DATABASE_URL").is_some())
+                    && let Some(address) = value("DATABASE_URL").as_deref().and_then(Address::read)
+                {
+                    found.push(address);
+                }
+            }
+            // Tools without settings of their own, or whose settings Rowcomb doesn't read, mostly take the usual variables.
+            if tools.is_empty() || found.is_empty() {
+                found.extend(self.usual(tool, stage, &dir, reach, known.as_ref()));
+            }
+        }
+        let mut seen: Vec<String> = vec![];
+        let mut lands: Vec<Landing> = vec![];
+        for address in found {
+            let d = reach.of(&address, here, a.container.is_some());
+            if !seen.contains(&d.identity) {
+                seen.push(d.identity.clone());
+                lands.push(match &d.address.at {
+                    At::Unclear(why) => Landing::Hidden(format!("{why}.")),
+                    _ => Landing::On(Box::new(d)),
+                });
+            }
+        }
+        if lands.is_empty() {
+            lands.push(Landing::Unknown("Its settings don't say it.".into()));
+        }
+        // Somebody asks for production, and all that can be read leads to this computer. Then something decides that can't be read.
+        let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
+        if stage.and_then(stage_of) == Some("production") && lands.iter().all(local) {
+            lands.push(Landing::Unknown("It asks for production, and the settings that can be read here are for something else.".into()));
+        }
+        lands
+    }
+
+    /// `DATABASE_URL`, `DB_HOST` and their like, as they would be when the command runs.
+    fn usual(&self, tool: &str, stage: Option<&str>, dir: &str, reach: &Reach, known: &Lookup) -> Vec<Address> {
+        let p = &reach.project;
+        let mut names: Vec<String> = ["DATABASE_URL", "DB_URL", "DIRECT_URL", "POSTGRES_URL", "GOOSE_DBSTRING", "MYSQL_URL", "FLYWAY_URL"]
+            .map(String::from)
+            .to_vec();
+        for front in ["DB_", "DATABASE_", "POSTGRES_", "MYSQL_"] {
+            names.extend(["HOST", "PORT", "DATABASE", "NAME", "CONNECTION", "DB"].map(|e| format!("{front}{e}")));
+        }
+        let vars: Vars = names.iter().filter_map(|n| Some((n.clone(), known(dir, n, stage)?))).collect();
+        let mut found: Vec<Address> = databases_in(&vars).into_iter().map(|f| f.1).filter(|a| a.kind != Kind::Redis).collect();
+        if tool == "laravel" && vars.get("DB_CONNECTION").is_some_and(|c| c == "sqlite") {
+            let path = vars.get("DB_DATABASE").cloned().unwrap_or("database/database.sqlite".into());
+            found = vec![Address::file(&p.settle(".env", &path))];
+        }
+        for a in &mut found {
+            // `DB_HOST` alone doesn't say which kind it is.
+            if a.kind == Kind::Unknown
+                && let Some(d) = reach.databases.iter().find(|d| d.address.at == a.at && d.address.kind != Kind::Unknown)
+            {
+                a.kind = d.address.kind;
+            }
+        }
+        found
+    }
+}

@@ -61,7 +61,9 @@ pub fn env_file(text: &str, outside: &Vars) -> Vec<Var> {
 /// Fills in `$NAME`, `${NAME}`, `${NAME:-otherwise}` and Spring's `${NAME:otherwise}`. What nobody knows stays as it is, so that it can be seen.
 pub fn fill(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
     let (mut out, mut rest) = (String::new(), text);
-    while let Some(i) = rest.find('$') {
+    // Each start without an end makes us read on to the end of the text. Nobody writes many of them.
+    let mut open = 0;
+    while let Some(i) = rest.find('$').filter(|_| open < 50) {
         out.push_str(&rest[..i]);
         rest = &rest[i + 1..];
         if let Some(inner) = rest.strip_prefix('{') {
@@ -76,6 +78,7 @@ pub fn fill(text: &str, known: &dyn Fn(&str) -> Option<String>) -> String {
                 deep == 0
             }) else {
                 out.push('$');
+                open += 1;
                 continue;
             };
             let (body, after) = (&inner[..end.0], &inner[end.0 + 1..]);

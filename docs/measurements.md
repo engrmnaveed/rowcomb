@@ -86,3 +86,22 @@ The page's server took 7 MB of memory before and 9 MB afterwards. What the brows
 | A checkpoint | 0.3 s |
 | Seeing that nothing changed | 0.02 s |
 | Finding a few changed rows | 1.0 to 1.4 s |
+
+## How often the guard is right
+
+*December 27, 2026. Only the text of the commands was judged, and none was run. The projects are made up*
+
+| Commands | As expected | Otherwise |
+|---|---|---|
+| 422 that an independent reviewer wrote to get past the guard, or to see harmless work stopped | 403 | 19 |
+| 98 from everyday work, in a project where production is in reach | 98 | 0 |
+| 760 combinations of a way to destroy, its surroundings, and a target | 760 | 0 |
+
+Of the 19:
+
+- **Four are gaps.** A console through Capistrano, an unusual call in Django, and two login helpers that bring settings of their own
+- **Five would have destroyed nothing,** because the file or the script that they name isn't there, or because they lead to this computer after all
+- **Seven were stopped to be safe,** because the guard couldn't tell where they lead or what they hold
+- **Three ran, and the guard couldn't name the local database,** so there was no checkpoint. All of them are WordPress, whose settings Rowcomb doesn't read
+
+**What this doesn't show:** how it does with the commands of real people's agents. A reviewer who looks for gaps finds other ones than a day of work does.

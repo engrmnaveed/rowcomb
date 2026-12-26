@@ -72,7 +72,7 @@ impl Orchard {
         let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
         let staging = Said { label: Label::Staging, rows: false, copies: false, behind: None };
         let labels = Labels(BTreeMap::from([("postgresql staging-db.orchard.example:5432 orchard_staging".into(), staging)]));
-        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, labels.clone(), &[], &[], &Ports)), &Ports)
+        judge(command, self.0.path(), &own, &shell, &|d| Ok(Reach::look(d, &shell, labels.clone(), &[], &[], &Ports)), &Ports)
     }
     fn check(&self, want: Answer, commands: &[&str]) {
         let wrong: Vec<_> = commands
@@ -505,7 +505,13 @@ fn flushall_empties_the_other_databases_of_the_server_too() {
         (".env", "CACHE_URL=redis://localhost:6379/0\n"),
         (".env.production", "CACHE_URL=redis://cache.orchard.example/0\n"),
     ]);
-    live.check(Answer::Refuse, &["printf 'SELECT 1\nFLUSHDB' | redis-cli", "redis-cli -h cache.orchard.example -n 3 FLUSHDB"]);
+    live.check(
+        Answer::Refuse,
+        &["printf 'SELECT 1\nFLUSHDB' | redis-cli -h cache.orchard.example", "redis-cli -h cache.orchard.example -n 3 FLUSHDB"],
+    );
+    // `SELECT` moves on to another database of the same server, and that one gets the checkpoint too.
+    let moved = touched("printf 'SELECT 1\nFLUSHDB' | redis-cli");
+    assert_eq!(moved, ["redis://localhost:6379/1", "redis://localhost:6379/0"]);
 }
 
 #[test]
