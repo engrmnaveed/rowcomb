@@ -5,7 +5,7 @@
 ![A table before and after an agent worked on it: three rows changed, six are new, two are gone](docs/images/changes.png)
 
 > [!IMPORTANT]
-> **There is no release yet.** It works, and it is young: tested a lot, and used by nobody yet. Names, commands and limits may still change.
+> **0.1.0 is the first version.** It works, and it is young: tested a lot, and used by nobody yet. Names, commands and limits may still change.
 
 - **Light:** one program of 9 MB. It shows a local page, beside your agent's chat or in your browser. There is no desktop application
 - **Wide:** PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey, on your own computer or behind encryption and `ssh`
@@ -17,7 +17,21 @@ It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-c
 
 ## Try it
 
-Until there is a release, you build it yourself. It needs [Rust](https://rustup.rs) and a C compiler:
+On macOS and Linux:
+
+```bash
+curl -fsSL https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.ps1 | iex
+```
+
+The script asks for no rights and changes no settings. It checks what it has downloaded, and says where it put the program. The packages aren't signed yet, so macOS refuses one that you download with a browser.
+
+If [the releases page](https://github.com/engrmnaveed/rowcomb/releases) is still empty, or if you would rather build it yourself, that needs [Rust](https://rustup.rs) and a C compiler:
 
 ```bash
 cargo install --locked --git https://github.com/engrmnaveed/rowcomb rowcomb

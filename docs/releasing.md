@@ -1,6 +1,6 @@
 # Releasing
 
-*December 27, 2026. Nothing has been released yet. This is how it will go.*
+*December 27, 2026. Nothing has been released yet. 0.1.0 is prepared: its number and its notes are in place, and steps 2 and 3 below are left.*
 
 ## What happens by itself
 
@@ -20,9 +20,9 @@
 
 ## What only the owner does
 
-1. **Decide that there is a release,** and with which number. The number is in `Cargo.toml`, and what people notice is in `CHANGELOG.md`. Both change in a pull request like any other
-2. **Make the tag:** `git tag v0.1.0 && git push origin v0.1.0`. The workflow then makes a draft with the packages, their checksums, and a statement from which commit they were built
-3. **Look at the draft and publish it.** Until then, nobody else sees it
+1. **Decide that there is a release,** and with which number. The number is in `Cargo.toml` and in the two `plugin.json` files, and what people notice is in `CHANGELOG.md`. They change in a pull request like any other
+2. **Make the tag,** on what is on `main` at GitHub and not on what is checked out here: `git fetch origin && git tag v0.1.0 origin/main && git push origin v0.1.0`. The workflow then makes a draft with the packages, their checksums, and a statement from which commit they were built
+3. **Look at the draft and publish it,** on [the releases page](https://github.com/engrmnaveed/rowcomb/releases). Until then, nobody else sees it, and the install scripts find nothing
 
 ## What a first release doesn't have yet
 
