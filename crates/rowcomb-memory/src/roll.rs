@@ -34,7 +34,7 @@ impl Store {
         let before = self.take_beside(db, Kind::Back, "Before rolling back", large, Some(&c.id), &mut |_, _, _| {})?;
         let identity = db.identity()?;
         let is = db.objects()?;
-        let now: Vec<Table> = db.tables()?.into_iter().filter(|t| t.kind == "table").collect();
+        let now: Vec<Table> = db.tables()?.into_iter().filter(|t| t.holds_rows()).collect();
         let only = match what {
             What::Everything => None,
             What::Table(t) | What::Rows(t, _) => Some(t.as_str()),
@@ -167,7 +167,19 @@ impl Store {
                 print.add(line);
                 Ok(())
             })?;
-            if print.text() != k.print {
+            let mut fits = print.text() == k.print;
+            if !fits {
+                // Some rows can be over by now, and then they aren't missing.
+                let mut left = Print::default();
+                self.read(c, k, &mut |line| {
+                    if !db.is_over(line) {
+                        left.add(line);
+                    }
+                    Ok(())
+                })?;
+                fits = left.text() == print.text();
+            }
+            if !fits {
                 return Err(format!(
                     "{} didn't come back as it was, so nothing was rolled back. A trigger may have changed what was written",
                     b.table.shown()

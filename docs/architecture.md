@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL, SQLite, MySQL and MariaDB. Redis comes next. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 26, 2026. This describes what we are going to build. **Built so far:** everything, for PostgreSQL, SQLite, MySQL, MariaDB, Redis and Valkey. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -63,7 +63,7 @@ These hold as well, and get their test with the part they belong to:
 | **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
 | **no label** | As production | As production | As production | No |
 
-**A checkpoint before a destructive command** is possible for PostgreSQL, SQLite, MySQL and MariaDB so far. On another local database the command simply runs, and the agent isn't told that a copy exists.
+**A checkpoint before a destructive command** is possible for every kind of database that Rowcomb can open. On another local database the command simply runs, and the agent isn't told that a copy exists.
 
 - **A label is made stricter on the page** with one key, and **loosened only in the user's own terminal** with `rowcomb label <database> <label>`. The guard refuses that command when an agent runs it
 - A name such as `.env.production`, or "staging" in an address, is shown as a hint. It never loosens anything
@@ -143,6 +143,16 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **What changed** is found by reading everything, because these servers can't tell which rows are new
 - **Times of the type `timestamp` are shown in UTC** in tables and changes, and as the server likes in the answer to a question
 - **Not covered:** rights, partitions as something of their own, MariaDB's sequences, and tables without a key can only be rolled back as a whole
+
+### Redis and Valkey
+
+- **All keys of a database are one table,** called `keys`, with the columns `key`, `kind`, `expires` and `value`. A value is written as in JSON. Streams, and kinds that a module adds, are kept as the bytes in which the server hands them over
+- **Reading only:** the server itself says about each of its commands whether it only reads, and only those are passed on. Scripts are left out, because one that never ends stops the server for everybody. [A test](../crates/rowcomb-drivers/tests/redis.rs) tries 63 ways past it
+- **A key that has ended isn't missing.** One that ends within ten seconds counts as gone, before and afterwards
+- **A roll back is one step** on the server, and what somebody else changes meanwhile stops it, for databases of up to 20,000 keys. After that step it can't be taken back, except with the checkpoint from just before
+- **A server can't hold still.** What others write while a checkpoint is taken can be in it or not
+- **Encryption** needs an address that begins with `rediss://`, because Redis can't offer it on the same port
+- **Not covered:** the time to live of single fields in a hash, functions, users and settings. Checkpoints need version 7 or newer
 
 ## The page, and how its port is protected
 

@@ -115,11 +115,22 @@ pub fn moves_on(text: &str) -> bool {
     text.lines().any(|l| l.trim_start().starts_with("\\c")) || statements(text).iter().any(|s| s[0] == "USE")
 }
 
+/// The same for Redis, where `SELECT` picks a database.
+pub fn selects(text: &str) -> bool {
+    text.lines().any(|l| l.trim().to_lowercase().strip_prefix("select ").is_some_and(|n| n.trim().bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// What `FLUSHALL` does, whichever of the server's databases it is sent to.
+pub const EVERY_REDIS: &str = "empty every Redis database of the server";
+
 /// Commands of Redis and MongoDB, and calls in code, that destroy everything.
 pub fn destroys_other(text: &str) -> Option<String> {
     let plain: String = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let has = |all: &[&str]| all.iter().any(|w| plain.contains(w));
-    if has(&["flushall", "flushdb"]) {
+    if has(&["flushall"]) {
+        return Some(EVERY_REDIS.into());
+    }
+    if has(&["flushdb"]) {
         return Some("empty a whole Redis database".into());
     }
     if has(&["dropdatabase(", "dropdatabase\""]) {

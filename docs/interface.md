@@ -1,6 +1,6 @@
 # Rowcomb interface
 
-*December 27, 2026. For PostgreSQL, SQLite, MySQL and MariaDB, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
+*December 27, 2026. For PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey, all of this is built, except where it says so. [The architecture](architecture.md) says how it works behind the screen.*
 
 ## The commands
 
@@ -13,7 +13,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb list` | The project's databases with kind, address without password, and label | The same |
 | `rowcomb structure <database> [table]` | Tables, columns, kinds, keys, and about how many rows | The same |
 | `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000 | Refused, unless the user allowed rows |
-| `rowcomb ask <database> "<question>"` | One question that only reads, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
+| `rowcomb ask <database> "<question>"` | One question that only reads, in SQL or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |

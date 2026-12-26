@@ -131,4 +131,18 @@ impl Container {
         let dump = "$(command -v mysqldump || command -v mariadb-dump) -uroot -h127.0.0.1 --protocol=tcp --no-data --routines --triggers --events --skip-comments --no-tablespaces --skip-lock-tables --force \"$1\" 2>&1; true";
         docker(&["exec", "-e", "MYSQL_PWD=s3cret", &self.name, "sh", "-c", dump, "sh", database])
     }
+
+    /// Redis or Valkey, without a password and without writing anything to a disk.
+    pub fn redis(image: &str, options: &[&str]) -> Container {
+        let program = if image.contains("valkey") { "valkey-server" } else { "redis-server" };
+        let c = Container::start("redis", image, 6379, options, &[program, "--save", "", "--appendonly", "no"]);
+        wait_for("Redis", || {
+            Command::new("docker").args(["exec", &c.name, "redis-cli", "ping"]).output().is_ok_and(|o| o.stdout.starts_with(b"PONG"))
+        });
+        c
+    }
+    /// Asks through the server's own program.
+    pub fn redis_ask(&self, database: &str, words: &[&str]) -> String {
+        self.run(&[&["redis-cli", "-n", database], words].concat())
+    }
 }

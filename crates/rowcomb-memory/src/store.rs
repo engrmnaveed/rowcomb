@@ -161,7 +161,7 @@ impl Store {
         let done = (|| -> Result<_> {
             let mark = db.mark()?;
             let all = db.tables()?;
-            let tables: Vec<&Table> = all.iter().filter(|t| t.kind == "table").collect();
+            let tables: Vec<&Table> = all.iter().filter(|t| t.holds_rows()).collect();
             let mut kept = vec![];
             for (i, t) in tables.iter().enumerate() {
                 news(t, i, tables.len());

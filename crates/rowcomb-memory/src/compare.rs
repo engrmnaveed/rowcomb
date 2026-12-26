@@ -134,6 +134,9 @@ pub(crate) fn difference(
     }
     let mut wanted: HashSet<u64> = HashSet::new();
     store.read(c, k, &mut |line| {
+        if db.is_over(line) {
+            return Ok(());
+        }
         let line = if same_columns { line.to_vec() } else { lines::pick(line, &old_places) };
         let id = short(&lines::pick(&line, &by));
         match open.remove(&id) {
@@ -237,6 +240,12 @@ fn without_key(
 }
 
 /// What is different about a table itself.
+/// Whether an object's full name means this table. Each database writes it in its own way: with a schema or without, in quotes of two kinds.
+fn means(full: &str, table: &str) -> bool {
+    let plain = [table.to_string(), format!("\"{}\"", table.replace('"', "\"\"")), format!("`{}`", table.replace('`', "``"))];
+    plain.iter().any(|p| full == p || full.strip_suffix(p.as_str()).is_some_and(|front| front.ends_with('.')))
+}
+
 fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<String> {
     let mut all = vec![];
     for c in &new.columns {
@@ -253,11 +262,8 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
     all.extend(
         old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| format!("The column {} is gone", o.name)),
     );
-    // Each database writes the name of a table in its own way: with its schema or without, and in quotes of two kinds.
     let of = |all: &[Object], t: &Table| {
-        let plain = [t.name.clone(), format!("\"{}\"", t.name.replace('"', "\"\"")), format!("`{}`", t.name.replace('`', "``"))];
-        let own = |n: &String| plain.iter().any(|p| n == p || n.strip_suffix(p.as_str()).is_some_and(|front| front.ends_with('.')));
-        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(own)).cloned().collect::<Vec<_>>()
+        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| means(n, &t.name))).cloned().collect::<Vec<_>>()
     };
     all.extend(objects(&of(was, old), &of(is, new)));
     all
@@ -321,7 +327,7 @@ impl Store {
         let mark = db.mark()?;
         // The server's own knowledge about new rows only counts for the same server, the same database and the same history.
         let known = c.identity.is_some() && c.identity == *identity && c.mark.as_deref().is_some_and(|m| is_later(mark.as_deref(), m));
-        let tables: Vec<Table> = db.tables()?.into_iter().filter(|t| t.kind == "table").collect();
+        let tables: Vec<Table> = db.tables()?.into_iter().filter(|t| t.holds_rows()).collect();
         let mut all = Changes::default();
         let mut seen = Print::default();
         for k in c.tables.iter().filter(|k| only.is_none_or(|o| k.table.shown() == o)) {
@@ -399,8 +405,18 @@ impl Store {
         }
         if only.is_none() {
             let alone = |all: &[Object]| all.iter().filter(|o| o.of.is_none()).cloned().collect::<Vec<_>>();
-            all.others = objects(&alone(&c.objects), &alone(is));
-            all.others.iter().for_each(|s| seen.add(s.as_bytes()));
+            objects(&alone(&c.objects), &alone(is)).iter().for_each(|s| seen.add(s.as_bytes()));
+            // A table that is listed already, with what is different about it, doesn't have to be named once more.
+            let told: Vec<&str> = all
+                .tables
+                .iter()
+                .filter(|t| t.made || t.dropped || !t.structure.is_empty())
+                .map(|t| t.table.rsplit('.').next().unwrap_or(&t.table))
+                .collect();
+            let new = |all: Vec<Object>| {
+                all.into_iter().filter(|o| o.kind != "table" || !told.iter().any(|t| means(&o.name, t))).collect::<Vec<_>>()
+            };
+            all.others = objects(&new(alone(&c.objects)), &new(alone(is)));
         }
         all.seen = seen.text();
         Ok(all)

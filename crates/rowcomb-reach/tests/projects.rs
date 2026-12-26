@@ -35,7 +35,7 @@ impl Orchard {
     }
     fn look_with(&self, here: &Ports, shell: &[(&str, &str)], labels: Labels) -> Reach {
         let shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Reach::look(self.0.path(), &shell, labels, &[], here)
+        Reach::look(self.0.path(), &shell, labels, &[], &[], here)
     }
 }
 

@@ -72,7 +72,7 @@ impl Orchard {
         let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
         let staging = Said { label: Label::Staging, rows: false, copies: false, behind: None };
         let labels = Labels(BTreeMap::from([("postgresql staging-db.orchard.example:5432 orchard_staging".into(), staging)]));
-        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, labels.clone(), &[], &Ports)), &Ports)
+        judge(command, self.0.path(), &own, &shell, &|| Ok(Reach::look(self.0.path(), &shell, labels.clone(), &[], &[], &Ports)), &Ports)
     }
     fn check(&self, want: Answer, commands: &[&str]) {
         let wrong: Vec<_> = commands
@@ -484,4 +484,21 @@ fn a_database_that_is_a_file_can_simply_be_deleted() {
         let v = o.judge(command);
         assert!(v.answer == Answer::Allow && v.touched.is_empty(), "{command}: {:?}", v.touched);
     }
+}
+
+#[test]
+fn flushall_empties_the_other_databases_of_the_server_too() {
+    let o = Orchard::new(&[(
+        ".env",
+        "CACHE_URL=redis://localhost:6379/0\nJOBS_URL=redis://localhost:6379/1\nOTHER_URL=redis://localhost:6380/0\n",
+    )]);
+    let touched = |c: &str| o.judge(c).touched.iter().map(|d| d.address.shown()).collect::<Vec<_>>();
+    assert_eq!(touched("redis-cli FLUSHALL"), ["redis://localhost:6379/0", "redis://localhost:6379/1"]);
+    assert_eq!(touched("redis-cli -n 1 FLUSHDB"), ["redis://localhost:6379/1"]);
+    assert_eq!(touched("redis-cli FLUSHDB"), ["redis://localhost:6379/0"]);
+    let live = Orchard::new(&[
+        (".env", "CACHE_URL=redis://localhost:6379/0\n"),
+        (".env.production", "CACHE_URL=redis://cache.orchard.example/0\n"),
+    ]);
+    live.check(Answer::Refuse, &["printf 'SELECT 1\nFLUSHDB' | redis-cli", "redis-cli -h cache.orchard.example -n 3 FLUSHDB"]);
 }

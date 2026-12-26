@@ -39,7 +39,7 @@ Everything else runs as if Rowcomb weren't there. It answers within a few millis
 
 **Say what your databases are.** `rowcomb list` shows them, and `rowcomb label <database> staging` or `development` says that one isn't production. You have to do that yourself, in your own terminal. An agent can't.
 
-**Before a destructive command runs on a local PostgreSQL, MySQL, MariaDB or SQLite, Rowcomb takes a checkpoint.** Deleting a SQLite file counts as one. One is taken at the start of each session as well. `rowcomb changes` shows what is different since then, and `rowcomb rollback <database>` puts it back. Only you can do that, not your agent.
+**Before a destructive command runs on a local PostgreSQL, MySQL, MariaDB, SQLite or Redis, Rowcomb takes a checkpoint.** Deleting a SQLite file counts as one. One is taken at the start of each session as well. `rowcomb changes` shows what is different since then, and `rowcomb rollback <database>` puts it back. Only you can do that, not your agent.
 
 ## What it recognises
 
@@ -55,4 +55,4 @@ It is a seat belt, not a wall.
 - **What a program does inside of itself can't be seen.** A test or a script that empties a table is an example
 - **It doesn't know hosting companies.** A command that deletes a server or a whole project at a provider passes
 - **It can be fooled** by someone who tries. It is made for mistakes, not for attacks
-- **There are no checkpoints of Redis yet, nor of databases that Rowcomb only recognises.** On another local database, a destructive command simply runs
+- **There are no checkpoints of databases that Rowcomb only recognises,** such as MongoDB and SQL Server. On another local database, a destructive command simply runs

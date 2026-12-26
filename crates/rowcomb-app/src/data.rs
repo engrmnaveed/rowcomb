@@ -1,6 +1,6 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
 use crate::{Answer, App, Line, Open, Result, VERSION, columns, list::describe, record::ago, tunnel::Tunnel, vault};
-use rowcomb_drivers::{Driver, Refused, Rows, Table, Way, Window, mysql::Mysql, postgres::Postgres, sqlite::Sqlite};
+use rowcomb_drivers::{Driver, Refused, Rows, Table, Way, Window, mysql::Mysql, postgres::Postgres, redis::Redis, sqlite::Sqlite};
 use rowcomb_reach::{
     Database,
     address::{At, Kind},
@@ -70,7 +70,7 @@ impl App {
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
-        if ![Kind::Postgres, Kind::MySql].contains(&d.address.kind) {
+        if ![Kind::Postgres, Kind::MySql, Kind::Redis].contains(&d.address.kind) {
             return Err(format!("Rowcomb can't open {} yet", d.address.kind.word()));
         }
         // A password that the address holds counts more, and then the keychain isn't asked at all.
@@ -92,6 +92,7 @@ impl App {
         }
         let done: Result<Box<dyn Driver>> = match d.address.kind {
             Kind::MySql => Mysql::connect(&d.address, way).map(|m| Box::new(m) as _),
+            Kind::Redis => Redis::connect(&d.address, way).map(|r| Box::new(r) as _),
             _ => Postgres::connect(&d.address, way).map(|p| Box::new(p) as _),
         };
         match done {

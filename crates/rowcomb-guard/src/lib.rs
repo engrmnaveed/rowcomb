@@ -93,7 +93,19 @@ pub fn judge(
     let mut worst = Verdict::allow();
     let mut touched: Vec<Database> = vec![];
     for hit in &found.hits {
-        for landing in hit.lands(&reach, here) {
+        let mut landings = hit.lands(&reach, here);
+        if hit.what == sql::EVERY_REDIS {
+            // The other databases of the same server go as well, and one of them may be more precious.
+            let others = |l: &Landing| match l {
+                Landing::On(d) => {
+                    reach.databases.iter().filter(|o| o.address.kind == d.address.kind && o.address.at == d.address.at).cloned().collect()
+                }
+                _ => vec![],
+            };
+            let more: Vec<Landing> = landings.iter().flat_map(others).map(|d| Landing::On(Box::new(d))).collect();
+            landings.extend(more);
+        }
+        for landing in landings {
             let v = decide(hit, &landing, &reach);
             if v.answer == Answer::Allow
                 && let Landing::On(d) = landing
