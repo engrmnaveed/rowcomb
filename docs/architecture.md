@@ -1,0 +1,184 @@
+# Rowcomb architecture
+
+*December 26, 2026. This describes what we are going to build. Today only the empty command and the checks around it exist, and nothing has been measured. When a part is built, its section changes from plan to fact in the same pull request.*
+
+## The design in short
+
+Rowcomb is one small Rust program that does everything. It reads a project's settings to find the databases, keeps checkpoints of them, answers commands for agents, and serves one interface as a local page.
+
+Three ideas hold it together:
+
+1. **It starts from the project.** Nobody types in a connection that the project already knows
+2. **Every view has a memory.** Wherever data is shown, a mark says what is new, changed or gone since the checkpoint
+3. **A label decides what may happen.** What you, an agent and the guard may do depends on whether a database is local, development, staging or production
+
+## The parts
+
+```mermaid
+flowchart TD
+    PAGE["the page<br/>what people see"] -- "requests, and one stream of news" --> SERVE
+    CLI["commands<br/>for agents, scripts, Hexcomb"] --> APP
+    PLUGIN["a plugin per agent<br/>hooks that call commands"] --> CLI
+    SERVE["serve<br/>the local page, and its protection"] --> APP
+    APP["app<br/>state, named actions, keymaps as data"]
+    APP --> REACH["reach<br/>a project's settings, labels"]
+    APP --> GUARD["guard<br/>rules for commands, the decision"]
+    APP --> MEMORY["memory<br/>checkpoints, what changed, rolling back"]
+    APP --> RECORD["record<br/>what happened"]
+    GUARD --> REACH
+    MEMORY --> DRIVERS
+    APP --> DRIVERS["drivers<br/>one per family, behind one small set of questions"]
+    DRIVERS -. pipes .-> PARTS["downloaded parts<br/>MongoDB, SQL Server, DuckDB, ClickHouse"]
+```
+
+Each part becomes a crate named `rowcomb-<part>` when its first code is written, not before.
+
+**A driver answers a small set of questions:** what is there, a window of rows after a given key, fingerprints per block, one question that only reads, and writing rows back. Every family answers the same set, so the memory and the page don't care which database is behind it.
+
+**A downloaded part is a small program of its own,** asked through pipes. If it crashes, only one answer is lost. Its address and checksum are part of Rowcomb, so nothing in a project can change them.
+
+## The rules
+
+Four of them are checked by [a test](../crates/rowcomb/tests/rules.rs) on every change:
+
+1. **Nothing below `serve` knows about the page or about HTTP.** So the same core stands behind the page and the commands
+2. **Nothing in the core knows a particular agent.** Agents are plugins that call commands and translate their own events
+3. **No part starts another program unless the test names it.** Opening a project must never run anything from it, and this keeps the places small where that could go wrong
+4. **Every dependency has a licence we can ship**
+
+These hold as well, and get their test with the part they belong to:
+
+5. **Reading only is enforced by the database,** through a login or a transaction that can't write, never by checking the text of a question. Checks of the text have been beaten again and again in similar tools
+6. **When in doubt, it is production.** An address that can't be read with certainty gets no label, and no label is treated as production
+7. **A password is never in an answer, a log or an error message**
+8. **Nothing on the page loosens a label, lets a blocked command through, or changes production.** An agent may be able to click there
+
+## Labels
+
+| Label | You | An agent that looks | An agent's destructive command | Checkpoints |
+|---|---|---|---|---|
+| **local** | Everything | Structure and rows | Runs after a checkpoint | Yes, by themselves |
+| **development,** on another computer | Everything | Structure and rows | Runs after a checkpoint, if they are on | After one question, with size and time |
+| **staging** | Look and ask | Structure and rows | You are asked. Where the agent can't ask, it is refused | No |
+| **production** | Look and ask, in a marked frame | Structure only, unless you allow rows | Always refused | No |
+| **no label** | As production | As production | As production | No |
+
+**In step 1 there are no checkpoints yet.** A destructive command on a local database then simply runs, and nothing may suggest that a copy exists.
+
+- **A label is made stricter on the page** with one key, and **loosened only in the user's own terminal** with `rowcomb label <database> <label>`. The guard refuses that command when an agent runs it
+- A name such as `.env.production`, or "staging" in an address, is shown as a hint. It never loosens anything
+
+### Not everything on this computer is local
+
+`localhost` alone doesn't prove that a database is local. These addresses look local and can lead to production:
+
+| It looks local | It may be |
+|---|---|
+| `localhost:5433` | A tunnel to a server, opened with `ssh -L`, `kubectl port-forward` or a cloud provider's proxy |
+| `postgres://localhost/orchard?host=db.orchard.example` | PostgreSQL's own library follows the `host` after the question mark |
+| `postgres://${DB_HOST}/orchard` | Whatever the environment says when the command runs |
+
+So **local** needs more than the address: a service from the project's own compose file, a file or a socket on this computer, or a port where a database or a container is seen listening. A known tunnel gets no label. Anything that can't be read with certainty gets none either.
+
+What happens on a port where Rowcomb can't see who is listening, which is common when the database runs as another user, is open. **Step 1 tries it on all three systems and decides.** The label is worked out again when a decision needs it, because a tunnel can open after the session began.
+
+## Reach: finding the databases
+
+Rowcomb reads files and never runs anything from the project. Files that are code are read as text for the names they mention.
+
+| It reads | For |
+|---|---|
+| `.env` and `.env.*` | Addresses such as `DATABASE_URL` and `REDIS_URL`, and single settings for host, port, name and password |
+| Compose files | Database services, their ports and settings |
+| `prisma/schema.prisma`, `drizzle.config.*` | Which setting holds the address |
+| `config/database.yml`, `application.properties`, `appsettings.json` | Connections of Rails, Spring and .NET, per environment |
+| The environment of the shell it was started from | The same names |
+
+**A password found in a project stays in its file.** It is read at the moment of connecting, and no copy is kept.
+
+## Guard: stopping a command in time
+
+1. **It recognises commands that destroy:** `DROP`, `TRUNCATE` and deletes without a condition, and the reset and forced-push commands of Prisma, Drizzle, Rails, Laravel, Django and others. The rules are data
+2. **It finds where the command lands:** an address in the command, a setting given with it, a file it loads, the environment it names, and then the project's settings for that tool
+3. **The label decides**
+4. **If it can't tell,** it refuses when production or a database without a label is within reach
+
+It answers within milliseconds, because what a project can reach is worked out when a session starts. **It also guards its own controls:** an agent's command or edit that would change Rowcomb's own settings is refused in the same way.
+
+## Memory: checkpoints and rolling back
+
+A checkpoint is a copy of each table's rows at one moment, sorted by key, with the table's structure. It lives in Rowcomb's own folder, never in the project.
+
+- **One moment for all tables,** through a transaction that sees the data as it was at its start. Reading doesn't stop the app from writing
+- **Only what changed is copied again.** Rows are kept in blocks with a fingerprint each, and only blocks whose fingerprint differs are copied
+- **What changed** is found by walking the checkpoint and the database side by side in the order of the key
+- **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
+- **Before every roll back** a checkpoint is taken, so that it can be taken back too
+
+**Whether this is fast enough is not known.** Step 2 measures it with throwaway code before anything rests on it.
+
+**Who changed a row can't be read from the database.** Rowcomb shows which commands ran in that time, and says plainly that this is all it knows.
+
+## The page, and how its port is protected
+
+The page is part of the program: TypeScript, one small library for drawing, and a grid of our own that draws only the rows in view. Rows come in windows by key, never by counting from the start, so a table is never loaded whole.
+
+1. It listens on the local address only
+2. Every request is checked for its host name, which stops a website from reaching it by pointing its own name at this computer
+3. Every start makes a new secret. The page gets it once through a link and keeps it as a cookie that scripts can't read and other sites can't send
+4. A request that changes something must come from our own page and carry a header that only our page sets
+5. The page loads nothing from elsewhere and sends nothing elsewhere, and the browser enforces it
+6. It stops ten minutes after the last page closed, unless a checkpoint is running
+
+## Where things live
+
+| What | Where |
+|---|---|
+| A password from a project's file | Stays there |
+| A password typed into Rowcomb | The system's keychain. On a server without one, in memory only |
+| Labels, and what the user allowed | Rowcomb's own settings folder |
+| Checkpoints and the record | Rowcomb's own state folder, readable by the user only. They hold data as plainly as the development database does |
+| In the project | Nothing |
+
+## Limits
+
+These are targets. **None is measured yet.** Each gets a test with the part it belongs to, and a change that breaks one doesn't ship.
+
+| What | Limit | Test |
+|---|---|---|
+| The program, with the four built-in families and the page | 30 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
+| Memory when idle | 50 MB | With `serve` |
+| Memory with a table of 10 million rows open | 100 MB | Step 3 |
+| From Enter to the first rows of a local table | 1 second | Step 3 |
+| The next window of rows while scrolling, locally | 50 milliseconds | Step 3 |
+| The guard's answer | 50 milliseconds | Step 1 |
+| A checkpoint of 1 GB, and its roll back, with 4 GB of memory | A minute each | Step 2 measures |
+| A later checkpoint when nothing changed | 2 seconds per GB | Step 2 measures |
+| What changed in a table of a million rows | 2 seconds | Step 2 measures |
+
+## How it is tested
+
+AI agents write most of the code. The danger we most want to avoid is an agent changing a test to match wrong behaviour, so **the real thing is the referee:**
+
+- **The database.** A test makes random inserts, changes, deletes and changes of structure on a real server, and knows the truth itself. What Rowcomb says changed must equal it. After a roll back, the database must equal the checkpoint
+- **The guard** replays the commands of known cases, and a week of ordinary commands that must pass
+- **Reading only:** every published way past it runs against real databases
+- **The page** is driven by a real browser, with the keyboard alone, 600 pixels wide and wider
+
+## What it can't do
+
+It is a seat belt, not a wall:
+
+- It can't see what a program does inside itself, such as a test that empties a table
+- It can't know that a call to a hosting company will remove a database
+- It asks whether a person is typing before it loosens a label, but a determined program can pretend to be one
+- An agent that may read rows can be misled by text inside them. Rowcomb marks rows as data, which helps and guarantees nothing
+- What you look at in an agent's own pane, the agent can read too
+
+## Open questions
+
+- Is copying quick enough? Step 2
+- How do we tell a tunnel from a local database when we can't see who is listening? Step 1
+- How does the secret reach a page in an agent's pane, where the address may hold none? Step 3
+- Which keys does each place keep for itself? Step 3
+- Is there a check that only a person can pass, and that is kinder than a trip to the terminal?
