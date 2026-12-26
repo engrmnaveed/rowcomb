@@ -1,7 +1,7 @@
 //! Finds the commands that destroy data in what an agent wants to run, and what each says about its target.
 use crate::{
     Landing, Own,
-    rules::RULES,
+    rules::{HOST, RULES},
     shell::{Plain, split},
     sql,
 };
@@ -327,6 +327,11 @@ impl Walk<'_> {
         // What follows the first word that stands alone.
         let after = |word: &str| rest.iter().position(|w| w == word).map_or(vec![], |i| rest[i + 1..].to_vec());
         self.files(&name, &rest, around);
+        // Some of these can also run another command, so they are asked before that one is looked at.
+        let ran = rest.iter().any(|w| ["run", "exec", "--"].contains(&w.as_str()));
+        for r in RULES.iter().filter(|r| r.tool == HOST && !ran && r.fits(&name, &rest)) {
+            self.hit(r.what, Aim::Nothing("The tool doesn't show in which project or on which server.".into()), around);
+        }
         let go = |s: &mut Self, words: Vec<String>, around: &mut Around| s.program(words, input.clone(), around, deep + 1);
         match name.as_str() {
             "sudo" | "doas" => return go(self, skip_options(&rest, &["-u", "-g", "-h", "-p", "-C", "-T"]), around),
@@ -717,7 +722,7 @@ impl Walk<'_> {
             }
             return;
         }
-        for r in RULES.iter().filter(|r| r.fits(name, rest)) {
+        for r in RULES.iter().filter(|r| r.tool != HOST && r.fits(name, rest)) {
             let url = o.value(&["--url", "--database-url", "--db-url", "-database", "-D", "-u"]);
             let given = url.or_else(|| rest.iter().find(|w| Address::read(w).is_some()).cloned());
             let aim = match given {
@@ -728,6 +733,19 @@ impl Walk<'_> {
                 None => Aim::Tool { tool: r.tool, file: o.value(&["--schema", "--config", "-c"]), stage: self.stage(r.tool, rest, around) },
             };
             self.hit(r.what, aim, around);
+        }
+        // A database at Cloudflare is only there with this word. Without it, the tool works on a file of this computer.
+        if name == "wrangler" && rest.iter().any(|w| w == "execute") && o.has(&["--remote"]) {
+            let given = Options::read(rest, &["--command", "--file"]);
+            let text = given.value(&["--command"]).or_else(|| given.value(&["--file"]).and_then(|f| read_file(&self.path(&f, around))));
+            if let Some(what) = text.as_deref().and_then(sql::destroys) {
+                self.hit(what, Aim::Nothing("The tool doesn't show in which project or on which server.".into()), around);
+            }
+        }
+        if name == "mongorestore" && rest.iter().any(|w| w == "--drop") {
+            let given = rest.iter().flat_map(|w| w.split('=')).find(|w| Address::read(w).is_some());
+            let aim = given.map_or(Aim::Nothing("It names no server.".into()), |a| Aim::Address(a.to_string()));
+            self.hit("drop everything that the backup holds and put the backup in its place", aim, around);
         }
         if name == "dropdb" || name == "mysqladmin" && rest.iter().any(|w| w == "drop") {
             let kind = if name == "dropdb" { Kind::Postgres } else { Kind::MySql };
@@ -825,6 +843,13 @@ impl Walk<'_> {
         let mut what = texts.iter().find_map(|t| if other { sql::destroys_other(t) } else { sql::destroys(t) });
         if name == "pg_restore" {
             what = o.has(&["-c", "--clean"]).then(|| "drop everything that the backup holds and put the backup in its place".into());
+        }
+        // The names of the keys come from somewhere else, usually from a list of all of them.
+        if kind == Kind::Redis
+            && what.is_none()
+            && texts.last().is_some_and(|t| ["del", "unlink"].contains(&t.trim().to_lowercase().as_str()))
+        {
+            what = Some("delete many keys".into());
         }
         // `destroys` finds nothing in a text that nobody can see. Then the target decides whether that is fine.
         let unseen = what.is_none() && texts.iter().any(|t| t.contains("$(…)"));

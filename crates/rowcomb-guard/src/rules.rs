@@ -28,7 +28,12 @@ const DROP: &str = "drop the database";
 const UNDO: &str = "undo migrations, which drops tables or columns";
 const EMPTY: &str = "delete all rows";
 
-pub const RULES: [Rule; 46] = [
+/// Tools of hosting companies and the like. Which database they mean can't be seen in the project, so the guard only lets them through
+/// where the project can reach nothing precious.
+pub const HOST: &str = "host";
+const GONE: &str = "delete a whole database, or the server that it is on";
+
+pub const RULES: &[Rule] = &[
     rule("prisma", &["prisma"], &[&["migrate"], &["reset"]], &[], RESET),
     rule("prisma", &["prisma"], &[&["db"], &["push"]], &["--force-reset"], RESET),
     rule(
@@ -87,6 +92,29 @@ pub const RULES: [Rule; 46] = [
     rule("doctrine", &["console"], &[&["doctrine:fixtures:load", "d:f:l"]], &[], EMPTY),
     rule("wordpress", &["wp"], &[&["db"], &["reset", "drop", "clean"]], &[], "drop every table"),
     rule("payload", &["payload"], &[&["migrate:fresh", "migrate:reset", "migrate:refresh"]], &[], RESET),
+    rule(HOST, &["hasura"], &[&["migrate"], &["apply"]], &["--down"], UNDO),
+    rule(HOST, &["heroku"], &[&["pg:reset*", "addons:destroy", "apps:destroy"]], &[], GONE),
+    rule(HOST, &["neonctl", "neon"], &[&["branches", "databases", "projects"], &["delete", "reset"]], &[], GONE),
+    rule(HOST, &["turso"], &[&["db", "group"], &["destroy"]], &[], GONE),
+    rule(HOST, &["pscale"], &[&["database", "branch"], &["delete"]], &[], GONE),
+    rule(HOST, &["supabase"], &[&["projects", "branches"], &["delete"]], &[], GONE),
+    rule(HOST, &["railway"], &[&["volume"], &["delete"]], &[], GONE),
+    rule(HOST, &["fly", "flyctl"], &[&["postgres", "pg", "mpg", "apps", "volumes"], &["destroy", "delete"]], &[], GONE),
+    rule(HOST, &["wrangler"], &[&["d1"], &["delete"]], &[], GONE),
+    rule(HOST, &["aws"], &[&["rds"], &["delete-*"]], &[], GONE),
+    rule(HOST, &["aws"], &[&["dynamodb"], &["delete-table"]], &[], GONE),
+    rule(HOST, &["gcloud"], &[&["sql"], &["databases", "instances"], &["delete"]], &[], GONE),
+    rule(HOST, &["az"], &[&["postgres", "mysql", "mariadb", "sql", "cosmosdb"], &["delete"]], &[], GONE),
+    rule(HOST, &["doctl"], &[&["databases", "database", "db", "dbs"], &["delete", "d", "rm"]], &[], GONE),
+    rule(HOST, &["kubectl"], &[&["delete"], &["pvc*", "persistentvolumeclaim*", "pv", "pv/*"]], &[], GONE),
+    rule(HOST, &["terraform", "tofu", "terragrunt", "pulumi"], &[&["destroy"]], &[], "delete servers, maybe with their databases"),
+    rule(
+        HOST,
+        &["terraform", "tofu", "terragrunt"],
+        &[&["apply"]],
+        &["-destroy", "--destroy"],
+        "delete servers, maybe with their databases",
+    ),
 ];
 
 impl Rule {
