@@ -1,7 +1,7 @@
 name: Packages
 
-# Builds what people install, and installs it on fresh machines. A tag such as v0.1.0 also makes a draft of a release with it. Only the
-# owner makes a tag, and only the owner turns the draft into a release.
+# Builds what people install, and installs it on fresh machines. A tag such as v0.1.0 also makes a draft of a release with it. A tag
+# is only made when the owner has said yes to a release, and somebody tries the draft before it is published.
 on:
   pull_request:
     paths:

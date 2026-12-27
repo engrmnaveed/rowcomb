@@ -61,7 +61,7 @@ irm https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.ps1 
 The script needs no administrator rights and changes no settings. It checks what it has downloaded, and says where it put the program.
 
 <details>
-<summary><b>The releases page is still empty, or you would rather build it yourself</b></summary>
+<summary><b>You would rather build it yourself</b></summary>
 
 That needs [Rust](https://rustup.rs) and a C compiler:
 
