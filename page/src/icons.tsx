@@ -59,8 +59,8 @@ export const kindOfTable = (kind: string | undefined): Name => (kind === "keys" 
 export function kindOfColumn(kind: string | undefined): Name {
   const k = (kind ?? "").toLowerCase();
   if (/\[\]$|^array|^list|^set\b/.test(k)) return "list";
-  if (/^(small|big|medium|tiny)?int|^long|^serial|^numeric|^decimal|^real|^double|^float|^money|^oid$|^number/.test(k)) return "number";
   if (/^bool|^bit\(1\)|^tinyint\(1\)/.test(k)) return "yesno";
+  if (/^(small|big|medium|tiny)?int|^long|^serial|^numeric|^decimal|^real|^double|^float|^money|^oid$|^number/.test(k)) return "number";
   if (/date|time|^year|^interval/.test(k)) return "time";
   if (/json|^object$|^document|^hash/.test(k)) return "json";
   if (/^uuid|objectid/.test(k)) return "id";

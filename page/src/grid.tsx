@@ -32,7 +32,7 @@ export function unfolded(v: Value | undefined): string {
   }
   return out;
 }
-export const isNumber = (kind: string | undefined) => /^(small|big)?int|^long|^integer|^numeric|^decimal|^real|^double|^float|^money|^oid/.test(kind ?? "");
+export const isNumber = (kind: string | undefined) => kindOfColumn(kind) === "number";
 // What a text takes on the screen, in the letters of the page. A guess by the number of letters cut off dates while half of the page was empty.
 let ruler: CanvasRenderingContext2D | null = null;
 function wide(text: string, bold = false): number {

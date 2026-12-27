@@ -398,7 +398,9 @@ export async function sortBy(t: TableTab | null, g: GridState, column: string | 
 const isPlain = (v: string) => /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(v);
 /** An answer to a question as a table of its own. */
 export function gridOf(r: Rows): GridState {
-  return { ...emptyGrid(), rows: r.rows, columns: unique(r.columns), kinds: r.kinds };
+  // SQLite doesn't say what it has worked out. If every value looks like a number, it is meant as one.
+  const looks = (i: number) => r.rows.some((x) => x[i] != null) && r.rows.every((x) => x[i] == null || isPlain(x[i]!));
+  return { ...emptyGrid(), rows: r.rows, columns: unique(r.columns), kinds: r.kinds.map((k, i) => k || (looks(i) ? "number" : "")) };
 }
 /** Two columns of an answer can have one name. The page needs to tell them apart. */
 function unique(all: string[]): string[] {

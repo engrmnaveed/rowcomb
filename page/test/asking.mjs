@@ -170,6 +170,8 @@ async function use(browser, width) {
   await type("select kind, count(*) as n from trees group by kind order by 1");
   await press("Control+Enter");
   await is("an answer", answer, [["Apple", "2"], ["Pear", "1"]]);
+  assert.deepEqual(await page.locator(".lines .row").first().locator(".cell").evaluateAll((all) => all.map((c) => c.classList.contains("num"))), [false, true], "a number that was worked out stands as one");
+  assert.ok((await page.locator(".bar.answer").boundingBox()).height < 40, "the answer's bar has one line");
   await page.locator(".bar button", { hasText: "Keep…" }).click();
   await type("Trees by kind");
   await press("Enter");

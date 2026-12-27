@@ -115,7 +115,7 @@ export function QuestionTab({ t }: { t: Question }) {
       <div class="seam" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.editor ?? 220, 1, (n) => { look.editor = Math.max(80, Math.min(innerHeight - 260, n)); }, true)} />
       {t.why && <p class="pad gone wrap">{t.why}</p>}
       {t.why && mayChange(t.db) && <p class="pad quiet">Is it meant to change data? <Button a="Run It as a Change" name="Look at what it changes…" /></p>}
-      {a && <div class="bar quiet"><span class="cut">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{t.more ? ", and there are more" : ""} in {t.milliseconds} ms{t.asked && t.asked !== t.text.trim() && <> <span class="faint">from</span> <code>{t.asked.replace(/\s+/g, " ").slice(0, 160)}</code></>}</span>
+      {a && <div class="bar quiet answer"><span class="cut">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{t.more ? ", and there are more" : ""} in {t.milliseconds} ms{t.asked && t.asked !== t.text.trim() && <> <span class="faint">from</span> <code>{t.asked.replace(/\s+/g, " ").slice(0, 160)}</code></>}</span>
         <span class="tools"><Tool icon="columns" name="Columns" run={(e) => openMenuAt(e.currentTarget as Element, columnsMenu(a, s, true))} /><Tool icon="save" name="Save the answer" run={(e) => openMenuAt(e.currentTarget as Element, saveMenu(a, s))} /></span></div>}
       {a && <div class="split"><Grid t={null} g={a} s={s} key={`${t.number} ${a.columns.join()}`} /></div>}
     </>
