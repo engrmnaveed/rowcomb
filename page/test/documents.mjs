@@ -77,7 +77,7 @@ try {
   await until("both values", async () => (await text()).includes('{"height":0.1}') && (await text()).includes('{"height":99}'), text);
   // Back to how it was, one document only.
   await press("Control+Alt+z");
-  await see("Roll back this row of trees");
+  await see("Roll back this row of trees in orchard_dev to");
   await sleep(300);
   await press("Enter");
   await until("the document is back", () => mongo("JSON.stringify(db.trees.findOne({_id: 2}))") === '{"_id":2,"kind":"Pear","size":{"height":0.1}}');

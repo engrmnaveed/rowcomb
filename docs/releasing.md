@@ -1,6 +1,6 @@
 # Releasing
 
-*December 27, 2026. Nothing has been released yet. 0.1.0 is prepared: its number and its notes are in place, and steps 2 and 3 below are left.*
+*December 27, 2026. 0.1.0 is the first version that goes out.*
 
 ## What happens by itself
 
@@ -18,11 +18,16 @@
 
 **Somebody who hasn't written the code reviews it,** a person or an agent with a fresh start. They look for ways to lose data, to get past the rules, and to make Rowcomb say something untrue. Each finding gets a test that fails without its fix. Before the first release there were three of them, and every one found faults that all our tests had missed: roll backs that said "done" and weren't, and more than a hundred ordinary commands that went past the guard.
 
-## What only the owner does
+## The steps
 
-1. **Decide that there is a release,** and with which number. The number is in `Cargo.toml` and in the two `plugin.json` files, and what people notice is in `CHANGELOG.md`. They change in a pull request like any other
+The owner decides that there is a release. Everything after that is the maintainer's work.
+
+1. **The owner says yes** to a release and its number. The number is in `Cargo.toml` and in the two `plugin.json` files, and what people notice is in `CHANGELOG.md`. They change in a pull request like any other
 2. **Make the tag,** on what is on `main` at GitHub and not on what is checked out here: `git fetch origin && git tag v0.1.0 origin/main && git push origin v0.1.0`. The workflow then makes a draft with the packages, their checksums, and a statement from which commit they were built
-3. **Look at the draft and publish it,** on [the releases page](https://github.com/engrmnaveed/rowcomb/releases). Until then, nobody else sees it, and the install scripts find nothing
+3. **Try the draft and publish it.** The package for a Mac with Apple's processor is tried by hand, because nobody else has done it. Then the draft is published on [the releases page](https://github.com/engrmnaveed/rowcomb/releases). Until then, nobody else sees it, and the install scripts find nothing
+4. **Install it as everybody does,** with the command from the README, and open a project with several databases
+
+If a fault turns up before step 3, the draft and the tag go, and the same number is used again. After step 3 a tag never moves, and a fault gets a new number
 
 ## What a first release doesn't have yet
 

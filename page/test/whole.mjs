@@ -131,7 +131,7 @@ async function walk(p, width, height) {
   const before = psql(p.name, "select kilos from harvests where id = 14");
   assert.equal(await cursor(), "9");
   await press("Control+Alt+z");
-  await see("Roll back this row of harvests");
+  await see(`Roll back this row of harvests in ${p.name} to`);
   await press("Escape");
   await gone("Roll back this row of harvests");
   assert.equal(psql(p.name, "select kilos from harvests where id = 9"), "0.0", "Esc must change nothing");
@@ -146,7 +146,7 @@ async function walk(p, width, height) {
 
   // Somebody changes the table while the question is on the screen.
   await press("Control+Alt+t");
-  await see("Roll back harvests to");
+  await see(`Roll back harvests in ${p.name} to`);
   psql(p.name, "update harvests set kilos = 77 where id = 5");
   await sleep(300);
   await press("Enter");

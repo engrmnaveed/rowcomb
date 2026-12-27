@@ -4,8 +4,8 @@ import type { Change, Rows, TableChanges, Value } from "./api";
 import { Details, Grid, isNumber, plain, widths } from "./grid";
 import { mayChange, pending, tableOf, writeForm } from "./edit";
 import { actions, back, compare, find, named, show, usable, type Action } from "./keys";
-import { Count, eventName, Label, Left, leftItems, openItem } from "./left";
-import { begin, changesOf, db, documents, draw, load, onDraw, openTable, openTab, state, tab, time, type GridState, type Tab } from "./state";
+import { Count, eventName, Label, Left, openItem } from "./left";
+import { begin, changesOf, db, documents, draw, leftItems, load, onDraw, openTable, openTab, state, tab, time, type GridState, type Tab } from "./state";
 
 const Key = ({ k }: { k: string }) => <kbd>{k}</kbd>;
 function Button({ a, name, go }: { a: string; name?: string; go?: boolean }) {

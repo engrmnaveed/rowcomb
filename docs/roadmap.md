@@ -15,7 +15,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **Step 1** | Know which databases a project can reach, and guard them | Done, with one proof still open: [how often the right database is found](measurements.md#finding-a-projects-databases) |
 | **Step 3** | Look, see what changed, roll back, for PostgreSQL | Done |
 | **Step 4** | Servers on other computers | Done |
-| **First release** | People outside the project can try it | 0.1.0 is prepared. The owner makes the tag and publishes it |
+| **First release** | People outside the project can try it | 0.1.0. [How it goes out](releasing.md) |
 | **Step 5** | MySQL, SQLite and Redis | Done |
 | **Step 6** | Changing data by hand | Done |
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
@@ -68,7 +68,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 |---|---|---|
 | **R.1** (done, except for a Mac with Apple's processor, which GitHub can't lend us) Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
 | **R.2** Signing for the Mac, the address of the install command, the check of the name | | Owner |
-| **R.3** Version 0.1.0 goes out | | Owner says yes |
+| **R.3** Version 0.1.0 goes out | The install command from the README works on a computer that never had Rowcomb | Owner says yes, maintainer does it |
 | **R.4** Ten developers outside the project use it | They open it on most working days, and look at what changed | Owner and maintainer |
 
 ## Step 5: MySQL, SQLite and Redis
