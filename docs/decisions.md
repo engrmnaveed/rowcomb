@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 13. The logo is four cells of a honeycomb
+
+*December 27, 2026*
+
+**Decided:** the mark is four separate cells in two rows, and one of them is honey. [The brand](brand.md) says how it is used. The comb in the name is a honeycomb.
+
+**Why:** a honeycomb is cells that stand in rows and keep what was put into them, and so is a table. The honey cell is the one that has changed and waits for you, which is what honey means everywhere in the application.
+
+**It costs:** groups of hexagons are common in logos, so this one is easier to mistake for another than a rarer shape would be. And at 16 pixels it needs a drawing of its own.
+
+**Think again if** people take it for the logo of something else.
+
 ## 12. Production is only changed in the user's own terminal
 
 *December 27, 2026*

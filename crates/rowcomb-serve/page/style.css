@@ -26,6 +26,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 1px
 .app.live { box-shadow: inset 0 0 0 2px var(--gone); }
 
 .top { display: flex; align-items: center; gap: 10px; height: 32px; flex: none; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+/* One colour. Honey on the page means that something waits, and the mark doesn't. */
+.top .brand { width: 16px; height: 16px; flex: none; fill: var(--quiet); }
 .top .crumb { color: var(--quiet); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .top .right { margin-left: auto; display: flex; gap: 12px; align-items: center; color: var(--quiet); }
 .main { flex: 1; display: flex; min-height: 0; }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Rowcomb for the user who runs this, into ~/.local/bin. It asks for no rights, and changes no settings.
+# Installs Rowcomb for the user who runs this, into ~/.local/bin. It needs no administrator rights, and changes no settings.
 #
 #   curl -fsSL https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.sh | sh
 #

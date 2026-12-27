@@ -351,6 +351,7 @@ fn open_page(app: &App, who: Who, only_link: bool) -> Result<Answer> {
         }
     };
     let opened = !only_link && who == Who::Person && browser(&link);
+    let list = format!("rowcomb {}\n\n{list}", env!("CARGO_PKG_VERSION"));
     let text = if opened {
         format!("{list}\n\nThe page is open in your browser.")
     } else {

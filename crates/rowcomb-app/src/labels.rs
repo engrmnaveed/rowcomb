@@ -101,7 +101,7 @@ impl App {
             return Err(format!("It isn't clear where {} leads. {why}", d.name));
         }
         if !d.is_production() {
-            return Err(format!("{} is no production database, so agents see its rows already", d.name));
+            return Err(format!("{} isn't a production database, so agents can already see its rows", d.name));
         }
         if yes {
             let what =

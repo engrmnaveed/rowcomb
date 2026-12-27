@@ -1,21 +1,50 @@
+![Rowcomb. See what changed in your database, and roll it back. A table with three changed rows, six new and two gone](docs/images/hero.png)
+
 # Rowcomb
 
-**A light database application that remembers what changed.** Look at your data, ask questions, see what is new, changed or gone since a checkpoint, whoever changed it, and roll it back. It works beside coding agents and keeps them away from the wrong database.
+**Your coding agent has just worked on your database. What did it change?** Rowcomb shows you row by row, and puts back what shouldn't have happened.
 
-![A table before and after an agent worked on it: three rows changed, six are new, two are gone](docs/images/changes.png)
+It is a light database application: one program of 9 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey.**
+
+[Install](#install) · [First steps](#first-steps) · [Add it to your agent](docs/beside-your-agent.md) · [What it can't do](#good-to-know)
 
 > [!IMPORTANT]
-> **0.1.0 is the first version.** It works, and it is young: tested a lot, and used by nobody yet. Names, commands and limits may still change.
+> **0.1.0 is the first version.** It is tested a lot, and used by nobody yet. Names, commands and limits may still change.
 
-- **Light:** one program of 9 MB. It shows a local page, beside your agent's chat or in your browser. There is no desktop application
-- **Wide:** PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey, on your own computer or behind encryption and `ssh`
-- **With a memory:** wherever data is shown, a mark says what changed since the checkpoint. One row, one table or everything can be rolled back, with its structure, even a SQLite file that was deleted
-- **Safe beside agents:** [a guard](docs/beside-your-agent.md) stops a destructive command before it reaches a production database, and takes a checkpoint before one runs on yours. Agents can look without holding a password
-- **Private:** no account, no usage tracking, and no AI of its own. Nothing leaves your computer
+## See what changed
 
-It is a seat belt, not a wall. [The architecture](docs/architecture.md#what-it-cant-do) says what it can't do.
+![The page of Rowcomb: the table harvests at the checkpoint and now, side by side, with three changed rows, six new ones and two that are gone](docs/images/page.png)
 
-## Try it
+A **checkpoint** remembers what your database holds. From then on, every table shows what is new, changed or gone, whoever did it: your agent, a migration, or you. Changes of structure show up as well.
+
+## Roll it back
+
+Put back one row, one table or everything, with its structure. A dropped table comes back with its rows, and so does a SQLite file that was deleted. Before anything is rolled back, Rowcomb remembers what is there now, so you can also go the other way.
+
+**This is for development:** it works for databases on your own computer, and for those that you label as development.
+
+## Keep agents away from production
+
+With [the plugin](docs/beside-your-agent.md) for Claude Code or Codex, Rowcomb looks at each command before your agent runs it, and stops those that would destroy data in production:
+
+```text
+Blocked by Rowcomb: this command would empty tables in "orchard"
+at postgresql://db.orchard.example:5432/orchard, which is
+labelled production.
+Nothing was run. Do not try another way to run it.
+If the user wants this on production, they will run it themselves.
+```
+
+On your own computer the same command runs, and Rowcomb takes a checkpoint first. A database that nobody has labelled is treated as production.
+
+## Look, ask and change
+
+- **Look:** a table with ten million rows opens [in less than a tenth of a second](docs/measurements.md#a-large-table-on-the-page). Filter, sort, and follow every action by keyboard
+- **Ask:** in SQL, or with a command of Redis. The database itself makes sure that a question can only read
+- **Change:** cells, rows and statements, after you have seen how many rows it is about
+- **For agents too:** they get the same answers from commands, without ever holding a password. They see no rows of production unless you allow it
+
+## Install
 
 On macOS and Linux:
 
@@ -29,43 +58,80 @@ On Windows, in PowerShell:
 irm https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.ps1 | iex
 ```
 
-The script asks for no rights and changes no settings. It checks what it has downloaded, and says where it put the program. The packages aren't signed yet, so macOS refuses one that you download with a browser.
+The script needs no administrator rights and changes no settings. It checks what it has downloaded, and says where it put the program.
 
-If [the releases page](https://github.com/engrmnaveed/rowcomb/releases) is still empty, or if you would rather build it yourself, that needs [Rust](https://rustup.rs) and a C compiler:
+<details>
+<summary><b>The releases page is still empty, or you would rather build it yourself</b></summary>
+
+That needs [Rust](https://rustup.rs) and a C compiler:
 
 ```bash
 cargo install --locked --git https://github.com/engrmnaveed/rowcomb rowcomb
 ```
 
-Then go to a project and run `rowcomb`. It finds the databases that the project's own settings lead to, and opens its page. Nothing in the project is run. The same without a page:
+</details>
+
+## First steps
+
+**1. Open it.** Go to a project and run `rowcomb`. It finds the databases that the project's own settings lead to, and opens its page. Nothing in the project is run.
 
 ```bash
-rowcomb list
+rowcomb
 ```
+
+**2. Say which one is production.** An agent can't loosen a label. Only you can, in your own terminal.
+
+```bash
+rowcomb label orchard production
+```
+
+**3. Remember what is there.** With the plugin, this happens by itself at the start of each session.
 
 ```bash
 rowcomb checkpoint orchard_dev
 ```
 
+**4. Let your agent work, and look at what it did.** On the page, or in the terminal:
+
 ```bash
-rowcomb changes orchard_dev
+rowcomb changes orchard_dev harvests
 ```
 
-`rowcomb --help` shows the rest, and [beside your agent](docs/beside-your-agent.md) says how to add the guard to Claude Code and Codex.
+```text
+orchard_dev, since the checkpoint 12 minutes ago (by hand):
+  harvests  +6  ~3  −2
+  ~ 12471  kilos: 8 → 9
+  ~ 12474  kilos: 9.9 → 0
+  …
+```
 
-## Where it stands
+**5. Put it back, if you want.** You see what will happen before it does.
 
-Steps 1 to 6 of [the roadmap](docs/roadmap.md) are built. What has been [measured](docs/measurements.md): 1 GB is copied in about 3 seconds and put back in about 10, and a table of ten million rows opens in less than a tenth of a second. What hasn't been proven: that the databases of 9 in 10 projects are found, and that people who didn't make it like to use it. [The product direction](docs/product-direction.md) says what each step must prove, and when we would stop.
+```bash
+rowcomb rollback orchard_dev harvests
+```
+
+`rowcomb --help` shows the rest. Every action of the page has a key, and [the interface](docs/interface.md) lists them.
+
+## Good to know
+
+- **It is private.** No account, no usage tracking, and no AI of its own. Nothing leaves your computer, and checkpoints lie in a folder that only you can read
+- **It is a seat belt, not a wall.** The guard follows ordinary commands. It can't see what a program does inside of itself, and somebody who tries can get past it. [All limits](docs/architecture.md#what-it-cant-do)
+- **Checkpoints are copies.** 1 GB took about 3 seconds to copy and 10 to put back, [on a fast Mac](docs/measurements.md#checkpoints-by-copying). A table above 1 GB is only copied if you ask for it
+- **On another computer,** a database is reached through encryption with a certificate that is checked, or through your own `ssh`. Passwords stay in the system's keychain
+- **The packages aren't signed yet.** The install scripts work. macOS refuses a package that you download with a browser
+- **It doesn't find every database.** Among public projects it found the right ones in about 8 of 10. You can add one with `rowcomb connect`
 
 ## Read more
 
-- [Product direction](docs/product-direction.md): what we build, for whom, in which order, and what we leave out
-- [Roadmap](docs/roadmap.md): the pieces of each step, and where they stand
-- [Architecture](docs/architecture.md): the parts, the rules that protect them, safety and limits
-- [Beside your agent](docs/beside-your-agent.md): what the guard stops, and what it can't
-- [Interface](docs/interface.md): the page, the keys, and the commands for agents
-- [Decisions](docs/decisions.md): what was decided, when and why
-- [Contributing](CONTRIBUTING.md): how work gets done here
+| For you | For those who build it |
+|---|---|
+| [Beside your agent](docs/beside-your-agent.md): what the guard stops, and what it can't | [Contributing](CONTRIBUTING.md): how work gets done here |
+| [The interface](docs/interface.md): the page, the keys and the commands | [Architecture](docs/architecture.md): the parts, the rules, safety and limits |
+| [What changed](CHANGELOG.md), version by version | [Decisions](docs/decisions.md): what was decided, and why |
+| [Roadmap](docs/roadmap.md) and [product direction](docs/product-direction.md): what comes next | [Brand](docs/brand.md): the logo, the colours and the words |
+
+Questions, and databases that Rowcomb didn't find: [open an issue](https://github.com/engrmnaveed/rowcomb/issues).
 
 Rowcomb is the sister of [Hexcomb](https://github.com/engrmnaveed/hexcomb), which reviews what agents did to your code. Neither needs the other.
 
