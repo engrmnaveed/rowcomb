@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 15. It installs like Hexcomb, and knows the agents from a list
+
+*December 27, 2026*
+
+**Decided:** Rowcomb is installed, updated and removed like its sister: one command at `16xlabs.com`, the short name `rwc`, and a question whether to add the plugin to Claude or Codex. Removing it takes the plugin out again. What Rowcomb has to know about each agent stands in `plugins/agents.json`, and the program itself still names none.
+
+**Why:** the owner wants the same experience for both products. Without its plugin, Rowcomb guards nothing, and three commands to add it are three chances to give up.
+
+**It costs:** one more part that may start another program, which is the agent's own command for plugins, and only after a yes. The library that hears a single key brings a few small packages along. When an agent moves its command or its settings, the list has to follow.
+
+**Think again if** agents get one common way to add a plugin.
+
 ## 14. MongoDB is built in, and comes before the first release
 
 *December 27, 2026*

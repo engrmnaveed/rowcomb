@@ -9,6 +9,8 @@ on:
       - install.sh
       - install.ps1
       - scripts/package.sh
+      - scripts/serve.sh
+      - scripts/check-install.*
       - scripts/notices.py
       - scripts/try.sh
       - Cargo.toml
@@ -32,10 +34,8 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          # Built on a Mac with Intel's processor, because GitHub is short of the others.
-          - { target: aarch64-apple-darwin, os: macos-15-intel }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -54,9 +54,31 @@ jobs:
           path: packages/*
           retention-days: 7
 
+  # Macs are scarce at GitHub, so nobody else waits for these.
+  build-mac:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both on Intel's processor, because GitHub is short of the others.
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add ${{ matrix.target }}
+      - run: scripts/package.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: packages/*
+          retention-days: 7
+
   collect:
     name: Collect
-    needs: build
+    needs: [build, build-mac]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -65,59 +87,117 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: package-*, merge-multiple: true, path: packages }
-      - run: cp install.sh install.ps1 packages/ && cd packages && sha256sum -- * | tee /tmp/sums && mv /tmp/sums SHA256SUMS
+      - run: test "$(ls packages | wc -l)" = 6 && cp install.sh install.ps1 packages/ && cd packages && sha256sum -- * | tee /tmp/sums && mv /tmp/sums SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: release, path: packages/*, retention-days: 7 }
 
-  install:
-    name: Install on ${{ matrix.on }}
-    needs: collect
+  # The packages are served as GitHub does it. So this is what people do, from the first install to the removal.
+  linux:
+    name: Install on ${{ matrix.system }}${{ matrix.on && ' for ARM' }}
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { on: Ubuntu, os: ubuntu-latest }
-          - { on: Ubuntu for ARM, os: ubuntu-24.04-arm }
-          - { on: macOS for Intel, os: macos-15-intel }
-          - { on: Windows, os: windows-latest }
-          # Small and old ones, in a container.
-          - { on: Alpine, os: ubuntu-latest, image: "alpine:3", first: "apk add -q bash curl" }
-          - { on: Debian 11, os: ubuntu-latest, image: "buildpack-deps:bullseye-curl", first: "true" }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+          # Debian has taken the packages of this one off its servers. This image has what is needed already.
+          - { system: 'debian:11', image: 'buildpack-deps:bullseye-curl' }
+          - { system: 'debian:12' }
+          - { system: 'debian:13' }
+          - { system: 'ubuntu:24.04' }
+          - { system: 'ubuntu:26.04' }
+          - { system: 'fedora:latest' }
+          - { system: 'alpine:latest' }
+          - { system: 'archlinux:latest' }
+          - { system: 'debian:13', on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.on || 'ubuntu-latest' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: release, path: release }
-      - name: Install and try
-        if: ${{ !matrix.image && matrix.on != 'Windows' }}
-        env: { ROWCOMB_FROM: "${{ github.workspace }}/release" }
-        run: sh release/install.sh && scripts/try.sh "$HOME/.local/bin/rowcomb"
-      - name: Install and try in a container
-        if: ${{ matrix.image }}
-        run: docker run --rm -v "$PWD:/here:ro" -w /tmp -e ROWCOMB_FROM=/here/release ${{ matrix.image }} sh -c '${{ matrix.first }} && sh /here/release/install.sh && bash /here/scripts/try.sh ~/.local/bin/rowcomb'
-      - name: Install on Windows
-        if: ${{ matrix.on == 'Windows' }}
-        env: { ROWCOMB_FROM: "${{ github.workspace }}\\release" }
-        run: Get-Content -Raw release/install.ps1 | Invoke-Expression
-        shell: powershell
-      - name: Try on Windows
-        if: ${{ matrix.on == 'Windows' }}
-        run: scripts/try.sh "$(cygpath -u "$LOCALAPPDATA")/Programs/rowcomb/rowcomb.exe"
-        shell: bash
-      - name: A package that was changed on its way is refused
-        if: ${{ !matrix.image && matrix.on != 'Windows' }}
+        with: { pattern: package-*, merge-multiple: true, path: packages }
+      - name: Install, update, use and remove it, with curl and with wget
         run: |
-          for f in release/rowcomb-*; do echo x >> "$f"; done
-          if ROWCOMB_FROM="$PWD/release" ROWCOMB_BIN="$RUNNER_TEMP/none" sh release/install.sh; then exit 1; fi
-          test ! -e "$RUNNER_TEMP/none/rowcomb"
+          scripts/serve.sh 8000 >/dev/null 2>&1 &
+          sleep 2
+          cat >go.sh <<'END'
+          set -e
+          if command -v curl >/dev/null && command -v wget >/dev/null && command -v bash >/dev/null; then
+            :
+          elif command -v apt-get >/dev/null; then
+            apt-get update -q >/dev/null && apt-get install -qy curl wget bash zsh fish >/dev/null
+          elif command -v dnf >/dev/null; then
+            dnf install -qy curl wget zsh fish findutils diffutils >/dev/null
+          elif command -v pacman >/dev/null; then
+            pacman -Sy --noconfirm --needed curl wget zsh fish >/dev/null
+          else
+            # Alpine's own small wget stays, because many people have only that.
+            apk add -q curl bash zsh fish
+          fi
+          cd /here
+          sh scripts/check-install.sh http://127.0.0.1:8000 curl
+          sh scripts/check-install.sh http://127.0.0.1:8000 wget
+          curl -fsSL http://127.0.0.1:8000/install.sh | ROWCOMB_FROM=http://127.0.0.1:8000 sh
+          bash scripts/try.sh ~/.local/bin/rwc
+          END
+          docker run --rm --network host -v "$PWD:/here:ro" '${{ matrix.image || matrix.system }}' sh /here/go.sh
+
+  mac:
+    name: Install on macOS for Intel
+    needs: build-mac
+    # GitHub is short of Macs with Apple's processor. The maintainer runs the same script on theirs.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: package-*, merge-multiple: true, path: packages }
+      - name: Install, update, use and remove it, with curl and with wget
+        run: |
+          scripts/serve.sh 8000 >/dev/null 2>&1 &
+          sleep 2
+          sh scripts/check-install.sh http://127.0.0.1:8000 curl
+          command -v wget >/dev/null || brew install wget
+          sh scripts/check-install.sh http://127.0.0.1:8000 wget
+          curl -fsSL http://127.0.0.1:8000/install.sh | ROWCOMB_FROM=http://127.0.0.1:8000 sh
+          scripts/try.sh ~/.local/bin/rwc
+
+  windows:
+    name: Install on Windows${{ matrix.for }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, for: '' }
+          - { os: windows-11-arm, for: ' for ARM' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: package-*, merge-multiple: true, path: packages }
+      - name: Install, update, use and remove it, with both kinds of PowerShell
+        run: |
+          scripts/serve.sh 8000 >/dev/null 2>&1 &
+          sleep 3
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-install.ps1 -From http://127.0.0.1:8000
+          pwsh -NoProfile -File scripts/check-install.ps1 -From http://127.0.0.1:8000
+          ROWCOMB_FROM=http://127.0.0.1:8000 powershell -NoProfile -ExecutionPolicy Bypass -c "irm http://127.0.0.1:8000/install.ps1 | iex"
+          scripts/try.sh "$(cygpath -u "$LOCALAPPDATA")/Programs/Rowcomb/rwc.exe"
 
   draft:
     name: Draft of the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: install
+    needs: [collect, linux, mac, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -9,7 +9,7 @@ It is a light database application: one program of 10 MB that opens a page besid
 [Install](#install) · [First steps](#first-steps) · [Add it to your agent](docs/beside-your-agent.md) · [What it can't do](#good-to-know)
 
 > [!IMPORTANT]
-> **0.1.0 is the first version.** It is tested a lot, and used by nobody yet. Names, commands and limits may still change.
+> **This is an early version.** It is tested a lot, and used by nobody yet. Names, commands and limits may still change.
 
 ## See what changed
 
@@ -46,30 +46,43 @@ On your own computer the same command runs, and Rowcomb takes a checkpoint first
 
 ## Install
 
-On macOS and Linux:
+On **macOS and Linux**:
 
 ```bash
-curl -fsSL https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.sh | sh
+curl -fsSL https://16xlabs.com/rowcomb | sh
+```
+
+On **Windows**, in PowerShell:
+
+```powershell
+irm https://16xlabs.com/rowcomb.ps1 | iex
+```
+
+Then open a new terminal and **start it** in one of your projects:
+
+```bash
+rwc
+```
+
+That is short for `rowcomb`, which works too. It runs on 64-bit Intel, AMD and ARM computers, and needs no sudo and no administrator rights.
+
+**Do you use Claude or Codex?** The installer asks whether to add Rowcomb to it, so that it [stops commands that would destroy data](docs/beside-your-agent.md).
+
+**To update,** run the install command again.
+
+**To remove it,** on macOS and Linux:
+
+```bash
+curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --uninstall
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.ps1 | iex
+& ([scriptblock]::Create((irm https://16xlabs.com/rowcomb.ps1))) -Uninstall
 ```
 
-The script needs no administrator rights and changes no settings. It checks what it has downloaded, and says where it put the program.
-
-<details>
-<summary><b>You would rather build it yourself</b></summary>
-
-That needs [Rust](https://rustup.rs) and a C compiler:
-
-```bash
-cargo install --locked --git https://github.com/engrmnaveed/rowcomb rowcomb
-```
-
-</details>
+This also takes the plugin out again. Your checkpoints and labels stay, and the command says where they are. [The install guide](docs/installing.md) has other ways, options, and what you need.
 
 ## First steps
 
@@ -119,7 +132,7 @@ rowcomb rollback orchard_dev harvests
 - **It is a seat belt, not a wall.** The guard follows ordinary commands. It can't see what a program does inside of itself, and somebody who tries can get past it. [All limits](docs/architecture.md#what-it-cant-do)
 - **Checkpoints are copies.** 1 GB took about 3 seconds to copy and 10 to put back, [on a fast Mac](docs/measurements.md#checkpoints-by-copying). A table above 1 GB is only copied if you ask for it
 - **On another computer,** a database is reached through encryption with a certificate that is checked, or through your own `ssh`. Passwords stay in the system's keychain. Addresses that begin with `mongodb+srv` can't be opened yet
-- **The packages aren't signed yet.** The install scripts work. macOS refuses a package that you download with a browser
+- **The packages aren't signed yet.** The install command works. macOS refuses a package that you download with a browser
 - **It doesn't find every database.** Among public projects it found the right ones in about 8 of 10. You can add one with `rowcomb connect`
 
 ## Read more

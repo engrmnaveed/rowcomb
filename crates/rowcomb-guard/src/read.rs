@@ -108,7 +108,7 @@ const MOST_BYTES: u64 = 2 << 20;
 
 pub fn hits(command: &str, dir: &Path, own: &Own, outside: &Vars) -> Found {
     let settings = plain_text(&plain_path(&own.settings));
-    let mut w = Walk { found: Found::default(), own, settings, outside };
+    let mut w = Walk { found: Found::default(), own, settings, outside, names_us: false };
     let mut around = Around { dir: dir.to_path_buf(), ..Around::default() };
     w.run(split(command), None, &mut around, 0);
     w.found
@@ -116,6 +116,8 @@ pub fn hits(command: &str, dir: &Path, own: &Own, outside: &Vars) -> Found {
 
 struct Walk<'a> {
     found: Found,
+    /// A command before this one was about Rowcomb, as in `curl …/rowcomb | sh`.
+    names_us: bool,
     own: &'a Own,
     /// The folder with the user's settings in its real spelling. Asking the disk for it once is enough.
     settings: String,
@@ -1432,7 +1434,7 @@ impl Walk<'_> {
 
     /// Commands that would loosen what the user has said, or change where Rowcomb keeps it.
     fn guard_own(&mut self, c: &Plain, around: &Around) {
-        let name = c.words.iter().map(|w| plain_name(w)).position(|w| w == "rowcomb");
+        let name = c.words.iter().map(|w| plain_name(w)).position(|w| w == "rowcomb" || w == "rwc");
         if let Some(i) = name {
             let verb = c.words.get(i + 1).map_or("", |s| s);
             let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production");
@@ -1446,6 +1448,10 @@ impl Walk<'_> {
             if c.set.iter().map(|s| s.0.clone()).chain(given).chain(around.set.keys().cloned()).any(|k| moved(&k)) {
                 self.found.own = Some("this command would make Rowcomb look for the user's settings somewhere else.".into());
             }
+        }
+        if self.takes_us_away(c, around) {
+            self.found.own =
+                Some("this command would remove Rowcomb or its plugin, and with them this guard. Only the user may do that.".into());
         }
         // Reading them is harmless, and `rowcomb list` shows what they say.
         let looks = c.words.first().is_some_and(|w| {
@@ -1474,6 +1480,48 @@ impl Walk<'_> {
         };
         if written || !looks && c.words.iter().skip(1).any(|w| near(w) || names(w)) {
             self.found.own = Some("this command works on the folder where Rowcomb keeps what the user has said.".into());
+        }
+    }
+}
+
+impl Walk<'_> {
+    /// Whether somebody wants to get rid of Rowcomb, in one of the ways that are written down. It is for mistakes: whoever tries finds others.
+    fn takes_us_away(&mut self, c: &Plain, around: &Around) -> bool {
+        let words: Vec<String> = c.words.iter().map(|w| self.word(w, around).to_lowercase()).collect();
+        let ours = |w: &String| w.contains("rowcomb");
+        let before = self.names_us;
+        self.names_us |= words.iter().any(ours);
+        let Some(program) = words.first().map(|w| plain_name(w)) else { return false };
+        // `rowcomb plugin remove`, and what the agents call it themselves.
+        if let Some(i) = words.iter().position(|w| w == "plugin")
+            && let Some(verb) = words[i..].iter().position(|w| ["remove", "rm", "uninstall", "disable"].contains(&w.as_str()))
+        {
+            let by_itself = i > 0 && ["rowcomb", "rwc"].contains(&plain_name(&words[i - 1]).as_str());
+            return by_itself || words[i + verb..].iter().any(|w| w.starts_with("rowcomb"));
+        }
+        // `curl …/rowcomb | sh -s -- --uninstall`, `sh install.sh --uninstall`, and the same in PowerShell.
+        if words.iter().any(|w| w == "--uninstall" || w == "-uninstall") {
+            let is_shell = ["sh", "bash", "dash", "zsh", "ksh", "ash", "fish", "pwsh", "powershell"].contains(&program.as_str());
+            let is_ours = |w: &String| {
+                let file = self.path(w, around);
+                let small = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() < MOST_BYTES);
+                small && std::fs::read_to_string(&file).is_ok_and(|t| t.contains("Rowcomb installer"))
+            };
+            // PowerShell's brackets end a command here, and what follows them stands alone.
+            return (is_shell || program == "-uninstall") && before
+                || words.iter().any(|w| w.contains("rowcomb.ps1"))
+                || c.words.iter().any(is_ours);
+        }
+        // The program itself, where it was installed. One that somebody builds is another matter.
+        let installed = |w: &String| {
+            let mut parts = w.rsplit(['/', '\\']);
+            let (file, folder) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            ["rowcomb", "rowcomb.exe", "rwc", "rwc.exe"].contains(&file) && ["bin", "rowcomb"].contains(&folder)
+        };
+        match program.as_str() {
+            "rm" | "mv" | "unlink" | "shred" | "trash" | "rimraf" | "del" | "remove-item" => words[1..].iter().any(installed),
+            "cargo" => words.get(1).is_some_and(|w| w == "uninstall") && words.iter().any(|w| w == "rowcomb"),
+            _ => false,
         }
     }
 }

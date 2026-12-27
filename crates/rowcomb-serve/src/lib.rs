@@ -14,12 +14,15 @@ use std::{
     fs,
     io::{BufReader, Read as _, Write as _},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        },
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The files of the page. They are part of the program.
@@ -49,6 +52,8 @@ pub struct Server {
     pub(crate) pages: AtomicUsize,
     pub(crate) busy: AtomicUsize,
     last: AtomicU64,
+    /// It was told to end, and does so as soon as nothing is in work.
+    ending: AtomicBool,
 }
 
 /// A secret of 32 random bytes.
@@ -67,13 +72,13 @@ fn same(a: &str, b: &str) -> bool {
 pub(crate) struct Counted<'a>(&'a AtomicUsize);
 impl<'a> Counted<'a> {
     pub(crate) fn new(n: &'a AtomicUsize) -> Counted<'a> {
-        n.fetch_add(1, Relaxed);
+        n.fetch_add(1, SeqCst);
         Counted(n)
     }
 }
 impl Drop for Counted<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Relaxed);
+        self.0.fetch_sub(1, SeqCst);
     }
 }
 
@@ -97,6 +102,7 @@ impl Server {
             pages: AtomicUsize::new(0),
             busy: AtomicUsize::new(0),
             last: AtomicU64::new(now()),
+            ending: AtomicBool::new(false),
         }))
     }
 
@@ -113,18 +119,57 @@ impl Server {
         app.places.state.join("serve").join(format!("{}.json", rowcomb_app::short_name(&top)))
     }
 
-    /// Asks a server that already runs for this project to open another page.
+    /// Asks a server that already runs for this project to open another page. One of another version ends instead, because after an update
+    /// everybody expects the new one.
     pub fn running(app: &App, who: Who) -> Option<String> {
-        let note: Value = serde_json::from_slice(&fs::read(Self::note_file(app)).ok()?).ok()?;
-        let (port, key) = (note["port"].as_u64()? as u16, note["key"].as_str()?);
-        let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).ok()?;
+        let file = Self::note_file(app);
+        let note: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+        if note["version"] != env!("CARGO_PKG_VERSION") {
+            Self::stop(&file);
+            return None;
+        }
+        let answer = Self::tell(&note, "/link", &json!({"person": who == Who::Person}))?;
+        answer["url"].as_str().map(String::from)
+    }
+
+    /// Ends the servers of all projects. Says how many have ended, and how many go on. What is in work is finished first.
+    pub fn stop_all(app: &App) -> (usize, usize) {
+        let all = fs::read_dir(app.places.state.join("serve")).into_iter().flatten().flatten();
+        let all: Vec<bool> = all.filter_map(|f| Self::stop(&f.path())).collect();
+        (all.iter().filter(|e| **e).count(), all.iter().filter(|e| !**e).count())
+    }
+    /// Whether it has ended, if there was one at all.
+    fn stop(file: &Path) -> Option<bool> {
+        let note: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let told = Self::tell(&note, "/stop", &json!({})).is_some_and(|a| a["ending"] == true);
+        // A roll back can take its time, and nobody may cut it off.
+        let start = Instant::now();
+        while told && file.exists() && start.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if told {
+            return Some(!file.exists());
+        }
+        if Self::connect(&note).is_some() {
+            return Some(false);
+        }
+        // Whoever wrote this has gone without tidying up.
+        let _ = fs::remove_file(file);
+        None
+    }
+    fn connect(note: &Value) -> Option<TcpStream> {
+        TcpStream::connect_timeout(&([127, 0, 0, 1], note["port"].as_u64()? as u16).into(), Duration::from_millis(300)).ok()
+    }
+
+    /// Says something to another server of ours, and returns its answer.
+    fn tell(note: &Value, path: &str, body: &Value) -> Option<Value> {
+        let (port, key, body) = (note["port"].as_u64()?, note["key"].as_str()?, body.to_string());
+        let mut s = Self::connect(note)?;
         http::patience(&s, 3);
-        let body = json!({"person": who == Who::Person}).to_string();
-        write!(s, "POST /link HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Rowcomb-Key: {key}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok()?;
+        write!(s, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Rowcomb-Key: {key}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok()?;
         let mut said = String::new();
         s.take(65536).read_to_string(&mut said).ok()?;
-        let answer: Value = serde_json::from_str(said.split_once("\r\n\r\n")?.1).ok()?;
-        answer["url"].as_str().map(String::from)
+        serde_json::from_str(said.split_once("\r\n\r\n")?.1).ok()
     }
 
     /// Serves until nobody has needed the page for `idle`.
@@ -136,10 +181,13 @@ impl Server {
             options.write(true).create(true).truncate(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            options.open(&file)?.write_all(json!({"port": self.port, "key": self.key}).to_string().as_bytes())
+            options
+                .open(&file)?
+                .write_all(json!({"port": self.port, "key": self.key, "version": env!("CARGO_PKG_VERSION")}).to_string().as_bytes())
         };
         note().map_err(|e| format!("{} can't be written: {e}", file.display()))?;
         self.listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let mut looked = Instant::now();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
@@ -156,12 +204,30 @@ impl Server {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
+            // In this order. Whoever begins to work counts first and looks at `ending` afterwards, so nothing is cut off.
+            if self.ending.load(SeqCst) && self.busy.load(SeqCst) == 0 {
+                self.forget(&file);
+                return Ok(());
+            }
+            // An older version takes away the note when it ends, also if it is ours by then.
+            if looked.elapsed() > Duration::from_secs(2) {
+                looked = Instant::now();
+                if !file.exists() && self.app.places.state.exists() {
+                    let _ = note();
+                }
+            }
             if self.pages.load(Relaxed) > 0 || self.busy.load(Relaxed) > 0 {
                 self.last.store(now(), Relaxed);
             } else if now().saturating_sub(self.last.load(Relaxed)) > idle.as_secs() {
-                let _ = fs::remove_file(&file);
+                self.forget(&file);
                 return Ok(());
             }
+        }
+    }
+    /// Takes the note away that leads here, but not one of a newer server for the same project.
+    fn forget(&self, file: &Path) {
+        if fs::read_to_string(file).is_ok_and(|t| t.contains(&self.key)) {
+            let _ = fs::remove_file(file);
         }
     }
 
@@ -177,6 +243,12 @@ impl Server {
             };
             self.last.store(now(), Relaxed);
             let last = r.header("connection").eq_ignore_ascii_case("close");
+            // It is in work until its answer has gone out.
+            let busy = Counted::new(&self.busy);
+            if self.ending.load(SeqCst) {
+                let why = json!({"why": "Rowcomb is closing its pages, because it is updated or removed. Nothing was done"});
+                return drop(http::write(&mut stream, &Response::json(503, &why), false));
+            }
             match self.answer(&r) {
                 Ok(answer) => {
                     if http::write(&mut stream, &answer, r.method == "HEAD").is_err() {
@@ -184,8 +256,12 @@ impl Server {
                     }
                 }
                 // This one stays open and tells the page what happens.
-                Err(()) => return api::news(self, stream, r.query.get("db").map(String::as_str)),
+                Err(()) => {
+                    drop(busy);
+                    return api::news(self, stream, r.query.get("db").map(String::as_str));
+                }
             }
+            drop(busy);
             if last {
                 return;
             }
@@ -202,9 +278,13 @@ impl Server {
             return no("Rowcomb only answers to 127.0.0.1 and localhost");
         }
         // Another call of Rowcomb by the same user.
-        if r.path == "/link" {
+        if r.path == "/link" || r.path == "/stop" {
             if r.method != "POST" || !same(r.header("x-rowcomb-key"), &self.key) || !r.header("origin").is_empty() {
                 return no("This is only for Rowcomb itself");
+            }
+            if r.path == "/stop" {
+                self.ending.store(true, SeqCst);
+                return Ok(Response::json(200, &json!({"ending": true})));
             }
             let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
             let who = if body["person"] == true { Who::Person } else { Who::Somebody };
@@ -258,9 +338,7 @@ impl Server {
             return no(lost);
         }
         let body: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
-        let busy = Counted::new(&self.busy);
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api::answer(&self.app, &r.path["/api/".len()..], &body, who)));
-        drop(busy);
         Ok(match done {
             Ok(Ok(json)) => Response::json(200, &json),
             Ok(Err(why)) => Response::json(400, &json!({"why": why})),

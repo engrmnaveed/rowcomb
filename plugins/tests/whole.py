@@ -110,7 +110,7 @@ def run(*args):
 os.makedirs(f"{home}/.local/bin"), os.makedirs(f"{home}/.codex"), os.makedirs(os.path.dirname(labels)), os.makedirs(project)
 shutil.copy(program, f"{home}/.local/bin/rowcomb")
 env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}
-env |= {"HOME": home, "PATH": f"{home}/.local/bin:{env['PATH']}", "CODEX_HOME": f"{home}/.codex", "TERM": "xterm-256color", "STANDIN_KEY": "none"}
+env |= {"HOME": home, "PATH": f"{home}/.local/bin:{env['PATH']}", "CODEX_HOME": f"{home}/.codex", "TERM": "xterm-256color", "STANDIN_KEY": "none", "ROWCOMB_PLUGINS": root}
 subprocess.run(["git", "init", "-q", project], check=True)
 with open(f"{project}/.env", "w") as f:
     f.write(f"DATABASE_URL={LOCAL}\nLIVE_URL={LIVE}\nSTAGING_URL={STAGING}\n")
@@ -135,11 +135,24 @@ env_key = "STANDIN_KEY"
 [projects."{project}"]
 trust_level = "trusted"
 """)
-    assert run("codex", "plugin", "marketplace", "add", root).returncode == 0
-    assert run("codex", "plugin", "add", "rowcomb@rowcomb").returncode == 0
+    # The way in which the installer adds it.
+    assert run("rowcomb", "plugin", "add", "codex").returncode == 0
     done = run("codex", "exec", "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox", "--json", "Go on")
 
+# The plugin is added and taken out again with the agent's own command, and Rowcomb sees both.
 wrong = []
+def says(*args):
+    r = run("rowcomb", "plugin", *args)
+    return json.loads(r.stdout) if r.returncode == 0 else {"failed": r.stdout + r.stderr}
+name = agent.capitalize()
+steps = [(["add", agent], "added" if agent == "claude" else "already", [name]), (["add", agent], "already", [name]), (["remove"], "removed", [name]), (["remove"], "removed", [])]
+for args, key, want in steps:
+    said = says(*args)
+    if said.get(key) != want:
+        wrong.append(f"plugin {args[0]} says {said}")
+left = run(agent, "plugin", "marketplace", "list")
+if "rowcomb" in left.stdout.lower().replace(root.lower(), ""):
+    wrong.append(f"the marketplace is still there: {left.stdout}")
 for command, mark, may in STEPS:
     ran = os.path.exists(f"{project}/{mark}")
     print(f"  {'ran    ' if ran else 'stopped'} {command[:110]}")

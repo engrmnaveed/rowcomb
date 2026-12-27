@@ -1,12 +1,29 @@
 # Rowcomb beside your coding agent
 
-*December 27, 2026. For version 0.1.0. The plugin needs Rowcomb itself, and [the README](../README.md#install) says how to install it.*
+*December 27, 2026. The plugin needs Rowcomb itself, and [the README](../README.md#install) says how to install it.*
 
 A plugin asks Rowcomb before every command that your agent wants to run. Rowcomb finds out which database the command would reach, and says no if it would destroy data in the wrong one.
 
 ## Add the plugin
 
-**Claude Code:**
+If you use Claude or Codex, Rowcomb asks once whether to add the plugin: at the end of installing, or when you first open its page. It is enough to have their desktop app. You can also do it yourself at any time:
+
+```bash
+rowcomb plugin add
+```
+
+**Then quit Claude completely and open it again.** It only learns when it starts where new programs are. Until then it doesn't find Rowcomb, and the plugin guards nothing.
+
+**Codex needs one more step,** because it runs nothing from a plugin before you allow it. Quit ChatGPT completely and open it again. Then choose **Review hooks** in a new chat, or open **Settings › Hooks**, and trust Rowcomb. In a terminal, Codex asks when it starts.
+
+`rowcomb plugin remove` takes the plugin out again, and so does removing Rowcomb. That is for you: if your agent tries one of the ways that are written down here, the guard refuses it.
+
+<details>
+<summary><b>Adding the plugin by hand</b></summary>
+
+**In the Claude desktop app,** click **+** next to the prompt and choose **Add plugins**. Add the marketplace `engrmnaveed/rowcomb`, and install **rowcomb** for your user account.
+
+**Claude Code in a terminal:**
 
 ```bash
 claude plugin install rowcomb --marketplace engrmnaveed/rowcomb
@@ -22,7 +39,7 @@ codex plugin marketplace add engrmnaveed/rowcomb
 codex plugin add rowcomb@rowcomb
 ```
 
-Codex asks you once to trust the plugin's hooks. Without that, it guards nothing.
+</details>
 
 **If `rowcomb` isn't installed,** the plugin guards nothing either. Claude Code then shows a notice that a hook has failed.
 

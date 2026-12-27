@@ -177,3 +177,36 @@ fn the_page_gives_a_link_and_lets_go() {
     let project = dir.path().join("project");
     std::fs::rename(&project, dir.path().join("renamed")).unwrap();
 }
+
+#[test]
+fn the_plugin_is_added_and_taken_out_only_where_somebody_uses_an_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rowcomb"));
+        // An empty home, so that nothing of this computer is found or changed.
+        c.args(args)
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", "")
+            .envs(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].map(|v| (v, dir.path())));
+        c.envs(std::env::vars().filter(|v| v.0.eq_ignore_ascii_case("SystemRoot"))).output().unwrap()
+    };
+    assert_eq!(answer(&run(&["plugin", "remove"]))["removed"], serde_json::json!([]));
+    let out = run(&["plugin", "add", "nobody"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("and not for nobody"));
+    // Nobody is there who could answer, so nobody is asked, and nothing is kept.
+    assert!(run(&["plugin", "offer"]).status.success());
+    assert_eq!(run(&["plugin"]).status.code(), Some(2));
+    assert_eq!(answer(&run(&["stop"]))["ended"], 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "no trace is left");
+}
+
+/// The plugins and the program come from one place, and people compare their numbers.
+#[test]
+fn everything_has_the_same_version() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for f in ["plugins/claude-code/.claude-plugin/plugin.json", "plugins/codex/plugin.json"] {
+        let plugin: Value = serde_json::from_str(&fs::read_to_string(top.join(f)).unwrap()).unwrap();
+        assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"), "{f}");
+    }
+}

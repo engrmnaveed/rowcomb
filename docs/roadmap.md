@@ -67,7 +67,8 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | Piece | Proof | Who |
 |---|---|---|
 | **R.1** (done, except for a Mac with Apple's processor, which GitHub can't lend us) Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
-| **R.2** Signing for the Mac, the address of the install command, the check of the name | | Owner |
+| **R.2** Signing for the Mac, and the check of the name | | Owner |
+| **R.5** (in work) Installing, updating and removing as in Hexcomb, with the short address `16xlabs.com/rowcomb` | Every system in [the list](releasing.md#what-happens-by-itself) | Maintainer, and the 16xLabs server |
 | **R.3** Version 0.1.0 goes out | The install command from the README works on a computer that never had Rowcomb | Owner says yes, maintainer does it |
 | **R.4** Ten developers outside the project use it | They open it on most working days, and look at what changed | Owner and maintainer |
 

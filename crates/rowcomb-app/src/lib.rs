@@ -2,6 +2,7 @@
 //!
 //! Everything here answers with data and with words for people. It must never know whether a terminal, a page or an agent asked,
 //! except where only a person may decide. Then it has to be told that a person is there.
+pub mod beside;
 pub mod change;
 pub mod connections;
 pub mod data;
@@ -73,6 +74,10 @@ impl Places {
     }
     pub fn labels(&self) -> PathBuf {
         self.settings.join("labels.json")
+    }
+    /// Which agents the user has been asked about.
+    fn asked(&self) -> PathBuf {
+        self.settings.join("asked.json")
     }
 }
 

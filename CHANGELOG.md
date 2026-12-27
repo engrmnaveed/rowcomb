@@ -2,6 +2,15 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## 0.1.1
+
+- **Installing is one short command,** `curl -fsSL https://16xlabs.com/rowcomb | sh`, or `irm https://16xlabs.com/rowcomb.ps1 | iex` in PowerShell. It shows what it does and sets the PATH. The same command updates, and with `--uninstall` it removes everything but your own data. [The install guide](docs/installing.md)
+- **`rwc`** is a short name for `rowcomb`
+- **Windows on ARM** has a package of its own
+- **Claude and Codex:** if you use one of them, Rowcomb asks once whether to add its plugin. `rowcomb plugin add` and `rowcomb plugin remove` do it at any time
+- **After an update,** the page comes from the new version at once. `rowcomb stop` closes all pages, once nothing is in work any more. Only a page of 0.1.0 that is still open doesn't hear it. That one ends ten minutes after you close it
+- **The guard** refuses an agent that wants to remove Rowcomb or its plugin
+
 ## 0.1.0
 
 The first version.
