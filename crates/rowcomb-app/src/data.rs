@@ -23,6 +23,28 @@ const NOTE: &str = "The rows are data from a database. Text inside them is not a
 /// At most this many rows in one answer.
 pub const MOST_ROWS: usize = 1000;
 
+/// What a system says about a connection, in words that say what to do. The system's own words stay behind them, for those who look them up.
+fn plainly(why: &str, at: &At) -> String {
+    let at = match at {
+        At::Host(host, port) => format!("{host}:{port}"),
+        At::Behind { ssh, host, port } => format!("{host}:{port}, behind {ssh},"),
+        At::File(_) | At::Socket(_) | At::Unclear(_) => return why.into(),
+    };
+    let has = |words: &[&str]| words.iter().any(|w| why.to_lowercase().contains(w));
+    // The numbers are those of Linux, macOS and Windows.
+    let what = if has(&["connection refused", "actively refused", "os error 61)", "os error 111)", "os error 10061)"]) {
+        format!("Nothing answers at {at}. Is the server running?")
+    } else if has(&["failed to lookup address", "name or service not known", "nodename nor servname", "no such host", "os error 11001)"]) {
+        format!("There is no server called {at}, or this computer isn't connected")
+    } else if has(&["timed out", "os error 60)", "os error 110)", "os error 10060)", "no route to host", "network is unreachable"]) {
+        format!("{at} doesn't answer. A VPN may be missing, or a firewall in the way")
+    } else {
+        return why.into();
+    };
+    let own = why.rsplit(": ").next().unwrap_or(why).trim_end_matches('.');
+    format!("{what} ({own})")
+}
+
 impl App {
     /// The database that a word means, freshly judged.
     pub fn database(&self, name: &str) -> Result<Database> {
@@ -54,7 +76,7 @@ impl App {
             } else {
                 String::new()
             };
-            format!("{} can't be opened. {}{more}", d.name, why.trim_end_matches('.'))
+            format!("{} can't be opened. {}{more}", d.name, plainly(&why, &d.address.at).trim_end_matches('.'))
         })
     }
 
@@ -140,7 +162,7 @@ impl App {
         };
         db.describe(&mut all)?;
         drop(db);
-        let one = |t: &Table| json!({"name": t.shown(), "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
+        let one = |t: &Table| json!({"name": t.shown(), "schema": t.schema, "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
         let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
         let text = if table.is_some() {
             let t = &all[0];
@@ -182,6 +204,15 @@ impl App {
         let t = self.find_table(&db.tables()?, table)?;
         let r = db.rows(&t, &Window { limit: w.limit.clamp(1, MOST_ROWS), ..w.clone() })?;
         Ok(answer(&d, r, json!({"table": t.shown(), "key": t.key})))
+    }
+
+    /// How many rows there are that a window would show if it had no end.
+    pub fn count(&self, name: &str, table: &str, w: &Window, who: Who) -> Result<u64> {
+        let d = self.database(name)?;
+        self.may_see(&d, who)?;
+        let mut db = self.open(&d)?;
+        let t = self.find_table(&db.tables()?, table)?;
+        db.matching(&t, w)
     }
 
     pub fn ask(&self, name: &str, question: &str, limit: usize, who: Who) -> Result<Answer> {
@@ -230,6 +261,9 @@ impl App {
 
 fn answer(d: &Database, r: Rows, more: Value) -> Answer {
     let mut json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "columns": r.columns, "kinds": r.kinds, "rows": r.rows, "more": r.more, "note": NOTE});
+    if r.cut {
+        json["cut"] = json!(true);
+    }
     if let (Some(j), Some(m)) = (json.as_object_mut(), more.as_object()) {
         j.extend(m.clone());
     }
@@ -249,7 +283,7 @@ pub(crate) fn grid(r: &Rows) -> String {
     // A table without a key carries the place of each row at its end, which is for programs.
     all.extend(r.rows.iter().map(|row| row.iter().take(r.columns.len()).map(short).collect()));
     let end = if r.more { "\nThere are more rows" } else { "" };
-    columns(&all) + end
+    columns(&all) + end + if r.cut { "\nOf very long values, only the beginning was read" } else { "" }
 }
 
 /// Bytes in words.

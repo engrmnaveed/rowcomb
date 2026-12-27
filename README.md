@@ -13,13 +13,13 @@ It is a light database application: one program of 10 MB that opens a page besid
 
 ## See what changed
 
-![The page of Rowcomb: the table harvests at the checkpoint and now, side by side, with three changed rows, six new ones and two that are gone](docs/images/page.png)
+![The page of Rowcomb: what was and what is in the table harvests, with three changed rows, six new ones and two that are gone. Two rows are ticked, and a button rolls them back](docs/images/page.png)
 
 A **checkpoint** remembers what your database holds. From then on, every table shows what is new, changed or gone, whoever did it: your agent, a migration, or you. Changes of structure show up as well.
 
 ## Roll it back
 
-Put back one row, one table or everything, with its structure. A dropped table comes back with its rows, and so does a SQLite file that was deleted. Before anything is rolled back, Rowcomb remembers what is there now, so you can also go the other way.
+Tick the rows that shouldn't have changed and put them back. Or a whole table, or everything, with its structure. A dropped table comes back with its rows, and so does a SQLite file that was deleted. Before anything is rolled back, Rowcomb remembers what is there now, so you can also go the other way.
 
 **This is for development:** it works for databases on your own computer, and for those that you label as development.
 
@@ -39,8 +39,10 @@ On your own computer the same command runs, and Rowcomb takes a checkpoint first
 
 ## Look, ask and change
 
-- **Look:** a table with ten million rows opens [in less than a tenth of a second](docs/measurements.md#a-large-table-on-the-page). Filter, sort, and follow every action by keyboard
-- **Ask:** in SQL, in MongoDB's own language, or with a command of Redis. A question can only read, whatever it says
+![A table with the filter kilos > 9 and picker = 'Ann', and the menu that the right mouse button opens on a value](docs/images/table.png)
+
+- **Look:** a table with ten million rows opens [in less than a tenth of a second](docs/measurements.md#a-large-table-on-the-page). Filter it in the language of your database, or with a right click on a value. Resize, move and hide columns, follow links to other tables, and copy or save what you see. Every action has a key, too
+- **Ask:** in SQL, in MongoDB's own language, or with a command of Redis. A question can only read, whatever it says. What you asked is kept, and can have a name
 - **Change:** cells, rows and statements, after you have seen how many rows it is about
 - **For agents too:** they get the same answers from commands, without ever holding a password. They see no rows of production unless you allow it
 

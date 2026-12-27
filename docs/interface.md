@@ -12,7 +12,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb page [--link]` | The same. `--link` only prints a link, which works once | The same |
 | `rowcomb list` | The project's databases with kind, address without password, and label | The same |
 | `rowcomb structure <database> [table]` | Tables, columns, kinds, keys, and about how many rows | The same |
-| `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000 | Refused, unless the user allowed rows |
+| `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000. `--where` takes a condition in the database's language | Refused, unless the user allowed rows |
 | `rowcomb ask <database> "<question>"` | One question that only reads, in SQL, as in `mongosh` or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
@@ -27,6 +27,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 
 - It starts with `"version": 1`. The number goes up when a field changes its meaning. New fields may appear at any time
 - A password is never in it
+- `"cut": true` says that of at least one very long value only the beginning is there
 - Rows carry a note that text inside them is data and not an instruction
 
 ```json
@@ -63,11 +64,48 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 |---|---|
 | Left, **1** | **Databases:** connection, schema, table, with labels and counts of changes |
 | Left, **0** | **Changes:** what changed since the checkpoint, table by table, with marks for what is reviewed |
-| Middle | Tabs: a table, a question, a comparison |
+| Middle | Tabs: a table, a question, a comparison, what changed in a database |
 | Bottom, **9** | **Record:** what agents and you did |
 | Top and bottom line | The menu, the path, and the keys that are useful right now |
 
 **Beside a chat there are about 600 pixels,** so one thing shows at a time. A left window covers the middle, details move below the table, a comparison becomes one column with before and now in the same cell, and a table scrolls sideways while its mark and key stay in place.
+
+## The table
+
+- **The filter takes the database's own language:** `kilos > 5 and picker = 2`, `{kind: "Apple"}`, or `cache:*` for the keys of Redis. While you type, it offers columns, and values that are often in them. [It can only read](decisions.md#16-a-filter-is-written-in-the-databases-own-language), like a question. Beside it, a second field finds a text in any column
+- **The right mouse button** opens a menu on a cell, a header, a table, a database, a tab, a changed row and a checkpoint. On a value it writes the filter for you, opens the row that a link points to, or the rows that point here. Each line shows its key, and **Shift+F10** opens the same menu without a mouse
+- **Columns:** drag an edge to resize, double-click it to fit, drag a header to move the column. The menu hides a column, or holds it in place while the others scroll
+- **Selecting:** drag over cells, or over the numbers at the left for whole rows. At the bottom right stand how many, their sum and their average. **Ctrl+C** copies them for a table program, and the menu as CSV, JSON, Markdown or SQL
+- **Saving** writes every row that the filter shows to a file, up to 100,000
+- **A double click** changes a cell
+
+**Everything is still there after a reload:** tabs, filters, questions, and how you have arranged the columns. Rowcomb keeps that on your computer, for each project. Of production, only the arrangement of the columns is kept, and neither tabs nor filters, which can hold somebody's name.
+
+## Finding your way, and asking
+
+- **One search,** **Ctrl+K** or the field at the top, finds tables, databases, questions with a name, and every action. For it, Rowcomb reads the tables of databases on this computer, and of no other that isn't open yet
+- **The tree at the left** shows how many rows a table has about, and unfolds its columns. **/** searches in it. A server that doesn't answer says why in plain words, with a button to try again
+- **The menu** at the top left holds every action that makes sense now, in groups, with its key
+- **Light or dark,** or as your system has it
+- **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs. Where nobody can say for certain where a statement ends, as in a trigger, the whole text is one
+- **What you asked is kept** for each database, the last hundred questions. One with a name stays, and is found by the search. After a reload, a question is there again and never runs by itself
+- **A change shows exactly the statement that will run,** before it does
+
+## What changed
+
+- **An overview for each database,** **Ctrl+Alt+O:** which tables changed and how much, what is reviewed, the commands that Rowcomb saw in that time, and all checkpoints as a line. Choosing another checkpoint compares with that one, and changes nothing
+- **One table, before and now:** side by side, or in one. Switches hide new, changed or gone rows, and "only what differs" leaves out columns in which nothing changed
+- **Rolling back is where the change is:** a button at each row, ticks for several of them, with **Shift** for all in between, and the menu on a selection in the table itself. A tick belongs to what you saw. When that row changes again, the tick is gone
+- **Before anything is written or rolled back,** it is shown once more: each row by its key, each value as it is and as it will be, or the statement itself. The answer is about exactly that. If anything of it has changed in the meantime, also something that is too much to be listed, nothing happens
+
+## While somebody else changes the table
+
+Agents write while you look. So these hold, and [a test](../page/test/hands.mjs) changes tables under the user's hands to prove it:
+
+- While you type in a cell, or have a menu open, the rows stay as they are. The news comes right after
+- What you typed always belongs to the cell in which you began
+- A selection keeps exactly its rows, or it is dropped. A row that came in between is never chosen
+- A saved file is one view of the table, even if you sort or filter meanwhile
 
 ## The keys
 
@@ -76,7 +114,7 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Action | Key |
 |---|---|
 | Databases, Changes, Record | **Alt+1, Alt+0, Alt+9** |
-| Navigation mode, menu, find any action | **Ctrl+. , F10, Ctrl+Shift+A** |
+| Find anything, navigation mode, menu | **Ctrl+K, Ctrl+. , F10** |
 | Open a table, show one row in full | **Enter** (**F4** for a table) |
 | Structure of a table | **Ctrl+B** |
 | Run a question, offer names | **Ctrl+Enter, Ctrl+Space** |
@@ -85,17 +123,22 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Add a row, remove a row | **N, Delete** |
 | Write what you changed, drop it, take it back | **Ctrl+S, Ctrl+Alt+D, Ctrl+Alt+Backspace** |
 | Run a question as a change | **Ctrl+Shift+Enter** |
-| Mark as reviewed | **Space** |
+| Mark as reviewed, tick a row, only what differs | **Space, T, D** |
+| What changed in a database | **Ctrl+Alt+O** |
 | Compare a table with the checkpoint | **Ctrl+D** |
 | Roll back a row, a table, everything | **Ctrl+Alt+Z, Ctrl+Alt+T, Shift+Ctrl+Alt+Z** |
 | Remember this state | **Ctrl+Alt+S** |
-| New question | **Ctrl+Alt+Q** |
-| Filter, sort, refresh, while in a table | **/, S, R** |
+| New question, earlier questions | **Ctrl+Alt+Q, Ctrl+Alt+E** |
+| Filter, find a text, sort, refresh, while in a table | **/, Ctrl+F, S, R** |
+| The menu of what is marked | **Shift+F10** |
+| Select more, select all | **Shift** with the arrows, **Ctrl+A** |
+| Make a column wider, narrower, fit it | **Ctrl+Alt+Right, Ctrl+Alt+Left, Ctrl+Alt+Down** |
+| Move a column | **Shift+Alt+Right, Shift+Alt+Left** |
 | Step out | **Esc** |
 
 **With several databases,** a key acts on what is marked: at the left while you are there, and otherwise in the open tab. The question before a roll back always names the database. If nothing is marked, Rowcomb asks you to choose and never takes the first one.
 
-**Every key has a second way.** Navigation mode, the menu and Find Action reach every action, so a key that a browser or a pane keeps for itself is never the only one. The keymap is data, and each place can have its own.
+**Every key has a second way.** Navigation mode, the menu and the search reach every action, so a key that a browser or a pane keeps for itself is never the only one. The keymap is data, and each place can have its own.
 
 ## Pictures and examples
 

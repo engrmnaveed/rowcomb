@@ -969,6 +969,7 @@ dependencies = [
  "rowcomb-serve",
  "rowcomb-testing",
  "rpassword",
+ "rusqlite",
  "serde_json",
  "tempfile",
 ]

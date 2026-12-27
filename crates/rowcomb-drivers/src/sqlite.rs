@@ -5,7 +5,7 @@
 mod memory;
 mod values;
 
-use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Window, edit};
+use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Window, counted_window, edit};
 use rusqlite::{
     Connection, OpenFlags,
     config::DbConfig,
@@ -258,17 +258,48 @@ impl Sqlite {
         s.query_map([], one).map_err(said)?.collect::<rusqlite::Result<_>>().map_err(said)
     }
 
-    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
-        let is_table = t.kind == "table";
-        let by_place = t.key.is_empty() && is_table;
-        let key: Vec<String> = if by_place { vec!["rowid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
-        let affinity = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::Integer, |x| Affinity::of(&x.kind));
-        let (mut wanted, mut given): (Vec<String>, Vec<Value>) = (vec![], vec![]);
+    /// What a row has to fulfil, and the values for it. A condition can end with a comment, so its bracket stands on a line of its own.
+    fn wanted(t: &Table, w: &Window) -> (Vec<String>, Vec<Value>) {
+        let (mut wanted, mut given) = (vec![], vec![]);
         if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
             given.push(Value::Text(format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
             let any: Vec<_> = t.columns.iter().map(|c| format!("{} like ?1 escape '\\'", name(&c.name))).collect();
             wanted.push(format!("({})", any.join(" or ")));
         }
+        wanted.extend(w.condition().map(|c| format!("(\n{c}\n)")));
+        (wanted, given)
+    }
+    /// Like `timed`, and with everything refused but reading if somebody else has written a part of it.
+    fn carefully<T>(&mut self, foreign: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        self.timed(|c| {
+            if foreign {
+                c.authorizer(Some(only_reading)).map_err(said)?;
+            }
+            let done = f(c);
+            if foreign {
+                c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).map_err(said)?;
+            }
+            done
+        })
+    }
+    /// How many rows there are for which that holds.
+    pub fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        let (wanted, given) = Self::wanted(t, w);
+        let condition = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
+        let sql = format!("select count(*) from {}{condition}", name(&t.name));
+        self.carefully(w.condition().is_some(), |c| {
+            c.query_row(&sql, rusqlite::params_from_iter(given), |r| r.get::<_, i64>(0)).map(|n| n as u64).map_err(refused)
+        })
+    }
+
+    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let is_table = t.kind == "table";
+        let by_place = t.key.is_empty() && is_table;
+        let key: Vec<String> = if by_place { vec!["rowid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
+        let affinity = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::Integer, |x| Affinity::of(&x.kind));
+        let (mut wanted, mut given) = Self::wanted(t, w);
+        // What has neither a key nor places of its own, such as a view, is counted from the start.
+        let counted = t.key.is_empty() && !is_table && w.sort.is_none();
         let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
         let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
         let mut skip = String::new();
@@ -278,7 +309,7 @@ impl Sqlite {
             }
             order.insert(0, format!("{} {}", name(column), if *falling != w.back { "desc" } else { "asc" }));
             skip = format!(" offset {}", w.after.first().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0));
-        } else if !w.after.is_empty() {
+        } else if !w.after.is_empty() && !counted {
             if w.after.len() != key.len() {
                 return Err(format!("The key of {} has {} parts", t.name, key.len()));
             }
@@ -300,23 +331,36 @@ impl Sqlite {
         if !order.is_empty() {
             sql += &format!(" order by {}", order.join(", "));
         }
-        sql += &format!(" limit {}{skip}", w.limit + 1);
+        let (first, most) = if counted { counted_window(w, || self.matching(t, w))? } else { (0, w.limit as u64 + 1) };
+        if counted {
+            skip = format!(" offset {first}");
+        }
+        // As a value that has to be given. If a condition swallowed the end of all this, as with an open comment, or if it has a value of its own
+        // that nobody gave, the numbers don't fit, and that is an error.
+        given.push(Value::Integer(most as i64));
+        sql += &format!(" limit :rowcomb_limit{skip}");
         let kinds: Vec<Affinity> = t.columns.iter().map(|c| Affinity::of(&c.kind)).chain([Affinity::Integer]).collect();
-        self.timed(|c| {
-            let mut s = c.prepare(&sql).map_err(said)?;
+        self.carefully(w.condition().is_some(), |c| {
+            let mut s = c.prepare(&sql).map_err(refused)?;
             let mut from = s.query(rusqlite::params_from_iter(given)).map_err(said)?;
             let mut rows: Vec<Vec<Option<String>>> = vec![];
             while let Some(r) = from.next().map_err(said)? {
                 let one = (0..columns.len()).map(|i| Ok(encode(r.get_ref(i)?, kinds[i]).map(|v| String::from_utf8_lossy(&v).into_owned())));
                 rows.push(one.collect::<rusqlite::Result<_>>().map_err(said)?);
+                // It can't come to this, and nobody's memory should depend on that.
+                if rows.len() > w.limit {
+                    break;
+                }
             }
-            let more = rows.len() > w.limit;
+            let more = if counted && w.back { first > 0 } else { rows.len() > w.limit };
             rows.truncate(w.limit);
-            if w.back {
+            if counted {
+                (first + 1..).zip(&mut rows).for_each(|(n, r)| r.push(Some(n.to_string())));
+            } else if w.back {
                 rows.reverse();
             }
             let names = |f: fn(&Column) -> &String| t.columns.iter().map(|c| f(c).clone()).collect();
-            Ok(Rows { columns: names(|c| &c.name), kinds: names(|c| &c.kind), rows, more })
+            Ok(Rows { columns: names(|c| &c.name), kinds: names(|c| &c.kind), rows, more, cut: false })
         })
     }
 
@@ -334,44 +378,9 @@ impl Sqlite {
     /// reading is refused. The connection can't write either, and can't reach another file.
     pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         self.timed(|c| {
-            c.authorizer(Some(|a: AuthContext<'_>| match a.action {
-                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => Authorization::Allow,
-                AuthAction::Function { function_name } if !["load_extension", "fts3_tokenizer"].contains(&function_name) => {
-                    Authorization::Allow
-                }
-                AuthAction::Pragma { pragma_name, pragma_value } => {
-                    // With a value, these name a table. The others would set something.
-                    let about_one =
-                        ["table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list", "table_list"];
-                    let plain = [
-                        "user_version",
-                        "data_version",
-                        "application_id",
-                        "page_count",
-                        "page_size",
-                        "encoding",
-                        "journal_mode",
-                        "database_list",
-                        "collation_list",
-                        "function_list",
-                        "compile_options",
-                    ];
-                    if about_one.contains(&pragma_name) || plain.contains(&pragma_name) && pragma_value.is_none() {
-                        Authorization::Allow
-                    } else {
-                        Authorization::Deny
-                    }
-                }
-                _ => Authorization::Deny,
-            }))
-            .map_err(said)?;
+            c.authorizer(Some(only_reading)).map_err(said)?;
             let done = (|| {
-                let mut s = c.prepare(question.trim().trim_end_matches(';')).map_err(|e| match e {
-                    rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::AuthorizationForStatementDenied => {
-                        "Only questions that read are answered here".into()
-                    }
-                    e => said(e),
-                })?;
+                let mut s = c.prepare(question.trim().trim_end_matches(';')).map_err(refused)?;
                 if s.column_count() == 0 {
                     return Err("There is no question".into());
                 }
@@ -381,11 +390,11 @@ impl Sqlite {
                 let mut rows = vec![];
                 while let Some(r) = from.next().map_err(said)? {
                     if rows.len() == limit {
-                        return Ok(Rows { columns, kinds, rows, more: true });
+                        return Ok(Rows { columns, kinds, rows, more: true, cut: false });
                     }
                     rows.push((0..columns.len()).map(|i| r.get_ref(i).map(show)).collect::<rusqlite::Result<_>>().map_err(said)?);
                 }
-                Ok(Rows { columns, kinds, rows, more: false })
+                Ok(Rows { columns, kinds, rows, more: false, cut: false })
             })();
             c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).map_err(said)?;
             done
@@ -393,9 +402,51 @@ impl Sqlite {
     }
 }
 
+fn refused(e: rusqlite::Error) -> String {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::AuthorizationForStatementDenied => {
+            "Only questions that read are answered here".into()
+        }
+        e => said(e),
+    }
+}
+/// What a question by somebody else may do. SQLite asks this about everything that a statement would do, before it runs.
+fn only_reading(a: AuthContext<'_>) -> Authorization {
+    match a.action {
+        AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => Authorization::Allow,
+        AuthAction::Function { function_name } if !["load_extension", "fts3_tokenizer"].contains(&function_name) => Authorization::Allow,
+        AuthAction::Pragma { pragma_name, pragma_value } => {
+            // With a value, these name a table. The others would set something.
+            let about_one = ["table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list", "table_list"];
+            let plain = [
+                "user_version",
+                "data_version",
+                "application_id",
+                "page_count",
+                "page_size",
+                "encoding",
+                "journal_mode",
+                "database_list",
+                "collation_list",
+                "function_list",
+                "compile_options",
+            ];
+            if about_one.contains(&pragma_name) || plain.contains(&pragma_name) && pragma_value.is_none() {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        _ => Authorization::Deny,
+    }
+}
+
 impl Driver for Sqlite {
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Sqlite::rows(self, t, w)
+    }
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        Sqlite::matching(self, t, w)
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Sqlite::ask(self, question, limit)

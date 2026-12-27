@@ -1,26 +1,46 @@
 // The window at the left: databases, changes or the record.
 import type { Db } from "./api";
-import { changesOf, draw, leftItems, loadChanges, loadTables, openTab, openTable, state, time, type Item, type Tab } from "./state";
+import { Icon, kindOfColumn, kindOfTable } from "./icons";
+import { tableOf } from "./edit";
+import { dragEdge } from "./grid";
+import { look } from "./look";
+import { openMenu } from "./menu";
+import { checkpointMenu, databaseMenu, tableEntries } from "./menus";
+import { askRollBack, changesOf, draw, keepTabs, leftItems, loadChanges, loadTables, openTab, openTable, state, tab, takeCheckpoint, time, type Item, type Tab } from "./state";
 
 export function openItem(i: Item | undefined) {
   if (!i) return;
   if (i.kind === "db" && i.db) {
     if (state.open.has(i.db)) state.open.delete(i.db);
     else { state.open.add(i.db); if (!Array.isArray(state.tables[i.db])) { delete state.tables[i.db]; void loadTables(i.db); } }
+    keepTabs();
   }
   if (i.kind === "table") return void openTable(i.db!, i.table!);
+  if (i.kind === "column") {
+    const { db, table, text } = i;
+    return void openTable(db!, table!).then(() => { const t = tab(); if (t.kind === "table" && t.db === db && t.table === table) { const at = t.grid.columns.indexOf(text!); if (at >= 0) { t.grid.column = at; draw(); } } });
+  }
   if (i.kind === "change") return openTab({ kind: "changes", db: i.db!, table: i.table!, row: 0, wide: null });
   if (i.kind === "point") { state.since[i.db!] = i.id!; void loadChanges(i.db!); }
   if (i.kind === "entry") { const entry = state.record[i.index!]; if (entry) return openTab({ kind: "event", entry } as Tab); }
   draw();
 }
 
+/** Shows the columns of a table below it, or hides them. */
+export function unfold(i: Item) {
+  const id = `${i.db}\n${i.table}`;
+  if (!state.unfolded.delete(id)) state.unfolded.add(id);
+  draw();
+}
+/** A number that takes little room: 12k for 12,034. */
+const short_ = (n: number) => (n < 1000 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}k` : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M` : `${(n / 1e9).toFixed(1)}B`);
+
 export const Label = ({ d }: { d: Db }) =>
   d.label === "production" ? <span class="lab prod">■ production</span> : d.label === "staging" ? <span class="lab stage">staging</span> : d.label === "development" ? <span class="lab dev">development</span> : d.label ? <span class="lab">local</span> : <span class="lab none">? no label</span>;
 const short: Record<string, string> = { postgresql: "PG", mysql: "MY", sqlite: "SL", redis: "RD", mongodb: "MG", sqlserver: "MS", clickhouse: "CH", unknown: "?" };
 
-export const Count = ({ n, c, g }: { n: number; c: number; g: number }) => (
-  <span class="cnt">{n > 0 && <span class="n">+{n} </span>}{c > 0 && <span class="c">~{c} </span>}{g > 0 && <span class="g">−{g}</span>}</span>
+export const Count = ({ n, c, g, words }: { n: number; c: number; g: number; words?: boolean }) => (
+  <span class="cnt">{n > 0 && <span class="n">+{n.toLocaleString("en")}{words && " new"} </span>}{c > 0 && <span class="c">~{c.toLocaleString("en")}{words && " changed"} </span>}{g > 0 && <span class="g">−{g.toLocaleString("en")}{words && " gone"}</span>}</span>
 );
 const what: Record<string, [string, string]> = {
   stopped: ["■", "Stopped"], asked: ["!", "You were asked"], "let through": ["✓", "Ran after a checkpoint"], checkpoint: ["●", "Checkpoint"], "rolled back": ["✓", "Rolled back"], label: ["◆", "Label"],
@@ -33,32 +53,55 @@ export function Left() {
   const at = Math.min(state.cursor[state.left], items.length - 1);
   const props = (i: Item) => {
     const n = items.indexOf(i);
-    return { role: "treeitem" as const, id: `item-${n}`, "aria-selected": n === at, "data-n": n, onClick: () => { state.cursor[state.left] = n; state.focus = "left"; openItem(i); } };
+    return { role: "treeitem" as const, id: `item-${n}`, "aria-selected": n === at, "data-n": n, onClick: () => { state.cursor[state.left] = n; state.focus = "left"; openItem(i); },
+      onContextMenu: (e: MouseEvent) => { e.preventDefault(); state.cursor[state.left] = n; state.focus = "left"; if (i.db) openMenu(e.clientX, e.clientY, i.kind === "point" ? checkpointMenu(i.db, i.id!) : i.table ? tableEntries(i.db, i.table) : databaseMenu(i.db)); } };
   };
   const cls = (i: Item, level: string) => `${level}${items.indexOf(i) === at ? (state.focus === "left" ? " sel" : " sel dim") : ""}`;
   const dbs = state.start?.databases ?? [];
+  const now = tab();
   const title = { databases: "Databases", changes: "Changes", record: "Record" }[state.left];
   return (
-    <aside class="tool" aria-label={title}>
+    <aside class="tool" aria-label={title} style={{ width: state.narrow ? undefined : `${look.left ?? 290}px` }}>
+      {!state.narrow && <span class="handle" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.left ?? 290, 1, (n) => { look.left = Math.max(180, Math.min(innerWidth - 420, n)); })} />}
       <div class="head"><span>{title}</span><kbd>{{ databases: "Alt+1", changes: "Alt+0", record: "Alt+9" }[state.left]}</kbd></div>
+      {state.left === "databases" && dbs.length > 0 && (
+        <div class="treefind"><Icon name="search" /><input spellcheck={false} autocomplete="off" aria-label="Find a table in the databases that are open" placeholder="Find a table" value={state.treeFind}
+          onInput={(e) => { state.treeFind = e.currentTarget.value; const all = leftItems(); state.cursor.databases = Math.max(0, all.findIndex((i) => i.kind === "table")); draw(); }}
+          onKeyDown={(e) => {
+            const all = leftItems(), step = { ArrowDown: 1, ArrowUp: -1 }[e.key], n = all.length;
+            if (step) state.cursor.databases = Math.max(0, Math.min(n - 1, state.cursor.databases + step));
+            else if (e.key === "Enter") { e.currentTarget.blur(); openItem(all[state.cursor.databases]); }
+            else if (e.key === "Escape") { state.treeFind = ""; e.currentTarget.blur(); }
+            else return;
+            e.preventDefault(); e.stopPropagation(); draw();
+          }} />{state.treeFind && <button class="only" aria-label="Show all tables" onClick={() => { state.treeFind = ""; draw(); }}><Icon name="close" /></button>}</div>
+      )}
       <div class="body tree" role="tree" aria-label={title} aria-activedescendant={`item-${at}`}>
         {state.left === "databases" && (dbs.length === 0 ? <p class="pad quiet">This project's settings lead to no database. Rowcomb reads .env and compose files, and the settings of common frameworks.</p> : !dbs[0]!.added && <div class="grp">Found in this project</div>)}
         {state.left === "databases" && items.map((i) => {
-          if (i.kind === "note") return <div class="l2 quiet wrap" key={i.text}>{i.text}</div>;
+          if (i.kind === "note") return <div class="l2 quiet wrap" key={`${i.db} ${i.text}`}>{i.text}{i.db && <> <button class="link" onClick={() => { delete state.tables[i.db!]; draw(); void loadTables(i.db!); }}>Try again</button></>}</div>;
           if (i.kind === "db") {
             const d = dbs.find((d) => d.name === i.db)!;
             const first = d.added && !dbs[dbs.indexOf(d) - 1]?.added;
-            const line = <div {...props(i)} class={cls(i, "l0")} key={d.name} title={d.address} aria-expanded={state.open.has(d.name)}><span class="faint">{state.open.has(d.name) ? "▾" : "▸"}</span><span class="kind">{short[d.kind] ?? "?"}</span><span class="name">{d.name}</span><span class="end"><Label d={d} /></span></div>;
+            const line = <div {...props(i)} class={cls(i, "l0")} key={d.name} title={d.address} aria-expanded={state.open.has(d.name)}><Icon name={state.open.has(d.name) ? "opened" : "open"} /><span class="kind">{short[d.kind] ?? "?"}</span><span class="name">{d.name}</span><span class="end"><Label d={d} /></span></div>;
             return first ? <><div class="grp">Added by you</div>{line}</> : line;
           }
-          const c = changesOf(i.db!, i.table!);
-          return <div {...props(i)} class={cls(i, "l2")} key={`${i.db} ${i.table}`}><span class="name">▦ {i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c?.unknown && <span class="honey" title="Too large to copy, so it isn't known what changed">?</span>}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}</span></div>;
+          const t = tableOf(i.db!, i.table!);
+          if (i.kind === "column") {
+            const c = t?.columns.find((x) => x.name === i.text);
+            return <div {...props(i)} class={cls(i, "l3")} key={`${i.db} ${i.table} ${i.text}`} title={c?.kind}><Icon name={t?.key.includes(i.text!) ? "key" : kindOfColumn(c?.kind)} /><span class="name">{i.text}</span><span class="end faint cut">{c?.kind}</span></div>;
+          }
+          const c = changesOf(i.db!, i.table!), id = `${i.db}\n${i.table}`, here = "table" in now && now.db === i.db && now.table === i.table;
+          return <div {...props(i)} class={`${cls(i, "l2")}${here ? " here" : ""}`} aria-expanded={state.unfolded.has(id)} key={`${i.db} ${i.table}`}><button class="fold" tabIndex={-1} aria-label={`Columns of ${i.table}`} onClick={(e) => { e.stopPropagation(); unfold(i); }}><Icon name={state.unfolded.has(id) ? "opened" : "open"} /></button><Icon name={kindOfTable(t?.kind)} /><span class="name">{i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c?.unknown && <span class="honey" title="Too large to copy, so it isn't known what changed">?</span>}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}{!c && t?.about_rows != null && <span class="faint" title={`About ${t.about_rows.toLocaleString("en")} rows`}>{short_(t.about_rows)}</span>}</span></div>;
         })}
         {state.left === "changes" && dbs.filter((d) => d.remembers).map((d) => {
           const c = state.changes[d.name];
           return (
             <div class="part" key={d.name}>
-              <div class="grp">{d.name}{typeof c === "object" ? ` since ${time(c.since.taken)}` : ""}</div>
+              <div class="grp two"><span class="cut">{d.name}{typeof c === "object" ? ` since ${time(c.since.taken)}` : ""}</span>
+                <button class="only" title={`Remember ${d.name} as it is now`} aria-label={`Remember ${d.name} as it is now`} onClick={() => void takeCheckpoint(d.name)}><Icon name="clock" /></button>
+                {typeof c === "object" && (c.tables.length > 0 || c.others.length > 0) && <button class="only" title={`Roll back everything in ${d.name}…`} aria-label={`Roll back everything in ${d.name}`} onClick={() => askRollBack("everything", { db: d.name })}><Icon name="undo" /></button>}
+              </div>
               {typeof c === "string" && <div class="l1 quiet wrap">{c}</div>}
               {typeof c === "object" && !c.tables.length && !c.others.length && <div class="l1 quiet">Nothing has changed</div>}
               {items.filter((i) => i.kind === "change" && i.db === d.name).map((i) => {

@@ -60,7 +60,8 @@ impl App {
     pub fn take(&self, d: &Database, kind: Kind, why: &str, large: bool, news: rowcomb_memory::News) -> Result<Checkpoint> {
         self.remembers(d)?;
         let store = self.store(d);
-        let c = store.take(&mut *self.open(d)?, kind, why, if large { Copy::All } else { Copy::Usual }, news)?;
+        let copy = if large { Copy::All } else { Copy::Usual };
+        let c = self.one_at_a_time(d, || store.take(&mut *self.open(d)?, kind, why, copy, news))?;
         if let address::At::File(file) = &d.address.at {
             // Once the file is deleted, nothing else may say that there was one.
             let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
@@ -133,7 +134,7 @@ impl App {
         if let Some(t) = table.filter(|t| c.not_kept().iter().any(|n| n == t)) {
             return Err(format!("{t} is a time series, and Rowcomb doesn't keep those. So it can't say what changed in it"));
         }
-        let changes = self.store(d).changes(&mut *self.open(d)?, &c, table, most)?;
+        let changes = self.one_at_a_time(d, || self.store(d).changes(&mut *self.open(d)?, &c, table, most))?;
         Ok((c, changes))
     }
 
@@ -145,6 +146,8 @@ impl App {
         if since.is_none() && self.store(&d).start().is_none() {
             self.take(&d, Kind::Start, "When it was opened for the first time", false, &mut |_, _, _| {})?;
         }
+        // Before comparing, so that whatever comes meanwhile has another one.
+        let pulse = self.open(&d)?.pulse().ok();
         let (c, changes) = self.changes_of(&d, table, since, most)?;
         let seen = self.reviewed(&d);
         let mut tables = vec![];
@@ -156,10 +159,11 @@ impl App {
                 row["reviewed"] = json!(seen.contains(&id));
                 row["id"] = json!(id);
             }
+            one["seen"] = json!(t.seen);
             tables.push(one);
         }
         Ok(
-            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful}),
+            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful, "pulse": pulse}),
         )
     }
 
@@ -238,7 +242,7 @@ impl App {
 
     pub fn roll_back(&self, d: &Database, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Value> {
         self.remembers(d)?;
-        let done = self.store(d).roll_back(&mut *self.open(d)?, c, what, seen)?;
+        let done = self.one_at_a_time(d, || self.store(d).roll_back(&mut *self.open(d)?, c, what, seen))?;
         let words = match what {
             What::Everything => "everything".to_string(),
             What::Table(t) => t.clone(),

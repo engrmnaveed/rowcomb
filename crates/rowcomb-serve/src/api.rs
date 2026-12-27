@@ -14,6 +14,18 @@ fn texts(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()
 }
 
+fn window(v: &Value) -> Window {
+    let some = |name: &str| v[name].as_str().map(String::from);
+    Window {
+        after: texts(&v["after"]),
+        back: v["back"] == true,
+        limit: v["limit"].as_u64().unwrap_or(200) as usize,
+        sort: some("sort").map(|s| (s, v["down"] == true)),
+        find: some("find"),
+        filter: some("filter"),
+    }
+}
+
 pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
     let since = v["since"].as_str().filter(|s| !s.is_empty());
     match what {
@@ -36,13 +48,11 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             )
         }
         "record" => Ok(json!({"record": app.record(300)?})),
+        "look" => Ok(app.look()),
+        "keep" => app.keep_look(&v["look"]).map(|()| json!({})),
         "structure" => app.structure(text(v, "database")?, None).map(|a| a.json),
-        "rows" => {
-            let sort = v["sort"].as_str().map(|s| (s.to_string(), v["down"] == true));
-            let limit = v["limit"].as_u64().unwrap_or(200) as usize;
-            let w = Window { after: texts(&v["after"]), back: v["back"] == true, limit, sort, find: v["find"].as_str().map(String::from) };
-            app.rows(text(v, "database")?, text(v, "table")?, &w, who).map(|a| a.json)
-        }
+        "rows" => app.rows(text(v, "database")?, text(v, "table")?, &window(v), who).map(|a| a.json),
+        "count" => Ok(json!({"rows": app.count(text(v, "database")?, text(v, "table")?, &window(v), who)?})),
         "ask" => {
             let start = std::time::Instant::now();
             let mut a = app.ask(text(v, "database")?, text(v, "question")?, 1000, who)?.json;
@@ -93,13 +103,16 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     let _open = Counted::new(&server.pages);
     let app = &server.app;
     let mut tell = |text: &str| stream.write_all(text.as_bytes()).and_then(|_| stream.flush()).is_ok();
-    let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
     let size = || std::fs::metadata(app.places.state.join("record.jsonl")).map(|m| (m.len(), m.modified().ok())).ok();
     let mut db = database.and_then(|n| app.database(n).ok()).filter(|d| !d.is_production()).and_then(|d| app.open(&d).ok());
     let (mut record, mut pulse, mut round) = (size(), db.as_mut().and_then(|d| d.pulse().ok()), 0u32);
     if let Some(d) = db.as_mut() {
         d.let_go();
     }
+    let said = |event: &str, pulse: &Option<String>| format!("event: {event}\ndata: {}\n\n", json!({"pulse": pulse}));
+    let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
+    // From where on this stream hears. The page looks again at what is older than that, so nothing is lost in between.
+    going = going && tell(&said("here", &pulse));
     while going {
         std::thread::sleep(Duration::from_millis(500));
         round += 1;
@@ -113,7 +126,7 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
             let next = d.pulse().ok();
             if next.is_some() && next != pulse {
                 pulse = next;
-                going = going && tell("event: changed\ndata: {}\n\n");
+                going = going && tell(&said("changed", &pulse));
             }
         }
         // Whether the page is still there only shows when something is sent.

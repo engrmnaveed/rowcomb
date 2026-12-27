@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 16. A filter is written in the database's own language
+
+*December 27, 2026*
+
+**Decided:** the page filters rows with a condition as the database itself has it: what stands behind `where` in SQL, `{kind: "Apple"}` for MongoDB, `cache:*` for Redis. There is no language of our own, and no form with a line for each condition. Such a condition goes through the same protection as a question, never through the way that Rowcomb uses for its own reading.
+
+**Why:** whoever has a database open knows its language, or is learning it. It has no limits that we would have to lift one by one, and a condition can go into a question or into code as it stands. For everybody else the right-click menu on a value writes the condition, and shows it.
+
+**It costs:** a wrong condition answers with the words of the database. Names and values have to be written rightly for each family.
+
+**Think again if** people who don't write SQL use Rowcomb, and the menu isn't enough for them.
+
 ## 15. It installs like Hexcomb, and knows the agents from a list
 
 *December 27, 2026*

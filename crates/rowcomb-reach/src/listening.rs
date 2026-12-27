@@ -162,7 +162,11 @@ fn container(port: u16) -> Option<Listener> {
     ["docker", "podman"].iter().find_map(|program| {
         // Docker can filter by port itself, but then it misses the ports that it has picked on its own.
         let args = ["ps", "--format", "{{.Image}}\t{{.Ports}}"];
-        let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let begin =
+            |p: &std::path::Path| Command::new(p).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
+        // The program of a coding agent or of a desktop often has a shorter PATH than a terminal, and then the program isn't on it.
+        let mut child =
+            begin(std::path::Path::new(program)).or_else(|| usual_places(program).iter().filter(|p| p.is_file()).find_map(|p| begin(p)))?;
         let start = Instant::now();
         loop {
             match child.try_wait() {
@@ -179,6 +183,29 @@ fn container(port: u16) -> Option<Listener> {
         let text = String::from_utf8_lossy(&out.stdout);
         text.lines().filter_map(|l| l.split_once('\t')).find(|(_, ports)| publishes(ports, port)).map(|(image, _)| judge_image(image))
     })
+}
+
+/// Where the installers of Docker, OrbStack, Rancher Desktop and Podman put their programs.
+fn usual_places(program: &str) -> Vec<std::path::PathBuf> {
+    if cfg!(windows) {
+        return std::env::var_os("ProgramFiles")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| {
+                vec![
+                    p.join(r"Docker\Docker\resources\bin").join(format!("{program}.exe")),
+                    p.join(r"RedHat\Podman").join(format!("{program}.exe")),
+                ]
+            })
+            .unwrap_or_default();
+    }
+    let own = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|h| h.is_absolute());
+    ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/opt/podman/bin", "/Applications/Docker.app/Contents/Resources/bin", "/snap/bin"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .chain(own.iter().flat_map(|h| [".docker/bin", ".orbstack/bin", ".rd/bin"].map(|d| h.join(d))))
+        .map(|d| d.join(program))
+        .collect()
 }
 
 /// Reads `127.0.0.1:5433->5432/tcp, [::]:8000-8010->8000-8010/tcp`.
@@ -222,6 +249,14 @@ fn owner(_: u16) -> Option<Listener> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn programs_are_only_looked_for_where_installers_put_them() {
+        let all = super::usual_places("docker");
+        // Never beside the project, or opening one could run something from it.
+        assert!(all.iter().all(|p| p.is_absolute()), "{all:?}");
+        assert!(all.len() >= if cfg!(windows) { 2 } else { 6 });
+    }
 
     #[test]
     fn names_are_judged_strictly() {

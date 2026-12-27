@@ -224,12 +224,9 @@ impl Mysql {
         Ok(all)
     }
 
-    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
-        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("", |x| x.kind.as_str());
-        let from = self.full(&t.name);
-        // Nothing names a row of a table without a key, so only its place can be counted.
-        let by_place = t.key.is_empty();
-        let mut wanted: Vec<String> = vec![];
+    /// What a row has to fulfil. A condition can end with a comment, so its bracket stands on a line of its own.
+    fn wanted(t: &Table, w: &Window) -> Vec<String> {
+        let mut wanted: Vec<String> = w.condition().map(|c| format!("(\n{c}\n)")).into_iter().collect();
         if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
             let like = quoted(&format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
             let any: Vec<_> = t
@@ -240,6 +237,82 @@ impl Mysql {
                 .collect();
             wanted.push(if any.is_empty() { "false".into() } else { format!("({})", any.join(" or ")) });
         }
+        wanted
+    }
+
+    /// How many rows there are for which that holds.
+    pub fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        let wanted = Self::wanted(t, w);
+        let condition = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
+        let mut n = None;
+        let sql = format!("select count(*) from {}{condition}", self.full(&t.name));
+        self.read_rows(&sql, w.condition().is_some(), &mut |row| {
+            n = row[0].and_then(|v| std::str::from_utf8(v).ok()?.parse().ok());
+        })?;
+        n.ok_or("The database didn't count".into())
+    }
+
+    /// Reads rows of a table. A condition that somebody has written makes all of it a question, with the protections that questions have. But
+    /// it runs in our own session, so that a time in the condition means the same as one on the screen.
+    #[allow(clippy::type_complexity)]
+    fn read_rows(&mut self, sql: &str, foreign: bool, each: &mut dyn FnMut(&[Option<&[u8]>])) -> Result<()> {
+        if !foreign {
+            return self.limited(|m| {
+                m.line.ask(sql, &mut |_, row| {
+                    each(row);
+                    Ok(())
+                })?;
+                Ok(())
+            });
+        }
+        let done = self.only_known_functions().and_then(|()| self.only_reads(sql)).and_then(|()| {
+            self.limited(|m| {
+                m.run("start transaction read only")?;
+                m.line.ask(sql, &mut |_, row| {
+                    each(row);
+                    Ok(())
+                })?;
+                Ok(())
+            })
+        });
+        // Whatever happened, the session forgets it.
+        if !self.line.is_broken() {
+            self.run("rollback")?;
+            self.line.reset()?;
+            self.settle()?;
+        }
+        done
+    }
+    /// Functions that somebody has added to the server itself can do anything. Whoever may see this list may often call them.
+    fn only_known_functions(&mut self) -> Result<()> {
+        match self.texts("select name from mysql.func").ok().and_then(|own| own.first()?.first()?.clone()) {
+            Some(n) => Err(format!(
+                "This server has a function that was added to it, {n}, which can do anything. Use another server for questions"
+            )),
+            None => Ok(()),
+        }
+    }
+    /// Asks the server itself whether something is one single question that only reads.
+    fn only_reads(&mut self, question: &str) -> Result<()> {
+        const ONLY: &str = "Only questions that read are answered here";
+        match self.line.read_only_check(question) {
+            Ok(0) => return Err(ONLY.into()),
+            Err((_, why)) => return Err(why),
+            Ok(_) => {}
+        }
+        match self.line.read_only_check(&format!("select 1 from (\n{question}\n) as rowcomb_question")) {
+            // Two columns with one name are fine in an answer, and only not in the middle of a question.
+            Ok(_) | Err((1060, _)) => Ok(()),
+            Err(_) => Err(ONLY.into()),
+        }
+    }
+
+    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("", |x| x.kind.as_str());
+        let from = self.full(&t.name);
+        // Nothing names a row of a table without a key, so only its place can be counted.
+        let by_place = t.key.is_empty();
+        let mut wanted = Self::wanted(t, w);
         let condition = |wanted: &[String]| if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
         let down = if w.back { "desc" } else { "asc" };
         let mut order: Vec<String> = t.key.iter().map(|k| format!("{} {down}", name(k))).collect();
@@ -255,11 +328,7 @@ impl Mysql {
             if w.back {
                 let end = match at {
                     Some(n) => n.saturating_sub(1),
-                    None => self
-                        .texts(&format!("select count(*) from {from}{}", condition(&wanted)))?
-                        .first()
-                        .and_then(|r| r[0].as_ref()?.parse().ok())
-                        .unwrap_or(0),
+                    None => self.matching(t, w)?,
                 };
                 skip = end.saturating_sub(w.limit as u64);
                 limit = end - skip;
@@ -289,15 +358,12 @@ impl Mysql {
         let sql = format!("select {} from {from}{}{order} limit {limit} offset {skip}", columns.join(", "), condition(&wanted));
         let binary: Vec<bool> = t.columns.iter().map(|c| is_binary(&c.kind)).collect();
         let mut rows: Vec<Vec<Option<String>>> = vec![];
-        self.limited(|m| {
-            m.line.ask(&sql, &mut |_, row| {
-                let mut one: Vec<Option<String>> = row.iter().zip(&binary).map(|(v, b)| shown(*v, *b)).collect();
-                if by_place {
-                    one.push(Some((skip + rows.len() as u64 + 1).to_string()));
-                }
-                rows.push(one);
-                Ok(())
-            })
+        self.read_rows(&sql, w.condition().is_some(), &mut |row| {
+            let mut one: Vec<Option<String>> = row.iter().zip(&binary).map(|(v, b)| shown(*v, *b)).collect();
+            if by_place {
+                one.push(Some((skip + rows.len() as u64 + 1).to_string()));
+            }
+            rows.push(one);
         })?;
         let from_place = by_place && w.back && w.sort.is_none();
         let more = if from_place { skip > 0 } else { rows.len() > w.limit };
@@ -310,6 +376,7 @@ impl Mysql {
             kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
             rows,
             more,
+            cut: false,
         })
     }
 
@@ -354,32 +421,15 @@ impl Mysql {
         if question.is_empty() {
             return Err("There is no question".into());
         }
-        let only = "Only questions that read are answered here";
         // As the server's owner has set it up, so that the answer is the one that others get. The checks need the same, or they would read
         // another question than the one that runs.
         self.run("set session sql_mode = @@global.sql_mode")?;
-        // Functions that somebody has added to the server itself can do anything. Whoever may see this list may often call them.
-        if let Ok(own) = self.texts("select name from mysql.func")
-            && let Some(n) = own.first().and_then(|r| r[0].clone())
-        {
-            return Err(format!(
-                "This server has a function that was added to it, {n}, which can do anything. Use another server for questions"
-            ));
-        }
+        self.only_known_functions()?;
         let first = question.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
         // These can't be a part of a question, and all of them only read.
         let tells = ["show", "explain", "describe", "desc"].contains(&first.as_str());
         if !tells {
-            match self.line.read_only_check(question) {
-                Ok(0) => return Err(only.into()),
-                Err((_, why)) => return Err(why),
-                Ok(_) => {}
-            }
-            match self.line.read_only_check(&format!("select 1 from (\n{question}\n) as rowcomb_question")) {
-                // Two columns with one name are fine in an answer, and only not in the middle of a question.
-                Ok(_) | Err((1060, _)) => {}
-                Err(_) => return Err(only.into()),
-            }
+            self.only_reads(question)?;
         }
         self.limited(|m| {
             m.run(&format!("set session time_zone = @@global.time_zone, sql_select_limit = {}", limit + 1))?;
@@ -398,6 +448,7 @@ impl Mysql {
                 kinds: told.iter().map(|t| t.kind.to_string()).collect(),
                 rows,
                 more,
+                cut: false,
             })
         })
     }
@@ -406,6 +457,9 @@ impl Mysql {
 impl Driver for Mysql {
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Mysql::rows(self, t, w)
+    }
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        Mysql::matching(self, t, w)
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Mysql::ask(self, question, limit)

@@ -10,6 +10,7 @@ pub mod guard;
 mod hide;
 pub mod labels;
 pub mod list;
+mod look;
 pub mod memory;
 pub mod record;
 mod tunnel;
@@ -23,7 +24,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -91,9 +92,11 @@ pub struct App {
     pub patience: Duration,
     /// Tables that take more bytes are only copied into a checkpoint if the user has said so.
     pub large_from: i64,
-    found: Mutex<Option<(Instant, Vec<Database>)>>,
+    found: Mutex<Option<Found>>,
     /// Connections that nobody uses right now, by the identity of their database.
     idle: Mutex<BTreeMap<String, Vec<(Instant, Line)>>>,
+    /// Who works on the whole of a database now, by its identity.
+    at_work: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
 
 /// A short name for a longer text, for files.
@@ -146,6 +149,18 @@ impl Drop for Open<'_> {
     }
 }
 
+/// The databases as they were a moment ago, and how the file with the labels stood then.
+struct Found {
+    when: Instant,
+    labels: Option<Stand>,
+    all: Vec<Database>,
+}
+/// What tells whether a file is still the same, without reading it.
+type Stand = (u64, Option<std::time::SystemTime>);
+fn stand(file: &std::path::Path) -> Option<Stand> {
+    std::fs::metadata(file).ok().map(|m| (m.len(), m.modified().ok()))
+}
+
 impl App {
     pub fn new(folder: PathBuf, shell: Vars) -> Result<App> {
         let places = Places::from(&shell)?;
@@ -163,23 +178,35 @@ impl App {
             large_from: rowcomb_memory::LARGE,
             found: Mutex::default(),
             idle: Mutex::default(),
+            at_work: Mutex::default(),
         }
     }
 
     /// The project's databases. `fresh` looks again, whatever was found a moment ago.
     pub fn databases(&self, fresh: bool) -> Result<Vec<Database>> {
         if let Ok(found) = self.found.lock()
-            && let Some((when, all)) = found.as_ref()
+            && let Some(Found { when, labels, all }) = found.as_ref()
             && !fresh
             && when.elapsed() < self.patience
+            // A label that somebody gives in a terminal counts at once.
+            && *labels == stand(&self.places.labels())
         {
             return Ok(all.clone());
         }
+        let labels = stand(&self.places.labels());
         let all = self.reach()?.databases;
         if let Ok(mut found) = self.found.lock() {
-            *found = Some((Instant::now(), all.clone()));
+            *found = Some(Found { when: Instant::now(), labels, all: all.clone() });
         }
         Ok(all)
+    }
+
+    /// Comparing, copying and rolling back go through whole tables. One of them at a time is enough for a database: two would only read the
+    /// same rows beside each other, and need the memory twice.
+    pub(crate) fn one_at_a_time<T>(&self, d: &Database, f: impl FnOnce() -> T) -> T {
+        let own = self.at_work.lock().unwrap_or_else(|e| e.into_inner()).entry(d.identity.clone()).or_default().clone();
+        let _mine = own.lock().unwrap_or_else(|e| e.into_inner());
+        f()
     }
 
     pub fn labels(&self) -> Result<Labels> {

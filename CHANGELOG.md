@@ -2,6 +2,24 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **The table is a real one now.** Drag the edge of a column to resize it, drag its header to move it, hide columns, or hold them in place. Select cells or rows and copy them as text, CSV, JSON, Markdown or SQL, with their sum at the bottom. Save the rows of a filter to a file, up to 100,000
+- **Filter in the language of your database,** `kilos > 5 and picker = 2` or `{kind: "Apple"}`, with columns and values offered while you type. `rowcomb rows` takes the same with `--where`
+- **The right mouse button** opens a menu everywhere, which also shows the keys. From a value you filter by it, or go to the row that it points to and back
+- **A reload keeps everything:** tabs, filters, questions and how the columns are arranged. Tabs have a cross, a menu, and can be moved
+- **Rolling back is where the change is:** a button at each row, ticks for several, and a menu on what you have selected. An overview shows what changed in a database, and compares with any checkpoint
+- **Before it writes or rolls back,** Rowcomb shows each value as it is and as it will be
+- **One search for everything,** `Ctrl+K`: tables, questions and actions
+- **Questions** have colours, a history and names. Of several statements, the one with the cursor runs
+- **The tree** unfolds columns, shows how many rows a table has, and can be searched
+- **Light or dark**
+- **While an agent writes,** nothing moves under your hands: neither the cell in which you type nor the rows that you have selected
+- A server that doesn't answer is explained in plain words
+- The page's server takes less memory: around 30 MB after work with a million rows, where it took 40
+- A label that you give in the terminal counts at once, also on a page that is open
+- Databases in containers are recognised as local also when `docker` isn't on the PATH, as in some desktop applications
+
 ## 0.1.1
 
 - **Installing is one short command,** `curl -fsSL https://16xlabs.com/rowcomb | sh`, or `irm https://16xlabs.com/rowcomb.ps1 | iex` in PowerShell. It shows what it does and sets the PATH. The same command updates, and with `--uninstall` it removes everything but your own data. [The install guide](docs/installing.md)

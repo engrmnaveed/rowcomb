@@ -96,6 +96,8 @@ pub struct Rows {
     pub rows: Vec<Vec<Option<String>>>,
     /// There are more than these.
     pub more: bool,
+    /// At least one value is so long that only its beginning is here.
+    pub cut: bool,
 }
 
 /// Which rows of a table are wanted.
@@ -110,6 +112,15 @@ pub struct Window {
     pub sort: Option<(String, bool)>,
     /// Only rows in which some value contains this text.
     pub find: Option<String>,
+    /// Only rows for which this holds, in the database's own language: what stands behind `where` in SQL, a filter such as
+    /// `{kind: "Apple"}` for MongoDB, a pattern such as `cache:*` for Redis. Somebody else has written it, so it is run like a question.
+    pub filter: Option<String>,
+}
+impl Window {
+    /// The condition, if there is one.
+    pub(crate) fn condition(&self) -> Option<&str> {
+        self.filter.as_deref().map(|f| f.trim().trim_end_matches(';').trim_end()).filter(|f| !f.is_empty())
+    }
 }
 
 impl Table {
@@ -242,10 +253,24 @@ pub trait Keep {
     fn finish(&mut self) -> Result<()>;
 }
 
+/// For what can only be counted from the start: how many rows are left out, and how many are read, which is one more than wanted if they come
+/// from the start. `after` holds the place of the row to go on from.
+pub(crate) fn counted_window(w: &Window, all: impl FnOnce() -> Result<u64>) -> Result<(u64, u64)> {
+    let place = w.after.first().and_then(|n| n.parse::<u64>().ok());
+    if !w.back {
+        return Ok((place.unwrap_or(0), w.limit as u64 + 1));
+    }
+    let end = place.map_or_else(all, |n| Ok(n.saturating_sub(1)))?;
+    let first = end.saturating_sub(w.limit as u64);
+    Ok((first, end - first))
+}
+
 /// One family of databases: what the memory needs, and what people and agents look at.
 pub trait Driver: Keep + Send {
     /// One window of a table's rows.
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows>;
+    /// How many rows a window without a limit would have. That can take long in a large table.
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64>;
     /// One question by somebody else. The database itself has to keep it from writing.
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows>;
     /// Writes what a person has changed by hand, all of it or nothing. Links and triggers work as they do for everybody.

@@ -706,11 +706,12 @@ fn with_id(d: Bson) -> Bson {
 }
 
 /// Documents as rows, with a column for each field that one of them has. A field that is missing is empty, and `null` is a value.
-fn spread(all: &[Bson], long: usize) -> (Vec<String>, Vec<String>, Vec<Vec<Option<String>>>) {
+fn spread(all: &[Bson], long: usize) -> Rows {
     let mut columns: Vec<String> = vec![];
     let mut places: HashMap<String, usize> = HashMap::new();
     let mut kinds: Vec<Vec<&'static str>> = vec![];
     let mut rows = vec![];
+    let mut cut = false;
     for d in all {
         let mut row: Vec<Option<String>> = vec![None; columns.len()];
         let mut put = |name: &str, v: &Bson| {
@@ -725,6 +726,7 @@ fn spread(all: &[Bson], long: usize) -> (Vec<String>, Vec<String>, Vec<Vec<Optio
             }
             let mut t = cell(v);
             if t.len() > long {
+                cut = true;
                 t.truncate((0..=long).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0));
             }
             // A name can be there twice, and then the first one counts, as it does for the server.
@@ -755,7 +757,7 @@ fn spread(all: &[Bson], long: usize) -> (Vec<String>, Vec<String>, Vec<Vec<Optio
         kinds[..=i].rotate_right(1);
         rows.iter_mut().for_each(|r| r[..=i].rotate_right(1));
     }
-    (columns, kinds.into_iter().map(|k| k.join(", ")).collect(), rows)
+    Rows { columns, kinds: kinds.into_iter().map(|k| k.join(", ")).collect(), rows, more: false, cut }
 }
 
 /// The same for rows of the memory, which hold the id and the rest as text. Each row is before and now, and either can be missing.
@@ -778,17 +780,46 @@ pub fn unfold(rows: &[&Vec<Option<String>>]) -> (Vec<String>, Vec<Vec<Option<Str
             Err(_) => fields!("_id" => id, "document" => rest.as_str()).into(),
         }
     };
-    let (columns, _, rows) = spread(&rows.iter().map(one).collect::<Vec<_>>(), usize::MAX);
+    let Rows { columns, rows, .. } = spread(&rows.iter().map(one).collect::<Vec<_>>(), usize::MAX);
     (columns, rows)
 }
 
+/// Whether some value of a document contains a text, which has only small letters.
+fn holds(d: &Bson, find: &str) -> bool {
+    match d {
+        Bson::Doc(d) => d.iter().any(|(_, v)| cell(v).to_lowercase().contains(find)),
+        d => text::json(d).to_lowercase().contains(find),
+    }
+}
+
 impl Driver for Mongo {
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        let own = w.condition().map(text::filter).transpose()?.unwrap_or_default();
+        let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase()) else {
+            // This takes every filter that `find` takes, which a pipeline doesn't.
+            let c = fields!("count" => t.name.as_str(), "query" => own, "maxTimeMS" => self.patience);
+            let said = self.run(c).map_err(told)?;
+            return at(&said, "n").and_then(Bson::number).map(|n| n as u64).ok_or("The database didn't count".into());
+        };
+        let (start, most, mut n) = (Instant::now(), self.patience, 0);
+        let c = fields!("find" => t.name.as_str(), "filter" => own, "maxTimeMS" => self.patience);
+        self.documents(c, &mut |d| {
+            if start.elapsed() > most {
+                return Err("Looking through all documents takes too long".into());
+            }
+            n += u64::from(holds(&d, &find));
+            Ok(false)
+        })
+        .map_err(told)?;
+        Ok(n)
+    }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         let falling = w.sort.as_ref().is_some_and(|s| s.1);
         let sorted = w.sort.as_ref().filter(|s| s.0 != "_id" || s.1);
         let order = |falling: bool| if falling { -1 } else { 1 };
         let mut c = fields!("find" => t.name.as_str(), "maxTimeMS" => self.patience);
         let (mut skip, mut limit) = (0, w.limit);
+        let mut wanted: Vec<Doc> = w.condition().map(text::filter).transpose()?.into_iter().collect();
         let after = || w.after.first().and_then(|n| n.parse::<usize>().ok());
         // What has no ids of its own, such as a view, is counted from the start.
         let by_place = t.key.is_empty();
@@ -799,10 +830,7 @@ impl Driver for Mongo {
             }
             let end = match after() {
                 Some(n) => n.saturating_sub(1),
-                None => {
-                    let c = fields!("aggregate" => t.name.as_str(), "pipeline" => list([fields!("$count" => "n")]), "cursor" => fields!(), "maxTimeMS" => self.patience);
-                    self.all_documents(c).map_err(told)?.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as usize
-                }
+                None => self.matching(t, w)? as usize,
             };
             skip = end.saturating_sub(w.limit);
             limit = end - skip;
@@ -822,12 +850,17 @@ impl Driver for Mongo {
                 // Ids can be of several kinds, and only an expression compares them all.
                 let than = if w.back { "$lt" } else { "$gt" };
                 let id = fields!("$literal" => uncell(after)?);
-                c.push(("filter".into(), fields!("$expr" => fields!(than => vec![Bson::text("$_id"), id.into()])).into()));
+                wanted.push(fields!("$expr" => fields!(than => vec![Bson::text("$_id"), id.into()])));
             }
+        }
+        match wanted.len() {
+            0 => {}
+            1 => c.push(("filter".into(), wanted.remove(0).into())),
+            _ => c.push(("filter".into(), fields!("$and" => Bson::List(wanted.into_iter().map(Bson::Doc).collect())).into())),
         }
         let first = skip;
         if limit == 0 {
-            return Ok(Rows { columns: vec!["_id".into()], kinds: vec!["objectId".into()], rows: vec![], more: false });
+            return Ok(Rows { columns: vec!["_id".into()], kinds: vec!["objectId".into()], rows: vec![], more: false, cut: false });
         }
         if find.is_none() {
             c.push(("skip".into(), Bson::Long(skip as i64)));
@@ -837,15 +870,9 @@ impl Driver for Mongo {
         let done = self.documents(c, &mut |d| {
             if let Some(f) = &find {
                 // The server can't look into every kind of value, so we do.
-                let there = match &d {
-                    Bson::Doc(d) => d.iter().any(|(_, v)| cell(v).to_lowercase().contains(f)),
-                    d => text::json(d).to_lowercase().contains(f),
-                };
+                let there = holds(&d, f);
                 if start.elapsed() > most {
-                    return Err(
-                        "Looking through all documents takes too long. Ask for what you want instead: db.trees.find({kind: \"Apple\"})"
-                            .into(),
-                    );
+                    return Err("Looking through all documents takes too long. Use a filter instead, such as {kind: \"Apple\"}".into());
                 }
                 if !there {
                     return Ok(false);
@@ -865,7 +892,7 @@ impl Driver for Mongo {
         if w.back && sorted.is_none() && !by_place {
             all.reverse();
         }
-        let (mut columns, mut kinds, mut rows) = spread(&all, LONG);
+        let Rows { mut columns, mut kinds, mut rows, cut, .. } = spread(&all, LONG);
         if by_place {
             // The place of each row stands behind its values, as the name to go on from.
             rows.iter_mut().enumerate().for_each(|(i, r)| r.push(Some((first + i + 1).to_string())));
@@ -873,7 +900,7 @@ impl Driver for Mongo {
         if columns.is_empty() {
             (columns, kinds) = (vec!["_id".into()], vec!["objectId".into()]);
         }
-        Ok(Rows { columns, kinds, rows, more })
+        Ok(Rows { columns, kinds, rows, more, cut })
     }
 
     /// One question by somebody else. Rowcomb builds the command, and none of those that it builds here can write.
@@ -998,7 +1025,7 @@ impl Driver for Mongo {
                         found.extend(all.iter().cloned());
                     }
                 }
-                let (names, kinds, rows) = spread(&found, 0);
+                let Rows { columns: names, kinds, rows, .. } = spread(&found, 0);
                 let column = |(i, (name, kind)): (usize, (String, String))| crate::Column {
                     name,
                     kind: if kind.is_empty() { "null".into() } else { kind },
@@ -1027,6 +1054,7 @@ impl Mongo {
             kinds: vec![kind.into()],
             rows: vec![vec![Some(v)]],
             more: false,
+            cut: false,
         };
         let list = |name: &str, all: Vec<String>| {
             let more = all.len() > limit;
@@ -1035,6 +1063,7 @@ impl Mongo {
                 kinds: vec!["string".into()],
                 rows: all.into_iter().take(limit).map(|n| vec![Some(n)]).collect(),
                 more,
+                cut: false,
             }
         };
         let doc = |i: usize| match given.get(i) {
@@ -1127,8 +1156,8 @@ impl Mongo {
                 let said = self.run(c).map_err(told)?;
                 let Some(Bson::List(all)) = at(&said, "values") else { return Err("The server sends no values".into()) };
                 let some: Vec<Bson> = all.iter().take(limit).map(|v| fields!(by.as_str() => v.clone()).into()).collect();
-                let (columns, kinds, rows) = spread(&some, LONG);
-                alone(Rows { columns, kinds, rows, more: all.len() > limit })
+                let shown = spread(&some, LONG);
+                alone(Rows { more: all.len() > limit, ..shown })
             }
             "getIndexes" | "indexes" => {
                 let r = self.table_of(fields!("listIndexes" => name), limit)?;
@@ -1149,8 +1178,7 @@ impl Mongo {
         .map_err(told)?;
         let more = all.len() > limit;
         all.truncate(limit);
-        let (columns, kinds, rows) = spread(&all, LONG);
-        Ok(Rows { columns, kinds, rows, more })
+        Ok(Rows { more, ..spread(&all, LONG) })
     }
     /// A pipeline with a stage of ours at its end. What writes has to be the last stage, so the server refuses it.
     fn pipeline(&mut self, on: Bson, stages: &[Bson], own: Doc, after: &[(String, Vec<Bson>)], limit: usize) -> Result<Rows> {
@@ -1181,7 +1209,7 @@ impl Mongo {
         let own = ["ok", "$clusterTime", "operationTime", "serverInfo", "serverParameters", "command"];
         let all: Vec<Vec<Option<String>>> =
             said.iter().filter(|p| !own.contains(&p.0.as_str())).map(|(n, v)| vec![Some(n.clone()), Some(cell(v))]).collect();
-        Ok(Rows { columns: vec!["part".into(), "value".into()], kinds: vec!["string".into(); 2], rows: all, more: false })
+        Ok(Rows { columns: vec!["part".into(), "value".into()], kinds: vec!["string".into(); 2], rows: all, more: false, cut: false })
     }
 
     /// What a document was, and what a person wants to have.
