@@ -80,7 +80,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { system: 'debian:11' }
+          # Debian has taken the packages of this one off its servers. This image has what is needed already.
+          - { system: 'debian:11', image: 'buildpack-deps:bullseye-curl' }
           - { system: 'debian:12' }
           - { system: 'debian:13' }
           - { system: 'ubuntu:24.04' }
@@ -103,7 +104,9 @@ jobs:
           sleep 2
           cat >go.sh <<'END'
           set -e
-          if command -v apt-get >/dev/null; then
+          if command -v curl >/dev/null && command -v wget >/dev/null && command -v bash >/dev/null; then
+            :
+          elif command -v apt-get >/dev/null; then
             apt-get update -q >/dev/null && apt-get install -qy curl wget bash zsh fish >/dev/null
           elif command -v dnf >/dev/null; then
             dnf install -qy curl wget zsh fish findutils diffutils >/dev/null
@@ -119,7 +122,7 @@ jobs:
           curl -fsSL http://127.0.0.1:8000/install.sh | ROWCOMB_FROM=http://127.0.0.1:8000 sh
           bash scripts/try.sh ~/.local/bin/rwc
           END
-          docker run --rm --network host -v "$PWD:/here:ro" '${{ matrix.system }}' sh /here/go.sh
+          docker run --rm --network host -v "$PWD:/here:ro" '${{ matrix.image || matrix.system }}' sh /here/go.sh
 
   mac:
     name: Install on macOS for Intel

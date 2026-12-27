@@ -92,12 +92,14 @@ impl Computer {
 
     /// A place such as `~/.local/bin` or `%APPDATA%/Orchard`, if everything in it is known here.
     fn place(&self, text: &str) -> Option<PathBuf> {
+        // Not every path on Windows can have a `/` in it.
+        let on = |start: PathBuf, rest: &str| rest.split('/').filter(|p| !p.is_empty()).fold(start, |at, part| at.join(part));
         if let Some(rest) = text.strip_prefix("~/") {
-            return Some(self.home.join(rest));
+            return Some(on(self.home.clone(), rest));
         }
         if let Some((var, rest)) = text.strip_prefix('%').and_then(|t| t.split_once('%')) {
             let start = self.shell.get(var).filter(|v| !v.is_empty())?;
-            return Some(PathBuf::from(format!("{start}{rest}"))).filter(|p| p.is_absolute());
+            return Some(on(PathBuf::from(start), rest)).filter(|p| p.is_absolute());
         }
         Some(PathBuf::from(text))
     }
@@ -336,7 +338,7 @@ mod tests {
         let new = put(c.home.join("copies/2.1.10/cd/x.app/MacOS").join(file), "");
         put(c.home.join("copies/predownload-version"), "2.1.11");
         assert_eq!(newest(&c.home.join("copies"), file), Some(new));
-        assert_eq!(c.place("%APPDATA%/x"), Some(c.home.join("data/x")));
+        assert_eq!(c.place("%APPDATA%/x"), Some(c.home.join("data").join("x")));
         assert_eq!(c.place("%NOT_SET%/x"), None);
     }
 
