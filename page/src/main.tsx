@@ -1,8 +1,8 @@
 import { render } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Change, TableChanges, Value } from "./api";
-import { Details, Grid, plain, widths } from "./grid";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Details, Grid, plain } from "./grid";
 import { canAdd, mayChange, openForm, pending, settle, tableOf, writeForm } from "./edit";
+import { ChangesTab, OverviewTab } from "./changes";
 import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
@@ -15,7 +15,7 @@ import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, themeEntries } from "./menus";
 import { chosen, shown, unselect, type Source } from "./select";
-import { activate, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
+import { activate, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
 
 function StartTab() {
   const dbs = state.start?.databases ?? [];
@@ -80,71 +80,6 @@ function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
   );
 }
 
-function ChangesTab({ t }: { t: Extract<Tab, { kind: "changes" }> }) {
-  const all = state.changes[t.db], c = changesOf(t.db, t.table);
-  const pane = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState(0);
-  useLayoutEffect(() => {
-    const see = new ResizeObserver(() => setRoom(pane.current?.clientWidth ?? 0));
-    if (pane.current) { see.observe(pane.current); setRoom(pane.current.clientWidth); }
-    return () => see.disconnect();
-  }, [t.table, typeof all]);
-  useEffect(() => { pane.current?.querySelector(".cur")?.scrollIntoView({ block: "nearest" }); }, [t.row, t]);
-  if (typeof all !== "object") return <p class="pad quiet">{all ?? "Comparing…"}</p>;
-  if (!c) return <p class="pad quiet">Nothing has changed in {t.table} since {time(all.since.taken)}.</p>;
-  t.row = Math.min(t.row, Math.max(0, c.rows.length - 1));
-  // Side by side only if both sides fit, unless the user has said otherwise.
-  const need = 2 * (26 + widths(c.columns, c.rows.flatMap((r) => [r.before, r.now].filter(Boolean) as Value[][])).reduce((a, b) => a + b, 0));
-  const wide = t.wide ?? need <= room;
-  t.shown = wide;
-  const more = c.new + c.changed + c.gone - c.rows.length;
-  return (
-    <>
-      <div class="bar">
-        <span class="cnt">{c.new > 0 && <span class="n">+{c.new.toLocaleString("en")} new&nbsp; </span>}{c.changed > 0 && <span class="c">~{c.changed.toLocaleString("en")} changed&nbsp; </span>}{c.gone > 0 && <span class="g">−{c.gone.toLocaleString("en")} gone&nbsp; </span>}</span>
-        <span class="push">{c.rows.length > 0 && <Button a="Mark as Reviewed" name="Reviewed" />}<Button a="Roll Back This Table" name="Roll back…" /></span>
-      </div>
-      {(c.structure.length > 0 || c.made || c.dropped || c.too_large) && (
-        <div class="bar honey wrap">{[c.made && "This table is new", c.dropped && "This table is gone", c.unknown ? "It was too large to copy, so what changed in it isn't known, and it can't be rolled back" : c.too_large && "It was too large to copy, so only the numbers are known", ...c.structure].filter(Boolean).join(" · ")}</div>
-      )}
-      <div class="pane" ref={pane}>
-        <Comparison c={c} at={t.row} wide={wide} since={time(all.since.taken)} pick={(i) => { t.row = i; state.focus = "middle"; draw(); }} />
-        {more > 0 && !c.too_large && <p class="pad quiet">And {more.toLocaleString("en")} more. Rolling back the table includes them.</p>}
-      </div>
-    </>
-  );
-}
-
-function Comparison({ c, at, wide, since, pick }: { c: TableChanges; at: number; wide: boolean; since: string; pick: (i: number) => void }) {
-  const w = widths(c.columns, c.rows.flatMap((r) => [r.before, r.now].filter(Boolean) as Value[][]));
-  const numbers = c.columns.map((_, i) => c.rows.every((r) => [r.before?.[i], r.now?.[i]].every((v) => v == null || /^-?\d+(\.\d+)?$/.test(v))));
-  const differs = (r: Change, i: number) => !!r.before && !!r.now && r.before[i] !== r.now[i];
-  const sign = (r: Change) => (!r.before ? "+" : !r.now ? "−" : "~"), kind = (r: Change) => (!r.before ? "new" : !r.now ? "gone" : "chg");
-  const line = (r: Change, n: number, side: "before" | "now" | "both") => {
-    const there = side === "both" ? true : r[side] !== null;
-    const own = `row flow ${there ? kind(r) : "empty"}${n === at ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${r.reviewed ? " seen" : ""}`;
-    return (
-      <div role="row" aria-selected={n === at} class={own} key={n} onMouseDown={() => pick(n)}>
-        <div class="mark">{there ? sign(r) : ""}</div>
-        {c.columns.map((name, i) => {
-          const d = differs(r, i), one = side === "before" ? r.before?.[i] : side === "now" ? r.now?.[i] : (r.now ?? r.before)?.[i];
-          return <div role="gridcell" class={`cell${i === 0 ? " first" : ""}${numbers[i] ? " num" : ""}${there && one == null ? " null" : ""}${d ? (side === "before" ? " was" : " now") : ""}`} style={{ width: `${(w[i] ?? 80) * (side === "both" && c.rows.some((r) => differs(r, i)) ? 1.8 : 1)}px` }} key={name}>{!there ? "" : side === "both" && d ? <><s>{plain(r.before![i])}</s> <b>{plain(one)}</b></> : plain(one)}</div>;
-        })}
-        {side !== "before" && <div class="cell seen">{r.reviewed ? "✓ reviewed" : ""}</div>}
-      </div>
-    );
-  };
-  const table = (side: "before" | "now" | "both", title: string) => (
-    <div class="half" role="grid" aria-label={title}>
-      <div class="bar quiet">{title}</div>
-      <div class="row flow headline" role="row"><div class="mark" />{c.columns.map((name, i) => <div role="columnheader" class={`cell${i === 0 ? " first" : ""}${numbers[i] ? " num" : ""}`} style={{ width: `${(w[i] ?? 80) * (side === "both" && c.rows.some((r) => differs(r, i)) ? 1.8 : 1)}px` }} key={name}>{name}{c.key.includes(name) && <small> key</small>}</div>)}</div>
-      {c.rows.map((r, n) => line(r, n, side))}
-    </div>
-  );
-  if (!c.rows.length) return null;
-  return wide ? <div class="halves">{table("before", `At the checkpoint, ${since}`)}{table("now", "Now")}</div> : table("both", `Before, at ${since}, and now`);
-}
-
 function StructureTab({ t }: { t: Extract<Tab, { kind: "structure" }> }) {
   const all = state.tables[t.db], table = Array.isArray(all) ? all.find((x) => x.name === t.table) : undefined, c = changesOf(t.db, t.table);
   if (!table) return <p class="pad quiet">{typeof all === "string" ? all : "This table isn't there any more."}</p>;
@@ -176,8 +111,8 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "structure" ? `${t.table}: structure` : t.table);
-const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.table);
+const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind);
 function Tabs() {
   const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
   useLayoutEffect(() => { box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [state.tab, state.tabs.length]);
@@ -225,6 +160,7 @@ function Middle() {
       {t.kind === "start" && <StartTab />}
       {t.kind === "table" && <TableTab t={t} />}
       {t.kind === "changes" && <ChangesTab t={t} />}
+      {t.kind === "overview" && <OverviewTab t={t} />}
       {t.kind === "question" && <QuestionTab t={t} key={t.number} />}
       {t.kind === "structure" && <StructureTab t={t} />}
       {t.kind === "event" && <EventTab t={t} />}
@@ -248,7 +184,10 @@ function Overlay() {
     const c = state.confirm;
     return (
       <div class="shade"><div class="box wait dialog" role="alertdialog" aria-label={c.title}>
-        <h2>{c.title}</h2>{c.text && <pre class="words">{c.text}</pre>}<ul>{c.points.map((p) => <li key={p}>{p}</li>)}</ul>
+        <h2>{c.title}</h2>{c.text && <pre class="words">{c.text}</pre>}
+        {c.edits && <div class="edits"><table class="plain"><thead><tr><th>Row</th><th>Column</th><th>Was</th><th>Becomes</th></tr></thead><tbody>
+          {c.edits.slice(0, 200).flatMap((e) => e.remove ? [<tr key={e.row} class="g"><td>{e.row}</td><td colSpan={3}>the row is removed</td></tr>] : e.cells.map((x, i) => <tr key={`${e.row} ${x.column}`}><td>{i ? "" : e.row}</td><td>{x.column}</td><td class={x.was === null ? "null" : ""}>{x.was === undefined ? "" : plain(x.was)}</td><td class={x.now === null ? "null" : ""}><b>{plain(x.now)}</b></td></tr>))}
+        </tbody></table>{c.edits.length > 200 && <p class="quiet">And {(c.edits.length - 200).toLocaleString("en")} more rows.</p>}</div>}<ul>{c.points.map((p) => <li key={p}>{p}</li>)}</ul>
         {c.why && <p class="gone">{c.why}</p>}
         <button class="btn go" disabled={c.busy} onClick={() => void confirm()}><Key k="Enter" /> {c.busy ? (c.doing ?? "Rolling back…") : c.yes}</button><button class="btn" onClick={back}><Key k="Esc" /> Cancel</button>
       </div></div>
@@ -287,17 +226,26 @@ function Overlay() {
   if (state.overlay === "find" || state.overlay === "asked") return <Palette />;
   return null;
 }
+/** What an enum of MySQL lists: `enum('a','it''s')`. */
+const choices = (kind: string) => (/^(enum)\(/i.test(kind) ? [...kind.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1]!.replace(/''/g, "'")) : /^bool/i.test(kind) || /^tinyint\(1\)/i.test(kind) ? (/^bool/i.test(kind) ? ["true", "false"] : ["1", "0"]) : null);
 function NewRow() {
   const f = state.form!, table = tableOf(f.db, f.table), box = useRef<HTMLFormElement>(null);
-  useLayoutEffect(() => { box.current?.querySelector("input")?.focus(); }, []);
+  useLayoutEffect(() => { box.current?.querySelector<HTMLElement>("input, select, textarea")?.focus(); }, []);
+  const set = (name: string, v: string) => { if (v) f.values[name] = v; else delete f.values[name]; };
   return (
     <div class="shade"><div class="box wait dialog" role="dialog" aria-label={`A new row for ${f.table}`}><form ref={box} onSubmit={(e) => { e.preventDefault(); writeForm(); }}>
       <h2>A new row for {f.table}</h2>
-      {(table?.columns ?? []).filter((c) => !c.generated).map((c) => (
-        <label class="line" key={c.name}><span>{c.name}{table!.key.includes(c.name) && <small class="honey"> key</small>}</span>
-          <input class="field" autocomplete="off" spellcheck={false} value={f.values[c.name] ?? ""} placeholder={`${c.kind}${c.default ? `, otherwise ${c.default}` : c.nullable ? ", may be empty" : ""}`}
-            onInput={(e) => { if (e.currentTarget.value) f.values[c.name] = e.currentTarget.value; else delete f.values[c.name]; }} /></label>
-      ))}
+      {(table?.columns ?? []).filter((c) => !c.generated).map((c) => {
+        const list = choices(c.kind), otherwise = c.default ? `otherwise ${c.default}` : c.nullable ? "may be empty" : "", hint = [c.kind, otherwise].filter(Boolean).join(", "), v = f.values[c.name] ?? "", day = /^date$/i.test(c.kind);
+        return (
+          <label class="line" key={c.name}><span>{c.name}{table!.key.includes(c.name) && <small class="honey"> key</small>}</span>
+            {list ? <select class="field" value={v} onChange={(e) => set(c.name, e.currentTarget.value)}><option value="">{hint}</option>{list.map((x) => <option key={x} value={x}>{x}</option>)}</select>
+              : /json|text$|^object|^array/i.test(c.kind) && !/tiny/i.test(c.kind) ? <textarea class="field" rows={1} spellcheck={false} value={v} placeholder={hint} onInput={(e) => { set(c.name, e.currentTarget.value); e.currentTarget.rows = Math.min(8, e.currentTarget.value.split("\n").length); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); box.current?.requestSubmit(); } }} />
+              : <span class="with"><input class="field" autocomplete="off" spellcheck={false} inputMode={/int|numeric|decimal|real|double|float/i.test(c.kind) ? "decimal" : undefined} value={v} placeholder={hint} onInput={(e) => set(c.name, e.currentTarget.value)} />
+                {day && <><button type="button" class="only" tabIndex={-1} title="Choose a day" aria-label={`Choose a day for ${c.name}`} onClick={(e) => (e.currentTarget.nextElementSibling as HTMLInputElement).showPicker()}><Icon name="time" /></button><input type="date" class="hiddenday" tabIndex={-1} aria-hidden="true" onChange={(e) => { set(c.name, e.currentTarget.value); draw(); }} /></>}</span>}
+          </label>
+        );
+      })}
       <button class="btn go" type="submit"><Key k="Enter" /> Look at it…</button><button class="btn" type="button" onClick={back}><Key k="Esc" /> Cancel</button>
     </form></div></div>
   );
@@ -315,7 +263,7 @@ async function confirm() {
 function App() {
   const t = tab();
   const now = "db" in t ? db(t.db) : undefined;
-  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "structure" ? "structure" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
+  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;
@@ -380,7 +328,7 @@ function move(pressed: string): boolean {
     draw();
     return true;
   }
-  if (t.kind === "changes" && step) { const c = changesOf(t.db, t.table); t.row = Math.max(0, Math.min((c?.rows.length ?? 1) - 1, t.row + step)); draw(); return true; }
+  if (t.kind === "changes" && step) { t.row = Math.max(0, Math.min(shownChanges(t).length - 1, t.row + step)); draw(); return true; }
   if (pressed === "Tab" && state.shown && t.kind !== "question") { state.focus = "left"; draw(); return true; }
   return false;
 }
@@ -429,7 +377,13 @@ addEventListener("keydown", (e) => {
   if (state.overlay) {
     const all = found(), step = { Down: 1, Up: -1, PageDown: 10, PageUp: -10 }[pressed];
     if (step) { done(); state.overlayCursor = Math.max(0, Math.min(all.length - 1, state.overlayCursor + step)); return draw(); }
-    if (pressed === "Enter") { done(); state.overlay = null; const f = all[Math.min(state.overlayCursor, all.length - 1)]; f?.run(); return draw(); }
+    if (pressed === "Enter") {
+      done();
+      const f = all[Math.min(state.overlayCursor, all.length - 1)];
+      // Tables may still be on their way, so nothing found is no reason to close.
+      if (f) { state.overlay = null; f.run(); }
+      return draw();
+    }
     if (pressed === "Esc") { done(); back(); }
     return;
   }

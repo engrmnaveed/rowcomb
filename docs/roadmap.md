@@ -18,7 +18,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **First release** | People outside the project can try it | Done, 0.1.0. [How it goes out](releasing.md) |
 | **Step 5** | MySQL, SQLite and Redis | Done |
 | **Step 6** | Changing data by hand | Done |
-| **A page that is one** | What a page can do and a terminal can't: the mouse, menus, columns as you like them | In work |
+| **A page that is one** | What a page can do and a terminal can't: the mouse, menus, columns as you like them | Done |
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
 | **Steps 7 to 9** | Better questions, more families, moving and comparing | After people have used the first release |
 
@@ -96,7 +96,7 @@ The first page did everything with keys, like a terminal. A page can do more, an
 |---|---|
 | **P.1** (done) The table: filters in the database's language, menus with the right mouse button, columns that can be resized, moved, held and hidden, selecting, copying and saving, links to other tables, and everything still there after a reload | [A test](../page/test/mouse.mjs) uses all of it with the mouse, 600 and 1440 pixels wide |
 | **P.2** (done) Finding your way and asking: one search for tables and actions, a light look to choose, questions with colours and a memory | [Another test](../page/test/asking.mjs), and [one](../page/test/languages.mjs) that asks each database whether it understands what the page writes |
-| **P.3** (next) What changed: an overview, rolling back a row where it stands, and what will be written as a table | The same |
+| **P.3** (done) What changed: an overview, rolling back a row where it stands, and what will be written as a table | [A test](../page/test/changing.mjs) asks the database after each step whether only the meant rows went back |
 
 ## MongoDB, from step 8
 

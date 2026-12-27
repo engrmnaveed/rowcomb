@@ -8,6 +8,8 @@ What people notice, version by version. Everything else is in the pull requests.
 - **Filter in the language of your database,** `kilos > 5 and picker = 2` or `{kind: "Apple"}`, with columns and values offered while you type. `rowcomb rows` takes the same with `--where`
 - **The right mouse button** opens a menu everywhere, which also shows the keys. From a value you filter by it, or go to the row that it points to and back
 - **A reload keeps everything:** tabs, filters, questions and how the columns are arranged. Tabs have a cross, a menu, and can be moved
+- **Rolling back is where the change is:** a button at each row, ticks for several, and a menu on what you have selected. An overview shows what changed in a database, and compares with any checkpoint
+- **Before it writes,** Rowcomb shows each value as it was and as it will be
 - **One search for everything,** `Ctrl+K`: tables, questions and actions
 - **Questions** have colours, a history and names. Of several statements, the one with the cursor runs
 - **The tree** unfolds columns, shows how many rows a table has, and can be searched
@@ -15,6 +17,7 @@ What people notice, version by version. Everything else is in the pull requests.
 - **While an agent writes,** nothing moves under your hands: neither the cell in which you type nor the rows that you have selected
 - A server that doesn't answer is explained in plain words
 - A label that you give in the terminal counts at once, also on a page that is open
+- Databases in containers are recognised as local also when `docker` isn't on the PATH, as in some desktop applications
 
 ## 0.1.1
 

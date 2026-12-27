@@ -47,10 +47,11 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
       node test/mouse.mjs & mouse=$!
       node test/hands.mjs & hands=$!
       node test/asking.mjs & asking=$!
+      node test/changing.mjs & changing=$!
       node test/several.mjs & several=$!
       node test/documents.mjs & documents=$!
       failed=0
-      for test in $mouse $hands $asking $several $documents; do wait "$test" || failed=1; done
+      for test in $mouse $hands $asking $changing $several $documents; do wait "$test" || failed=1; done
       exit $failed
     })
   fi

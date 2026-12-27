@@ -7,7 +7,7 @@ import { languageOf, tableName } from "./lang";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
-import { apply, askRollBack, closeTabs, currentChange, db, draw, loadTables, newQuestion, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
+import { apply, askRollBack, closeTabs, compareSince, db, draw, loadChanges, loadTables, meantChanges, newQuestion, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -83,7 +83,7 @@ export function cellMenu(t: TableTab | null, g: GridState, s: Source): Entry[] {
     ...(t ? backLinks(t, row.map((x) => x ?? null), g) : []),
     "-",
     t && act("Whole Row", { name: "Show the whole row" }),
-    t && !!currentChange() && act("Roll Back This Row", { name: "Roll back this row…", icon: "undo" }),
+    t && meantChanges().length > 0 && act("Roll Back This Row", { name: meantChanges().length > 1 ? `Roll back ${meantChanges().length} changed rows…` : "Roll back this row…", icon: "undo" }),
     canAdd() && act("Add a Row", { name: "Add a row…", icon: "plus" }),
     canChange() && act("Remove This Row", { name: many && r.whole ? "Remove these rows" : "Remove this row", icon: "trash" }),
     "-",
@@ -142,11 +142,20 @@ export function databaseMenu(name: string): Entry[] {
     { name: "New question", icon: "question", key: keyOfAction("New Question"), run: () => newQuestion("", name) },
     { name: "Refresh", icon: "refresh", run: () => void loadTables(name) },
     d?.remembers && "-",
+    d?.remembers && { name: "What changed", icon: "changes", key: keyOfAction("What Changed in This Database"), run: () => openTab({ kind: "overview", db: name }) },
     d?.remembers && { name: "Remember it as it is now", icon: "clock", key: keyOfAction("Remember This State"), run: () => void takeCheckpoint(name) },
     changed && { name: "Roll back everything…", icon: "undo", key: keyOfAction("Roll Back Everything"), run: () => askRollBack("everything", { db: name }) },
     "-",
     { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
     { name: "Copy its address, without the password", run: () => void copyText(d?.address ?? "", "The address") },
+  ];
+}
+export function checkpointMenu(name: string, id: string): Entry[] {
+  const c = state.changes[name], on = typeof c === "object" && c.since.id === id;
+  return [
+    { name: "Compare with it", icon: "changes", checked: on, run: () => { compareSince(name, id); openTab({ kind: "overview", db: name }); } },
+    // The question comes after the comparison, so that it says what will happen.
+    { name: "Roll back everything to it…", icon: "undo", run: () => { state.since[name] = id; void loadChanges(name).then(() => askRollBack("everything", { db: name })); } },
   ];
 }
 export const goneEntry = (): Item => ({ name: "Show rows that are gone", checked: !look.noGone, key: keyOfAction("Hide or Show Gone Rows"), run: () => { look.noGone = !look.noGone; keep(); draw(); } });

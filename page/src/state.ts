@@ -4,7 +4,7 @@ import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab 
 import type { MenuState } from "./menu";
 import { settle } from "./edit";
 import { meantText, remember } from "./question";
-import { ask, listen, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
+import { ask, listen, type Change, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
   rows: Value[][]; columns: string[]; kinds: string[]; key: string[];
@@ -36,11 +36,15 @@ export type Tab =
   | { kind: "start" }
   | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; /** Which field is being typed in. */ finding: false | "where" | "find" }
   | { kind: "structure"; db: string; table: string }
-  | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean }
+  | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean;
+      /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: number }
+  | { kind: "overview"; db: string }
   | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; milliseconds: number; more: boolean; why: string; busy: boolean }
   | { kind: "event"; entry: Entry };
 export type Window3 = "databases" | "changes" | "record";
-export interface Confirm { title: string; /** What will run, as it stands. */ text?: string; points: string[]; yes: string; doing?: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
+/** What will be written to one row, for the look before it. */
+export interface Written { row: string; remove?: boolean; cells: { column: string; was?: Value; now: Value }[] }
+export interface Confirm { title: string; edits?: Written[]; /** What will run, as it stands. */ text?: string; points: string[]; yes: string; doing?: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
 
 export interface Told { text: string; action?: { name: string; run: () => void }; bad?: boolean; until: number }
 
@@ -203,6 +207,7 @@ function restore() {
     if (k.kind === "question") { questions++; state.tabs.push({ kind: "question", db: k.db, number: questions, name: k.name, text: k.text ?? "", cursor: [0, 0], asked: "", answer: null, milliseconds: 0, more: false, why: "", busy: false }); }
     else if (k.table && k.kind === "table") state.tabs.push({ kind: "table", db: k.db, table: k.table, details: false, finding: false, grid: { ...emptyGrid(), filter: k.filter ?? "", where: k.filter ?? "", find: k.find ?? "", typed: k.find ?? "", sort: k.sort ?? null, down: !!k.down } });
     else if (k.table && k.kind === "structure") state.tabs.push({ kind: "structure", db: k.db, table: k.table });
+    else if (k.kind === "overview") state.tabs.push({ kind: "overview", db: k.db });
     else if (k.table && k.kind === "changes") state.tabs.push({ kind: "changes", db: k.db, table: k.table, row: 0, wide: null });
   }
   if (look.tab && look.tab < state.tabs.length) { activate(look.tab); if (state.narrow) state.shown = false; }
@@ -210,10 +215,11 @@ function restore() {
 /** Remembers what is open, for the next time that the page is loaded. */
 export function keepTabs() {
   look.open = [...state.open];
-  const kept = (t: Tab) => ["table", "structure", "changes", "question"].includes(t.kind) && "db" in t && mayRestore(t.db);
+  const kept = (t: Tab) => ["table", "structure", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
   look.tabs = state.tabs.filter(kept).flatMap((t): KeptTab[] => {
     if (t.kind === "table") return [{ kind: t.kind, db: t.db, table: t.table, filter: t.grid.filter, find: t.grid.find, sort: t.grid.sort, down: t.grid.down }];
     if (t.kind === "structure" || t.kind === "changes") return [{ kind: t.kind, db: t.db, table: t.table }];
+    if (t.kind === "overview") return [{ kind: t.kind, db: t.db }];
     return t.kind === "question" ? [{ kind: t.kind, db: t.db, text: t.text, name: t.name }] : [];
   });
   look.tab = state.tabs.slice(0, state.tab + 1).filter(kept).length;
@@ -276,6 +282,8 @@ export async function loadChanges(name: string) {
   try {
     const had = db(name)?.checkpoints.length;
     state.changes[name] = await ask<Changes>("changes", { database: name, since: state.since[name] ?? "" });
+    // A tick was for what stood there then. Once that is gone, it doesn't come back by itself.
+    for (const t of state.tabs) if (t.kind === "changes" && t.db === name && t.ticks?.length) { const there = new Set(changesOf(name, t.table)?.rows.map((r) => r.id)); t.ticks = t.ticks.filter((x) => there.has(x)); }
     if (!had) await refreshStart();
   } catch (e) { state.changes[name] = why(e); }
   draw();
@@ -535,7 +543,29 @@ export async function takeCheckpoint(name = current()) {
 
 const plural = (n: number, one: string) => `${n.toLocaleString("en")} ${one}${n === 1 ? "" : "s"}`;
 /** Asks before rolling back: one row, a table or everything. */
-export function askRollBack(what: "row" | "table" | "everything", which?: { db: string; table?: string }) {
+/** The changes of a table that its tab shows. */
+export function shownChanges(t: Extract<Tab, { kind: "changes" }>): Change[] {
+  return (changesOf(t.db, t.table)?.rows ?? []).filter((r) => !t.without?.includes(!r.before ? "new" : !r.now ? "gone" : "changed"));
+}
+/** Those that are ticked and still there as they were ticked. A tick belongs to the content of a change. */
+export function ticked(t: Extract<Tab, { kind: "changes" }>): Change[] {
+  return t.ticks?.length ? shownChanges(t).filter((r) => t.ticks!.includes(r.id)) : [];
+}
+/** What a key about rows means now: the ticked ones, the selected ones, or the one with the cursor. */
+export function meantChanges(): Change[] {
+  const t = tab(), one = currentChange();
+  if (t.kind === "changes" && ticked(t).length) return ticked(t);
+  if (t.kind === "table" && t.grid.from) {
+    const g = t.grid, all = changesOf(t.db, t.table), keys = new Set(g.rows.slice(Math.min(g.from!.row, g.row), Math.max(g.from!.row, g.row) + 1).map((r) => JSON.stringify(keyOf(g, r))));
+    return all?.key.length ? all.rows.filter((r) => r.now && keys.has(JSON.stringify(r.key))) : [];
+  }
+  return one ? [one] : [];
+}
+export function compareSince(name: string, id: string) {
+  state.since[name] = id;
+  void loadChanges(name);
+}
+export function askRollBack(what: "row" | "table" | "everything", which?: { db: string; table?: string; rows?: Change[] }) {
   const t = tab();
   // A row can only be marked in the open tab.
   const where = which ?? (what === "row" && "table" in t ? { db: t.db, table: t.table } : meant());
@@ -552,12 +582,16 @@ export function askRollBack(what: "row" | "table" | "everything", which?: { db: 
     if (!one) return tell("Nothing has changed in this table");
     title = `Roll back ${one.table} in ${name} to ${time(c.since.taken)}?`;
     if (what === "row") {
-      const row = currentChange();
+      const rows = which?.rows ?? meantChanges(), row = rows[0];
       if (!row) return tell("This row hasn't changed");
       if (!one.key.length) return tell("This table has no key, so it can only be rolled back as a whole");
-      keys = [row.key];
-      title = `Roll back this row of ${one.table} in ${name} to ${time(c.since.taken)}?`;
-      points.push(!row.before ? "Removes the row, because it is new." : !row.now ? "Puts the row back." : "Puts the old values back.");
+      keys = rows.map((r) => r.key);
+      title = `Roll back ${rows.length === 1 ? "this row" : `these ${rows.length} rows`} of ${one.table} in ${name} to ${time(c.since.taken)}?`;
+      if (rows.length === 1) points.push(!row.before ? "Removes the row, because it is new." : !row.now ? "Puts the row back." : "Puts the old values back.");
+      else {
+        const of = (f: (r: Change) => boolean) => rows.filter(f).length, gone = of((r) => !r.now), changed = of((r) => !!r.now && !!r.before), fresh = of((r) => !r.before);
+        points.push([gone && `puts back ${plural(gone, "row")}`, changed && `changes ${plural(changed, "row")} back`, fresh && `removes ${plural(fresh, "new row")}`].filter(Boolean).join(", ").replace(/^./, (x) => x.toUpperCase()) + ".");
+      }
     }
   }
   if (!keys) {
@@ -604,7 +638,7 @@ async function seenOf(name: string, c: Changes, table?: string): Promise<string>
 /** The change that the cursor is on, in a comparison or in a table. */
 export function currentChange() {
   const t = tab();
-  if (t.kind === "changes") return changesOf(t.db, t.table)?.rows[t.row];
+  if (t.kind === "changes") return shownChanges(t)[t.row];
   if (t.kind === "table") {
     const row = t.grid.rows[t.grid.row];
     const c = changesOf(t.db, t.table);
@@ -612,16 +646,18 @@ export function currentChange() {
   }
   return undefined;
 }
-export async function review() {
+export async function review(which?: Change[]) {
   const t = tab();
   if (t.kind !== "changes") return;
-  const c = changesOf(t.db, t.table);
-  const row = c?.rows[t.row];
-  if (!c || !row) return;
-  row.reviewed = !row.reviewed;
-  if (row.reviewed && t.row < c.rows.length - 1) t.row++;
+  const some = which ?? (ticked(t).length ? ticked(t) : currentChange() ? [currentChange()!] : []), one = some[0];
+  if (!one) return;
+  const on = some.some((r) => !r.reviewed);
+  some.forEach((r) => { r.reviewed = on; });
+  // One after the other: the cursor goes on by itself.
+  if (on && !which && some.length === 1 && t.row < shownChanges(t).length - 1) t.row++;
+  if (some.length > 1) t.ticks = [];
   draw();
-  try { await ask("review", { database: t.db, ids: [row.id], on: row.reviewed }); } catch (e) { tell(why(e)); }
+  try { await ask("review", { database: t.db, ids: some.map((r) => r.id), on }); } catch (e) { tell(why(e)); }
 }
 export async function reviewTable() {
   const t = tab();

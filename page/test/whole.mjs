@@ -210,8 +210,9 @@ async function walk(p, width, height) {
   assert.deepEqual([row(1), row(2)], [one, two], "nothing is written yet");
   await press("Control+s");
   await see("Write 3 changed rows to harvests");
-  await see("1: kilos from 0.2 to 12.5, picker from Bo to Ann O'Neill");
-  await see("2: the row is removed");
+  const edits = () => page.evaluate(() => [...document.querySelectorAll(".edits tbody tr")].map((r) => [...r.children].map((c) => c.textContent)));
+  await until("the look at them", async () => (await edits()).length > 0, text);
+  assert.deepEqual(await edits(), [["1", "kilos", "0.2", "12.5"], ["", "picker", "Bo", "Ann O'Neill"], ["2", "the row is removed"], ["4", "picker", four.split("|")[1], "NULL"]]);
   await fits("the look at the changes");
   await sleep(300);
   await press("Enter");

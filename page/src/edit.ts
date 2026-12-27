@@ -93,10 +93,9 @@ export function write() {
   if (t.kind !== "table") return;
   const all = pending(t.grid);
   if (!all.length) return tell("There is nothing to write");
-  const lines = all.slice(0, 15).map((e) => `${e.key.join(", ")}: ${e.remove ? "the row is removed" : Object.keys(e.now).map((c) => `${c} from ${short(e.was[c])} to ${short(e.now[c])}`).join(", ")}`);
-  if (all.length > 15) lines.push(`And ${plural(all.length - 15, "more row")}.`);
+  const edits = all.map((e) => ({ row: e.key.join(", "), remove: e.remove, cells: Object.keys(e.now).map((c) => ({ column: c, was: e.was[c] ?? null, now: e.now[c]! })) }));
   state.confirm = {
-    title: `Write ${plural(all.length, "changed row")} to ${t.table} in ${t.db}?`, points: [...lines, first(t.db, t.table), SAME], yes: "Write", doing: "Writing…", since: Date.now(), why: "", busy: false,
+    title: `Write ${plural(all.length, "changed row")} to ${t.table} in ${t.db}?`, edits, points: [first(t.db, t.table), SAME], yes: "Write", doing: "Writing…", since: Date.now(), why: "", busy: false,
     go: async () => {
       const edits = all.map((e) => (e.remove ? { what: "remove", key: e.key, was: e.was } : { what: "set", key: e.key, was: e.was, now: e.now }));
       // A key that was changed itself names another row afterwards, and both have to be taken back.

@@ -64,7 +64,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 |---|---|
 | Left, **1** | **Databases:** connection, schema, table, with labels and counts of changes |
 | Left, **0** | **Changes:** what changed since the checkpoint, table by table, with marks for what is reviewed |
-| Middle | Tabs: a table, a question, a comparison |
+| Middle | Tabs: a table, a question, a comparison, what changed in a database |
 | Bottom, **9** | **Record:** what agents and you did |
 | Top and bottom line | The menu, the path, and the keys that are useful right now |
 
@@ -91,6 +91,13 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **What you asked is kept** for each database, the last hundred questions. One with a name stays, and is found by the search. After a reload, a question is there again and never runs by itself
 - **A change shows exactly the statement that will run,** before it does
 
+## What changed
+
+- **An overview for each database,** **Ctrl+Alt+O:** which tables changed and how much, what is reviewed, the commands that Rowcomb saw in that time, and all checkpoints as a line. Choosing another checkpoint compares with that one, and changes nothing
+- **One table, before and now:** side by side, or in one. Switches hide new, changed or gone rows, and "only what differs" leaves out columns in which nothing changed
+- **Rolling back is where the change is:** a button at each row, ticks for several of them, with **Shift** for all in between, and the menu on a selection in the table itself. A tick belongs to what you saw. When that row changes again, the tick is gone
+- **Before anything is written,** by hand or by a statement, it is shown once more: each value as it was and as it will be, or the statement itself
+
 ## While somebody else changes the table
 
 Agents write while you look. So these hold, and [a test](../page/test/hands.mjs) changes tables under the user's hands to prove it:
@@ -116,7 +123,8 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Add a row, remove a row | **N, Delete** |
 | Write what you changed, drop it, take it back | **Ctrl+S, Ctrl+Alt+D, Ctrl+Alt+Backspace** |
 | Run a question as a change | **Ctrl+Shift+Enter** |
-| Mark as reviewed | **Space** |
+| Mark as reviewed, tick a row, only what differs | **Space, T, D** |
+| What changed in a database | **Ctrl+Alt+O** |
 | Compare a table with the checkpoint | **Ctrl+D** |
 | Roll back a row, a table, everything | **Ctrl+Alt+Z, Ctrl+Alt+T, Shift+Ctrl+Alt+Z** |
 | Remember this state | **Ctrl+Alt+S** |
