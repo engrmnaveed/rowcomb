@@ -34,9 +34,6 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          # Built on a Mac with Intel's processor, because GitHub is short of the others.
-          - { target: aarch64-apple-darwin, os: macos-15-intel }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
@@ -57,9 +54,31 @@ jobs:
           path: packages/*
           retention-days: 7
 
+  # Macs are scarce at GitHub, so nobody else waits for these.
+  build-mac:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both on Intel's processor, because GitHub is short of the others.
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add ${{ matrix.target }}
+      - run: scripts/package.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: packages/*
+          retention-days: 7
+
   collect:
     name: Collect
-    needs: build
+    needs: [build, build-mac]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -126,7 +145,7 @@ jobs:
 
   mac:
     name: Install on macOS for Intel
-    needs: build
+    needs: build-mac
     # GitHub is short of Macs with Apple's processor. The maintainer runs the same script on theirs.
     runs-on: macos-15-intel
     timeout-minutes: 20

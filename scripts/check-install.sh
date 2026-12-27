@@ -158,7 +158,8 @@ out=$(run /bin/zsh --to "$home/my tools/") || bad "update there"
 case "$out" in *"another copy"* | *"Added"*) bad "a slash at the end makes no difference" ;; esac
 if out=$(run /bin/zsh --uninstall); then bad "nothing is removed when it is somewhere else"; fi
 case "$out" in *"Nothing was removed"*"my tools"*--to*) ;; *) bad "it says where it is, and how to remove it" ;; esac
-"$home/my tools/rowcomb" --version >/dev/null && grep -q 'Rowcomb installer' "$home/.zshrc" || bad "the one that is somewhere else stays whole"
+"$home/my tools/rowcomb" --version >/dev/null || bad "the one that is somewhere else stays whole"
+grep -q 'Rowcomb installer' "$home/.zshrc" || bad "the one that is somewhere else is still found"
 out=$(run /bin/zsh --uninstall --to "$home/my tools") || bad "uninstall where it is"
 ! grep -q 'Rowcomb installer' "$home/.zshrc" || bad "its line goes with it"
 mkdir -p "$home/src/rowcomb"
