@@ -24,7 +24,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -95,6 +95,8 @@ pub struct App {
     found: Mutex<Option<Found>>,
     /// Connections that nobody uses right now, by the identity of their database.
     idle: Mutex<BTreeMap<String, Vec<(Instant, Line)>>>,
+    /// Who works on the whole of a database now, by its identity.
+    at_work: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
 
 /// A short name for a longer text, for files.
@@ -176,6 +178,7 @@ impl App {
             large_from: rowcomb_memory::LARGE,
             found: Mutex::default(),
             idle: Mutex::default(),
+            at_work: Mutex::default(),
         }
     }
 
@@ -196,6 +199,14 @@ impl App {
             *found = Some(Found { when: Instant::now(), labels, all: all.clone() });
         }
         Ok(all)
+    }
+
+    /// Comparing, copying and rolling back go through whole tables. One of them at a time is enough for a database: two would only read the
+    /// same rows beside each other, and need the memory twice.
+    pub(crate) fn one_at_a_time<T>(&self, d: &Database, f: impl FnOnce() -> T) -> T {
+        let own = self.at_work.lock().unwrap_or_else(|e| e.into_inner()).entry(d.identity.clone()).or_default().clone();
+        let _mine = own.lock().unwrap_or_else(|e| e.into_inner());
+        f()
     }
 
     pub fn labels(&self) -> Result<Labels> {

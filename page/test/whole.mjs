@@ -42,6 +42,10 @@ async function walk(p, width, height) {
   const elsewhere = [], faults = [], took = [];
   page.on("requestfinished", (r) => { if (r.url().endsWith("/api/rows")) took.push(r.timing().responseEnd); });
   page.on("request", (r) => { if (!r.url().startsWith("http://127.0.0.1:")) elsewhere.push(r.url()); });
+  // Comparing goes through whole tables. Twice at the same time would only take the memory twice.
+  let comparing = 0, most = 0;
+  page.on("request", (r) => { if (r.url().endsWith("/api/changes")) most = Math.max(most, ++comparing); });
+  for (const over of ["requestfinished", "requestfailed"]) page.on(over, (r) => { if (r.url().endsWith("/api/changes")) comparing--; });
   page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("400")) faults.push(m.text()); });
   page.on("pageerror", (e) => faults.push(String(e)));
   // There is no mouse in here. Whatever this does, a person can do with the keys alone.
@@ -336,6 +340,7 @@ async function walk(p, width, height) {
   assert.equal(await page.evaluate(() => document.querySelectorAll(".mid .grid").length), 0, "a question was asked again without anybody");
   assert.equal(psql(p.name, "select count(*) from harvests where picker = 'Eve'"), "3");
   assert.deepEqual(elsewhere, [], "the page loads something from elsewhere");
+  assert.equal(most, 1, `the page asked for ${most} comparisons at once`);
   assert.deepEqual(faults, []);
   await context.close();
   did("everything");

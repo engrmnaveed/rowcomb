@@ -277,14 +277,26 @@ export async function loadTables(name: string) {
   try { state.tables[name] = (await ask<{ tables: Table[] }>("structure", { database: name })).tables; } catch (e) { state.tables[name] = why(e); }
   draw();
 }
-const asked: Record<string, number> = {};
-export async function loadChanges(name: string) {
-  if (!db(name)?.remembers) return;
-  // Only the newest question counts. An older comparison must not come back over the one that somebody has chosen since.
-  const mine = (asked[name] = (asked[name] ?? 0) + 1);
+/** The comparison that goes on now for each database, and the one that is wanted after it. */
+const comparing: Record<string, { now: Promise<void>; next?: Promise<void> } | undefined> = {};
+/** Compares a database with its checkpoint. That goes through whole tables, so it never happens twice at the same time. Whoever asks while one
+ *  goes on gets the next one, which knows everything that has happened by then, and all who ask meanwhile share it. */
+export function loadChanges(name: string): Promise<void> {
+  if (!db(name)?.remembers) return Promise.resolve();
+  const begin = () => {
+    const mine: { now: Promise<void>; next?: Promise<void> } = { now: Promise.resolve() };
+    comparing[name] = mine;
+    return (mine.now = compareNow(name).then(() => { if (!mine.next) comparing[name] = undefined; }));
+  };
+  const on = comparing[name];
+  return on ? (on.next ??= on.now.then(begin)) : begin();
+}
+async function compareNow(name: string) {
+  const since = state.since[name];
   try {
-    const had = db(name)?.checkpoints.length, now = await ask<Changes>("changes", { database: name, since: state.since[name] ?? "" });
-    if (asked[name] !== mine) return;
+    const had = db(name)?.checkpoints.length, now = await ask<Changes>("changes", { database: name, since: since ?? "" });
+    // Somebody has chosen another checkpoint meanwhile, and the next round answers that.
+    if (state.since[name] !== since) return;
     // The cursor stays on its row, whatever comes before it now.
     const marks = state.tabs.flatMap((t) => (t.kind === "changes" && t.db === name ? [{ t, key: rowName(shownChanges(t)[t.row]) }] : []));
     state.changes[name] = now;
@@ -292,7 +304,7 @@ export async function loadChanges(name: string) {
     // A tick was for what stood there then. Once that is gone, it doesn't come back by itself.
     for (const t of state.tabs) if (t.kind === "changes" && t.db === name && t.ticks?.length) { const there = new Set(changesOf(name, t.table)?.rows.map((r) => r.id)); t.ticks = t.ticks.filter((x) => there.has(x)); }
     if (!had) await refreshStart();
-  } catch (e) { if (asked[name] === mine) state.changes[name] = why(e); }
+  } catch (e) { if (state.since[name] === since) state.changes[name] = why(e); }
   draw();
 }
 export const changesOf = (name: string, table: string) => {

@@ -64,6 +64,33 @@ mod tests {
     use rowcomb_reach::text::Vars;
 
     #[test]
+    fn a_database_is_gone_through_once_at_a_time() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".env"), "A_URL=sqlite:///a.db\nB_URL=sqlite:///b.db\n").unwrap();
+        let home = dir.path().join("home").to_string_lossy().into_owned();
+        let app = App::new(dir.path().into(), Vars::from([("ROWCOMB_HOME".to_string(), home)])).unwrap();
+        let all = app.databases(true).unwrap();
+        let (now, most) = ([AtomicU32::new(0), AtomicU32::new(0)], AtomicU32::new(0));
+        let both = AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for i in 0..12 {
+                let (app, d, now, most, both) = (&app, &all[i % 2], &now, &most, &both);
+                s.spawn(move || {
+                    app.one_at_a_time(d, || {
+                        most.fetch_max(now[i % 2].fetch_add(1, SeqCst) + 1, SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        both.fetch_max(now[0].load(SeqCst) + now[1].load(SeqCst), SeqCst);
+                        now[i % 2].fetch_sub(1, SeqCst);
+                    })
+                });
+            }
+        });
+        assert_eq!((most.into_inner(), both.into_inner()), (1, 2), "one for each database, and no waiting for another one");
+    }
+
+    #[test]
     fn a_look_comes_back_and_belongs_to_its_project() {
         let dir = tempfile::tempdir().unwrap();
         let app = |name: &str| {
