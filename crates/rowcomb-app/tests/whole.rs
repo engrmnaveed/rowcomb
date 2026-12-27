@@ -257,3 +257,63 @@ fn a_suggestion_never_loosens_a_label() {
         assert!(!said.contains(" staging\n") && !said.ends_with(" staging") && !said.ends_with(" development"), "{said}");
     }
 }
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_an_agent_does_to_mongodb_is_seen_by_field_and_comes_back() {
+    use rowcomb_app::change::edits;
+    let c = Container::mongo("mongo:8.0", false, &[], &[]);
+    c.mongo_ask(
+        "orchard_dev",
+        "db.trees.insertMany([{_id: 1, kind: 'Apple', size: {height: 2.5}}, {_id: 2, kind: 'Pear', notes: null}, {_id: 3, kind: 'Plum'}])",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    // As many programs have it: the name of the database stands apart.
+    fs::write(project.join(".env"), format!("MONGODB_URI=mongodb://localhost:{}\nMONGODB_DB=orchard_dev\n", c.port)).unwrap();
+    let home = dir.path().join("home").to_string_lossy().into_owned();
+    let app = App::new(project.clone(), [("ROWCOMB_HOME".to_string(), home)].into_iter().collect()).unwrap();
+
+    let command = format!("mongosh mongodb://localhost:{}/orchard_dev --eval 'db.trees.drop()'", c.port);
+    let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": project, "tool_input": {"command": command}});
+    let said = app.guard_event(&event.to_string(), true).unwrap().unwrap().to_string();
+    assert!(said.contains("took a checkpoint of \\\"orchard_dev\\\" first (1 tables, 3 rows"), "{said}");
+
+    c.mongo_ask("orchard_dev", "db.trees.updateOne({_id: 1}, {$set: {'size.height': 3, old: true}}); db.trees.deleteOne({_id: 2}); db.trees.insertOne({_id: 4, kind: 'Fig'})");
+    let changes = app.changes(Some("orchard_dev"), Some("trees"), None).unwrap();
+    for line in ["~ 1  size: {\"height\":2.5} → {\"height\":3}; old: · → true", "+ 4, Fig, ·, ·, ·", "− 2, Pear, ·, ·, null"] {
+        assert!(changes.text.contains(line), "{line}: {}", changes.text);
+    }
+    assert_eq!(changes.json["changes"][0]["tables"][0]["columns"], json!(["_id", "kind", "size", "old", "notes"]));
+    // Agents hear which fields there are, and that a question can only read.
+    let fields = app.structure("orchard_dev", Some("trees")).unwrap();
+    assert!(fields.json["tables"][0]["columns"].as_array().unwrap().iter().any(|c| c["name"] == "size" && c["kind"] == "object"));
+    assert_eq!(app.ask("orchard_dev", "db.trees.countDocuments({kind: 'Fig'})", 10, Who::Somebody).unwrap().json["rows"], json!([["1"]]));
+    assert!(app.ask("orchard_dev", "db.trees.drop()", 10, Who::Somebody).is_err());
+
+    // The page: the same fields, a mark that stays while nothing changes, a change by hand, and the way back from it.
+    let page = app.changes_for_page("orchard_dev", Some("trees"), None, 100).unwrap();
+    let row = page["tables"][0]["rows"].as_array().unwrap().iter().find(|r| r["key"] == json!(["1"])).unwrap().clone();
+    assert_eq!(row["before"], json!(["1", "Apple", "{\"height\":2.5}", null, null]));
+    app.review("orchard_dev", &[row["id"].as_str().unwrap().to_string()], true).unwrap();
+    c.mongo_ask("orchard_dev", "db.trees.insertOne({_id: 5, another: 1})");
+    let page = app.changes_for_page("orchard_dev", Some("trees"), None, 100).unwrap();
+    let row = page["tables"][0]["rows"].as_array().unwrap().iter().find(|r| r["key"] == json!(["1"])).unwrap().clone();
+    assert_eq!(row["reviewed"], json!(true), "a new field in another document changes nothing here");
+
+    let edit = json!([{"what": "set", "key": ["3"], "was": {"kind": "Plum", "notes": null}, "now": {"kind": "Quince", "notes": "dry"}}]);
+    let done = app.edit("orchard_dev", "trees", &edits(&edit).unwrap()).unwrap();
+    assert_eq!(c.mongo_ask("orchard_dev", "JSON.stringify(db.trees.findOne({_id: 3}))"), r#"{"_id":3,"kind":"Quince","notes":"dry"}"#);
+    let since = done["before"]["id"].as_str().unwrap();
+    app.take_back("orchard_dev", "trees", since, vec![vec![Some("3".into())]], &done["written"]).unwrap();
+    assert_eq!(c.mongo_ask("orchard_dev", "JSON.stringify(db.trees.findOne({_id: 3}))"), r#"{"_id":3,"kind":"Plum"}"#);
+
+    let mut person = Types("orchard_dev", String::new());
+    app.rollback("orchard_dev", None, None, &mut person).unwrap();
+    assert!(person.1.contains("runs alone and not as a replica set"), "{}", person.1);
+    assert_eq!(
+        c.mongo_ask("orchard_dev", "JSON.stringify(db.trees.find().sort({_id: 1}).toArray())"),
+        r#"[{"_id":1,"kind":"Apple","size":{"height":2.5}},{"_id":2,"kind":"Pear","notes":null},{"_id":3,"kind":"Plum"}]"#
+    );
+}

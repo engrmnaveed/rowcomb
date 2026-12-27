@@ -1,6 +1,6 @@
 // Changing rows by hand. Nothing is written until the user has seen all of it once more.
 import { ask, type Table, type Value } from "./api";
-import { db, draw, keyOf, loadChanges, loadTables, refreshStart, reload, state, tab, tell, type GridState } from "./state";
+import { db, draw, keyOf, loadChanges, loadTables, nothing, refreshStart, reload, state, tab, tell, type GridState } from "./state";
 
 export interface Edit { key: string[]; was: Record<string, Value>; now: Record<string, Value>; remove: boolean }
 
@@ -19,7 +19,7 @@ export function tableOf(name: string, table: string): Table | undefined {
   return Array.isArray(all) ? all.find((x) => x.name === table) : undefined;
 }
 export const canChange = () => { const h = here(); return !!h && !!h.g.key.length && !!h.row && state.focus === "middle"; };
-export const canAdd = () => { const h = here(); return !!h && (h.table?.kind === "table" || h.table?.kind === "keys"); };
+export const canAdd = () => { const h = here(); return !!h && ["table", "keys", "collection"].includes(h.table?.kind ?? ""); };
 export const pending = (g: GridState) => Object.values(g.edits);
 export const hasPending = () => { const t = tab(); return t.kind === "table" && pending(t.grid).length > 0; };
 export const editOf = (g: GridState, row: Value[]): Edit | undefined => (g.key.length ? g.edits[JSON.stringify(keyOf(g, row))] : undefined);
@@ -64,7 +64,7 @@ export function dropEdits() {
   tell(`${plural(n, "change")} dropped`);
 }
 
-const short = (v: Value | undefined) => (v == null ? "NULL" : v.length > 60 ? `“${v.slice(0, 60)}…”` : v === "" ? "empty text" : v);
+const short = (v: Value | undefined) => (v == null ? nothing() : v.length > 60 ? `“${v.slice(0, 60)}…”` : v === "" ? "empty text" : v);
 async function send(name: string, table: string, edits: object[], keys: Value[][]) {
   const done = await ask<{ before: { id: string }; written: object }>("edit", { database: name, table, edits });
   const lost = tableOf(name, table)?.too_large;

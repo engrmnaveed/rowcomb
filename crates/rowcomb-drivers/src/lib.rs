@@ -4,6 +4,7 @@
 //! the database itself, not by a look at the text.
 pub mod edit;
 pub mod lines;
+pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod redis;
@@ -114,7 +115,7 @@ pub struct Window {
 impl Table {
     /// Whether its rows can be remembered. A view holds none of its own.
     pub fn holds_rows(&self) -> bool {
-        ["table", "keys"].contains(&self.kind.as_str())
+        ["table", "keys", "collection"].contains(&self.kind.as_str())
     }
     /// The columns whose values are kept: all but those that the database works out itself.
     pub fn kept(&self) -> Vec<&Column> {
@@ -256,6 +257,10 @@ pub trait Driver: Keep + Send {
     fn pulse(&mut self) -> Result<String>;
     /// Whether this connection is of no use any more.
     fn is_closed(&self) -> bool;
+    /// Fills in what is only known after a look at some rows, for databases whose tables have no fixed columns. Only for showing it.
+    fn describe(&mut self, _tables: &mut [Table]) -> Result<()> {
+        Ok(())
+    }
     /// Lets go of what others may need, until the next use.
     fn let_go(&mut self) {}
 }

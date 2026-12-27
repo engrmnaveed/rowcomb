@@ -37,7 +37,8 @@ impl App {
 
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        if ![address::Kind::Postgres, address::Kind::MySql, address::Kind::Redis, address::Kind::Sqlite].contains(&d.address.kind) {
+        use address::Kind::{Mongo, MySql, Postgres, Redis, Sqlite};
+        if ![Postgres, MySql, Redis, Sqlite, Mongo].contains(&d.address.kind) {
             return Err(format!("Rowcomb can't remember {} yet", d.address.kind.word()));
         }
         match d.label {
@@ -138,7 +139,8 @@ impl App {
         let seen = self.reviewed(&d);
         let mut tables = vec![];
         for t in &changes.tables {
-            let mut one = json!(t);
+            // The marks belong to what is kept, and people see it with its fields.
+            let mut one = json!(fields(&d, t));
             for (r, row) in t.rows.iter().zip(one["rows"].as_array_mut().into_iter().flatten()) {
                 let id = crate::short_name(&json!([t.table, r]).to_string());
                 row["reviewed"] = json!(seen.contains(&id));
@@ -183,7 +185,8 @@ impl App {
         };
         let (mut json, mut text) = (vec![], vec![]);
         for d in &all {
-            let (c, changes) = self.changes_of(d, table, since, if table.is_some() { 100 } else { 5 })?;
+            let (c, mut changes) = self.changes_of(d, table, since, if table.is_some() { 100 } else { 5 })?;
+            changes.tables = changes.tables.iter().map(|t| fields(d, t)).collect();
             text.push(format!(
                 "{}, since the checkpoint {} ({}):\n{}",
                 d.name,
@@ -300,6 +303,25 @@ fn summary(c: &Checkpoint) -> String {
 /// A checkpoint for programs, without everything that is in it.
 pub fn about(c: &Checkpoint) -> Value {
     json!({"id": c.id, "taken": c.taken, "why": c.why, "kind": c.kind, "tables": c.tables.len(), "rows": c.tables.iter().map(|t| t.rows).sum::<u64>(), "too_large": c.left_out()})
+}
+
+/// The same changes with a column for each field, for documents that are kept as one text.
+fn fields(d: &Database, t: &TableChanges) -> TableChanges {
+    let mut t = t.clone();
+    if d.address.kind != address::Kind::Mongo || t.columns != ["_id", "document"] {
+        return t;
+    }
+    let all: Vec<_> = t.rows.iter().flat_map(|r| [&r.before, &r.now]).flatten().collect();
+    let (columns, rows) = rowcomb_drivers::mongo::unfold(&all);
+    let mut rows = rows.into_iter();
+    for r in &mut t.rows {
+        r.before = r.before.is_some().then(|| rows.next()).flatten();
+        r.now = r.now.is_some().then(|| rows.next()).flatten();
+    }
+    if !columns.is_empty() {
+        t.columns = columns;
+    }
+    t
 }
 
 /// Changes in words. With `rows`, the rows themselves as well.

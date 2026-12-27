@@ -114,3 +114,47 @@ fn with_docker_only_a_server_that_proves_its_name_is_talked_to() {
     let (done, _) = open("", Some(&print), false);
     assert!(done.is_err_and(|e| e.contains("isn't the one that you accepted")));
 }
+
+/// MongoDB speaks with encryption or without, and never says which. So there is nothing to ask for first.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_a_mongodb_far_away_has_to_prove_its_name_as_well() {
+    use rowcomb_drivers::{Keep as _, mongo::Mongo};
+    let (ours, key) = (authority(), KeyPair::generate().unwrap());
+    let cert = CertificateParams::new(vec![FAR.to_string()]).unwrap().signed_by(&key, &ours).unwrap();
+    let files = tempfile::tempdir().unwrap();
+    fs::write(files.path().join("ca.pem"), ours.pem()).unwrap();
+    let (pem, ca) = (format!("PEM={}{}", cert.pem(), key.serialize_pem()), format!("CA={}", ours.pem()));
+    let run = "printf '%s' \"$PEM\" > /tmp/server.pem && printf '%s' \"$CA\" > /tmp/ca.pem && exec mongod --bind_ip_all --wiredTigerCacheSizeGB 0.25 --tlsMode requireTLS --tlsCertificateKeyFile /tmp/server.pem --tlsCAFile /tmp/ca.pem --tlsAllowConnectionsWithoutCertificates";
+    let c = Container::start(
+        "mongo",
+        "mongo:8.0",
+        27017,
+        &["--memory", "1g", "--tmpfs", "/data/db", "-e", &pem, "-e", &ca],
+        &["bash", "-c", run],
+    );
+    let open = |host: &str, more: &str, certificate: Option<&str>, unencrypted: bool| {
+        let way = Way {
+            at: Some(([127, 0, 0, 1], c.port).into()),
+            folder: files.path().into(),
+            certificate: certificate.map(String::from),
+            unencrypted,
+            ..Way::default()
+        };
+        let done = Mongo::connect(&Address::read(&format!("mongodb://{host}/orchard{more}")).unwrap(), &way)
+            .map(|mut m| m.tables().unwrap().len());
+        (done, way.refused.lock().unwrap().clone())
+    };
+    rowcomb_testing::wait_for("MongoDB", || open(FAR, "?tls=true&tlsCAFile=ca.pem", None, false).0.is_ok());
+    assert_eq!(open(FAR, "?tlsCAFile=ca.pem", None, false).0, Ok(0), "to another computer it is encrypted without being asked");
+    for more in ["", "?tls=true", "?ssl=true", "?tls=true&tlsInsecure=true", "?tls=true&tlsAllowInvalidCertificates=true"] {
+        let (done, refused) = open(FAR, more, None, false);
+        assert!(done.is_err_and(|e| e.contains("Nobody whom this computer trusts")), "{more}");
+        let Some(Refused::Certificate { print, .. }) = refused else { panic!("{more}: {refused:?}") };
+        assert_eq!(open(FAR, more, Some(&print), false).0, Ok(0), "{more}, after the user has accepted exactly this one");
+    }
+    assert!(open("db.meadow.example", "?tls=true&tlsCAFile=ca.pem", None, false).0.is_err_and(|e| e.contains("another name")));
+    // On this computer any certificate will do, but the address has to ask for it.
+    assert_eq!(open("localhost", "?tls=true", None, false).0, Ok(0));
+    assert!(open("localhost", "", None, false).0.is_err_and(|e| e.contains("?tls=true")));
+}

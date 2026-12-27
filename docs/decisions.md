@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 14. MongoDB is built in, and comes before the first release
+
+*December 27, 2026*
+
+**Decided:** Rowcomb speaks MongoDB's protocol itself, as it does for MySQL and Redis. It was planned as a part that is downloaded, after ten people have used the first release.
+
+**Why:** the owner wants it in the first release, and many projects with a coding agent use it. What speaks for downloading is size, and our own reader adds about 0.4 MB. The usual driver would also start its own connections in the background and choose servers by itself, and Rowcomb has to know at each moment which server it writes to.
+
+**It costs:** about 2,500 lines that we maintain, and what the usual driver knows about hosting companies has to be built when it is needed. Addresses that begin with `mongodb+srv` are the first of it.
+
+**Think again if** keeping up with new versions of MongoDB takes more than a few days each year.
+
 ## 13. The logo is four cells of a honeycomb
 
 *December 27, 2026*

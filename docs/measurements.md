@@ -87,6 +87,19 @@ The page's server took 7 MB of memory before and 9 MB afterwards. What the brows
 | Seeing that nothing changed | 0.02 s |
 | Finding a few changed rows | 1.0 to 1.4 s |
 
+## MongoDB with a million documents
+
+*December 27, 2026, on the same Mac. MongoDB 8.0 alone, in Docker with 1 GB of memory. A collection of a million small documents, 123 MB. The whole command, taken once or twice*
+
+| What | Time |
+|---|---|
+| 200 documents from the start, and 200 after number 999,000 | 0.04 and 0.05 s |
+| A checkpoint | 2.0 s |
+| Seeing that nothing changed | 2.5 s |
+| Finding three changed documents | 5.7 s |
+
+It is slower than the others because every document is read each time, twice if something changed.
+
 ## How often the guard is right
 
 *December 27, 2026. Only the text of the commands was judged, and none was run. The projects are made up*

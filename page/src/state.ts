@@ -72,6 +72,10 @@ export function draw() {
 export function onDraw(f: () => void) { drawer = f; }
 
 export const db = (name: string): Db | undefined => state.start?.databases.find((d) => d.name === name);
+/** Whether the open tab shows documents, which don't all have the same fields. */
+export const documents = () => { const t = tab(); return "db" in t && db(t.db)?.kind === "mongodb"; };
+/** The word for a value that isn't there. In a document, `null` is a value like others. */
+export const nothing = () => (documents() ? "no field" : "NULL");
 export const tab = (): Tab => state.tabs[state.tab] ?? { kind: "start" };
 /** The database that the current tab is about. */
 export function current(): string | null {
@@ -202,6 +206,13 @@ async function get(t: TableTab, w: { after: string[]; back?: boolean; limit: num
   try {
     const r = await ask<Rows>("rows", { database: t.db, table: t.table, sort: g.sort, down: g.down, find: g.find, ...w });
     if (ticket !== g.ticket) return null;
+    // Documents don't all have the same fields. A field that shows up later becomes one more column, and no column moves meanwhile.
+    if (g.rows.length && r.columns.join("\n") !== g.columns.join("\n")) {
+      const all = [...g.columns, ...r.columns.filter((c) => !g.columns.includes(c))];
+      const fit = (from: string[]) => { const at = all.map((c) => from.indexOf(c)); return (row: Value[]) => [...at.map((i) => (i < 0 ? null : row[i] ?? null)), ...row.slice(from.length)]; };
+      const kinds = all.map((c) => { const i = r.columns.indexOf(c); return (i < 0 ? "" : r.kinds[i]) || g.kinds[g.columns.indexOf(c)] || ""; });
+      g.rows = g.rows.map(fit(g.columns)); r.rows = r.rows.map(fit(r.columns)); r.columns = all; r.kinds = kinds;
+    }
     g.columns = r.columns; g.kinds = r.kinds; g.key = r.key ?? []; g.why = ""; g.busy = false;
     return r;
   } catch (e) {

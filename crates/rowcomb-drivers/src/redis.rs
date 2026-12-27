@@ -50,7 +50,7 @@ fn bytes(s: &str) -> Vec<u8> {
     }
 }
 /// A time as people read it, in UTC and with its milliseconds.
-fn clock(ms: i64) -> String {
+pub(crate) fn clock(ms: i64) -> String {
     let (days, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Howard Hinnant's way from days to a date, with years that begin in March.
     let z = days + 719_468;
@@ -63,7 +63,7 @@ fn clock(ms: i64) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{:03}", rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60, rest % 1000)
 }
-fn unclock(text: &str) -> Option<i64> {
+pub(crate) fn unclock(text: &str) -> Option<i64> {
     let n: Vec<i64> = text.split(['-', ' ', ':', '.']).map(|p| p.parse().ok()).collect::<Option<_>>()?;
     let [y, m, d, h, min, s, ms] = n[..] else { return None };
     let y = if m <= 2 { y - 1 } else { y };

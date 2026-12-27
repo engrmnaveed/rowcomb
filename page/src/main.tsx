@@ -5,7 +5,7 @@ import { Details, Grid, isNumber, plain, widths } from "./grid";
 import { mayChange, pending, tableOf, writeForm } from "./edit";
 import { actions, back, compare, find, named, show, usable, type Action } from "./keys";
 import { Count, eventName, Label, Left, leftItems, openItem } from "./left";
-import { begin, changesOf, db, draw, load, onDraw, openTable, openTab, state, tab, time, type GridState, type Tab } from "./state";
+import { begin, changesOf, db, documents, draw, load, onDraw, openTable, openTab, state, tab, time, type GridState, type Tab } from "./state";
 
 const Key = ({ k }: { k: string }) => <kbd>{k}</kbd>;
 function Button({ a, name, go }: { a: string; name?: string; go?: boolean }) {
@@ -154,7 +154,10 @@ function namesFor(name: string, text: string, at: number): { from: number; names
   const meant = front && (text.toLowerCase().match(new RegExp(`(?:from|join|,)\\s+"?([\\w$.]+)"?\\s+(?:as\\s+)?${front.replace(/\$/g, "\\$")}\\b`))?.[1] ?? front);
   const used = tables.filter((t) => (meant ? t.name.toLowerCase() === meant : words.has(t.name.toLowerCase())));
   const columns = used.flatMap((t) => t.columns.map((c) => ({ name: c.name, what: `${c.kind}${t.key.includes(c.name) ? ", key" : ""}` })));
-  const all = front ? columns : [...columns, ...tables.map((t) => ({ name: t.name, what: t.kind }))];
+  // After `db.` stand the collections, and after one of them what can be asked.
+  const asks = ["find", "findOne", "aggregate", "countDocuments", "distinct", "getIndexes"].map((n) => ({ name: n, what: "question" }));
+  const names = tables.map((t) => ({ name: t.name, what: t.kind }));
+  const all = documents() && front ? (front === "db" ? names : asks) : front ? columns : [...columns, ...names];
   const seen = new Set<string>();
   return { from, names: all.filter((n) => n.name.toLowerCase().startsWith(typed) && n.name.toLowerCase() !== typed && !seen.has(n.name) && seen.add(n.name)).slice(0, 8) };
 }
@@ -176,7 +179,7 @@ function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
     setOffer({ ...n, at: 0, x: Math.min(mark.offsetLeft, b.clientWidth - 240), y: mark.offsetTop + 20 - b.scrollTop });
   };
   const take = (name: string) => {
-    const b = box.current!, quoted = /^[a-z_][a-z0-9_$]*$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+    const b = box.current!, quoted = (documents() ? /^[a-z_$][\w$]*$/i : /^[a-z_][a-z0-9_$]*$/).test(name) ? name : `"${name.replace(/"/g, '""')}"`;
     b.setRangeText(quoted, offer!.from, b.selectionStart, "end");
     t.text = b.value;
     setOffer(null);
@@ -198,7 +201,7 @@ function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
     <>
       <div class="bar"><span class="quiet">Asks <b>{t.db}</b></span><Button a="Run the Question" name={t.busy ? "Running…" : "Run"} go /><span class="quiet push">It can only read. The database itself takes care of that.</span></div>
       <div class="editor">
-        <textarea ref={box} spellcheck={false} autocomplete="off" aria-label="A question in SQL" placeholder="select …" value={t.text} onKeyDown={key} onInput={(e) => { t.text = e.currentTarget.value; look(false); }} onBlur={() => setOffer(null)} onFocus={() => { state.focus = "middle"; }} />
+        <textarea ref={box} spellcheck={false} autocomplete="off" aria-label={`A question to ${t.db}`} placeholder={{ mongodb: 'db.trees.find({kind: "Apple"})', redis: "GET …" }[db(t.db)?.kind ?? ""] ?? "select …"} value={t.text} onKeyDown={key} onInput={(e) => { t.text = e.currentTarget.value; look(false); }} onBlur={() => setOffer(null)} onFocus={() => { state.focus = "middle"; }} />
         <pre ref={ghost} class="ghost" aria-hidden="true" />
         {offer && <div class="offer" role="listbox" style={{ left: `${offer.x}px`, top: `${offer.y}px` }}>{offer.names.map((n, i) => <div role="option" aria-selected={i === offer.at} class={i === offer.at ? "sel" : ""} key={n.name} onMouseDown={(e) => { e.preventDefault(); take(n.name); }}><b>{n.name}</b><span class="quiet">{n.what}</span></div>)}</div>}
       </div>

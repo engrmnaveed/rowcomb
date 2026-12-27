@@ -2,14 +2,30 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Value } from "./api";
 import { cellOf, editOf, setCell } from "./edit";
-import { changesOf, draw, keyOf, load, state, time, type Tab } from "./state";
+import { changesOf, documents, draw, keyOf, load, nothing, state, time, type Tab } from "./state";
 
 const HIGH = 24;
 type TableTab = Extract<Tab, { kind: "table" }>;
 
 /** One line of a value. Line breaks and tabs are shown, because they are there. */
-export const plain = (v: Value | undefined) => (v == null ? "NULL" : v.length > 300 ? v.slice(0, 300).replace(/\n/g, "⏎").replace(/\t/g, "⇥") + "…" : v.replace(/\n/g, "⏎").replace(/\t/g, "⇥"));
-export const isNumber = (kind: string | undefined) => /^(small|big)?int|^integer|^numeric|^decimal|^real|^double|^float|^money|^oid/.test(kind ?? "");
+export const plain = (v: Value | undefined) => (v == null ? nothing() : v.length > 300 ? v.slice(0, 300).replace(/\n/g, "⏎").replace(/\t/g, "⇥") + "…" : v.replace(/\n/g, "⏎").replace(/\t/g, "⇥"));
+/** A document or a list on several lines. Only spaces are added, because a program that reads it first would round long numbers. */
+export function unfolded(v: Value | undefined): string {
+  if (v == null) return nothing();
+  if (!/^[{[]/.test(v) || v.length > 200_000) return v;
+  try { JSON.parse(v); } catch { return v; }
+  let out = "", deep = 0;
+  for (const m of v.matchAll(/"(?:[^"\\]|\\.)*"|[{[]\s*[}\]]|[{}[\],:]|[^\s"{}[\],:]+|\s+/g)) {
+    const t = m[0], line = () => "\n" + "  ".repeat(Math.max(0, deep));
+    if (/^\s/.test(t)) continue;
+    if (t.length > 1) out += /^[{[]\s+[}\]]$/.test(t) ? t[0]! + t[t.length - 1] : t;
+    else if (t === "{" || t === "[") { deep++; out += t + line(); }
+    else if (t === "}" || t === "]") { deep--; out += line() + t; }
+    else out += t === "," ? t + line() : t === ":" ? ": " : t;
+  }
+  return out;
+}
+export const isNumber = (kind: string | undefined) => /^(small|big)?int|^long|^integer|^numeric|^decimal|^real|^double|^float|^money|^oid/.test(kind ?? "");
 /** As wide as the longest of the first rows, within limits. */
 export function widths(columns: string[], rows: Value[][], key: string[] = []): number[] {
   return columns.map((c, i) => Math.min(42, Math.max(c.length + (key.includes(c) ? 6 : 2), 4, ...rows.slice(0, 100).map((r) => plain(r[i]).length))) * 7.4 + 22);
@@ -75,7 +91,7 @@ export function Grid({ t }: { t: TableTab }) {
     const lost = gone[n];
     if (lost) {
       // The columns of the comparison can be fewer than those of the table.
-      lines.push(<div role="row" class="row gone" key={`gone ${n}`} style={{ top: `${n * HIGH}px` }}><div class="mark">−</div>{g.columns.map((name, i) => { const at = c!.columns.indexOf(name); return cell(at < 0 ? "" : lost.before![at], i); })}</div>);
+      lines.push(<div role="row" class="row gone" key={`gone ${n}`} style={{ top: `${n * HIGH}px` }}><div class="mark">−</div>{g.columns.map((name, i) => { const at = c!.columns.indexOf(name); return cell(at < 0 ? (documents() ? null : "") : lost.before![at], i); })}</div>);
       continue;
     }
     const at = n - gone.length, row = g.rows[at]!;
@@ -157,7 +173,7 @@ export function Details({ t }: { t: TableTab }) {
           const link = links.find((l) => l.columns.includes(name));
           return [
             <dt key={name}>{name}</dt>,
-            <dd key={`${name} value`} class={row[i] == null ? "null" : ""}>{differs ? <b>{row[i] ?? "NULL"}</b> : (row[i] ?? "NULL")}{differs && <span class="quiet"> was {was ?? "NULL"}</span>}{link && <span class="faint"> → {link.to}</span>}</dd>,
+            <dd key={`${name} value`} class={row[i] == null ? "null" : ""}>{differs ? <b>{unfolded(row[i])}</b> : unfolded(row[i])}{differs && <span class="quiet"> was {unfolded(was)}</span>}{link && <span class="faint"> → {link.to}</span>}</dd>,
           ];
         })}
       </dl>

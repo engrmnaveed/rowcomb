@@ -4,7 +4,10 @@
 //! It must never touch a container that it didn't start.
 use std::{
     process::{Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -17,11 +20,32 @@ pub fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// So many large servers run at once, at most. The computer has other containers as well, and those must not run out of memory because of us.
+/// A test must not wait for a second one on the same thread while it holds the first, except where there are few.
+const LARGE: usize = 3;
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+struct Place;
+impl Place {
+    fn new() -> Place {
+        let mut n = RUNNING.1.wait_while(RUNNING.0.lock().unwrap(), |n| *n >= LARGE).unwrap();
+        *n += 1;
+        Place
+    }
+}
+impl Drop for Place {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap() -= 1;
+        RUNNING.1.notify_one();
+    }
+}
+
 /// A container that goes when this value does.
 pub struct Container {
     pub name: String,
     /// The port on this computer that leads to it.
     pub port: u16,
+    /// Given back after the container is gone.
+    place: Option<Place>,
 }
 impl Drop for Container {
     fn drop(&mut self) {
@@ -70,7 +94,7 @@ impl Container {
         let front = ["run", "-d", "--name", &name, "--memory", "512m", "-p", &publish];
         docker(&[&front[..], options, &[image], command].concat());
         // From here on it goes by itself, whatever happens.
-        let mut c = Container { name, port: 0 };
+        let mut c = Container { name, port: 0, place: None };
         let shown = docker(&["port", &c.name, &inside.to_string()]);
         c.port = shown.lines().next().and_then(|l| l.rsplit(':').next()).and_then(|p| p.parse().ok()).expect("a port");
         c
@@ -105,7 +129,9 @@ impl Container {
         let own = ["--memory", "1g", "-e", "MYSQL_ROOT_PASSWORD=s3cret", "-e", &named, "-e", "MARIADB_AUTO_UPGRADE=0"];
         // It is thrown away, so it doesn't have to survive anything.
         let quick = ["--innodb-flush-log-at-trx-commit=0", "--innodb-doublewrite=0", "--skip-log-bin", "--innodb-buffer-pool-size=128M"];
-        let c = Container::start("mysql", image, 3306, &[&own[..], options].concat(), &quick);
+        let place = Place::new();
+        let mut c = Container::start("mysql", image, 3306, &[&own[..], options].concat(), &quick);
+        c.place = Some(place);
         // While it sets itself up, it doesn't listen on the network.
         wait_for("MySQL", || c.try_mysql(database, "select 1").is_ok());
         c
@@ -130,6 +156,37 @@ impl Container {
     pub fn mysql_structure(&self, database: &str) -> String {
         let dump = "$(command -v mysqldump || command -v mariadb-dump) -uroot -h127.0.0.1 --protocol=tcp --no-data --routines --triggers --events --skip-comments --no-tablespaces --skip-lock-tables --force \"$1\" 2>&1; true";
         docker(&["exec", "-e", "MYSQL_PWD=s3cret", &self.name, "sh", "-c", dump, "sh", database])
+    }
+
+    /// MongoDB, alone or as a replica set of one. `more` are options of the server itself.
+    pub fn mongo(image: &str, set: bool, options: &[&str], more: &[&str]) -> Container {
+        let own = ["--memory", "1g", "--tmpfs", "/data/db"];
+        let quick = ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"];
+        let group = if set { &["--replSet", "orchard"][..] } else { &[] };
+        let place = Place::new();
+        let mut c = Container::start("mongo", image, 27017, &[&own[..], options].concat(), &[&quick[..], group, more].concat());
+        c.place = Some(place);
+        let ready = if set {
+            // Nobody but the server itself has to know it by this name.
+            "try { rs.status() } catch (e) { rs.initiate({_id: 'orchard', members: [{_id: 0, host: 'localhost:27017'}]}) }; db.hello().isWritablePrimary"
+        } else {
+            "db.hello().isWritablePrimary"
+        };
+        wait_for("MongoDB", || c.try_mongo("admin", ready).is_ok_and(|t| t.ends_with("true")));
+        c
+    }
+    /// Runs a program in the server's own shell, and returns what it prints.
+    pub fn mongo_ask(&self, database: &str, script: &str) -> String {
+        self.try_mongo(database, script).unwrap_or_else(|e| panic!("{script}: {e}"))
+    }
+    pub fn try_mongo(&self, database: &str, script: &str) -> Result<String, String> {
+        let out = Command::new("docker")
+            .args(["exec", &self.name, "mongosh", "--quiet", "--norc", database, "--eval", script])
+            .stdin(Stdio::null())
+            .output()
+            .expect("these tests need Docker");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end_matches('\n').to_string();
+        if out.status.success() { Ok(text(&out.stdout)) } else { Err(text(&out.stdout) + &text(&out.stderr)) }
     }
 
     /// Redis or Valkey, without a password and without writing anything to a disk.

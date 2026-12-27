@@ -1,6 +1,8 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
 use crate::{Answer, App, Line, Open, Result, VERSION, columns, list::describe, record::ago, tunnel::Tunnel, vault};
-use rowcomb_drivers::{Driver, Refused, Rows, Table, Way, Window, mysql::Mysql, postgres::Postgres, redis::Redis, sqlite::Sqlite};
+use rowcomb_drivers::{
+    Driver, Refused, Rows, Table, Way, Window, mongo::Mongo, mysql::Mysql, postgres::Postgres, redis::Redis, sqlite::Sqlite,
+};
 use rowcomb_reach::{
     Database,
     address::{At, Kind},
@@ -70,7 +72,7 @@ impl App {
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
-        if ![Kind::Postgres, Kind::MySql, Kind::Redis].contains(&d.address.kind) {
+        if ![Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&d.address.kind) {
             return Err(format!("Rowcomb can't open {} yet", d.address.kind.word()));
         }
         // A password that the address holds counts more, and then the keychain isn't asked at all.
@@ -93,6 +95,7 @@ impl App {
         let done: Result<Box<dyn Driver>> = match d.address.kind {
             Kind::MySql => Mysql::connect(&d.address, way).map(|m| Box::new(m) as _),
             Kind::Redis => Redis::connect(&d.address, way).map(|r| Box::new(r) as _),
+            Kind::Mongo => Mongo::connect(&d.address, way).map(|m| Box::new(m) as _),
             _ => Postgres::connect(&d.address, way).map(|p| Box::new(p) as _),
         };
         match done {
@@ -129,11 +132,14 @@ impl App {
 
     pub fn structure(&self, name: &str, table: Option<&str>) -> Result<Answer> {
         let d = self.database(name)?;
-        let all = self.open(&d)?.tables()?;
-        let all = match table {
+        let mut db = self.open(&d)?;
+        let all = db.tables()?;
+        let mut all = match table {
             Some(t) => vec![self.find_table(&all, t)?],
             None => all,
         };
+        db.describe(&mut all)?;
+        drop(db);
         let one = |t: &Table| json!({"name": t.shown(), "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
         let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
         let text = if table.is_some() {
@@ -157,6 +163,14 @@ impl App {
                     .map(|t| vec![t.shown(), if t.kind == "table" { String::new() } else { t.kind.clone() }, about(t), size(t.bytes)])
                     .collect::<Vec<_>>(),
             )
+        };
+        let text = if all.is_empty() && d.address.kind == Kind::Mongo && d.address.database.is_empty() {
+            format!(
+                "The address names no database, so this is \"test\", as in mongosh, and it is empty. To see what else there is: rowcomb ask {} \"show dbs\"\nTo add another one: rowcomb connect <name> <address>/<database>",
+                d.name
+            )
+        } else {
+            text
         };
         Ok(Answer { json, text })
     }

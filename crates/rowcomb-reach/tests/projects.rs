@@ -354,3 +354,27 @@ fn nothing_in_a_project_is_run_or_changed() {
     }
     assert_eq!(count(o.0.path()), names.len());
 }
+
+#[test]
+fn the_name_of_a_mongodb_can_stand_apart_from_its_address() {
+    let find = |env: &str| {
+        let o = Orchard::new(&[(".env", env)]);
+        let all = o.look(&Ports(vec![])).databases;
+        all.iter().map(|d| (d.name.clone(), d.address.shown(), d.label)).collect::<Vec<_>>()
+    };
+    for env in [
+        "MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=orchard_dev",
+        "MONGO_URL=mongodb://localhost:27017/?replicaSet=rs0\nMONGO_DB_NAME=orchard_dev",
+        "STORE_URI=mongodb://localhost\nSTORE_DATABASE=orchard_dev",
+        "MONGODB_URI=mongodb://localhost:27017\nDB_NAME=orchard_dev",
+        "MONGODB_URI=mongodb://localhost:27017/orchard_dev\nDB_NAME=other",
+    ] {
+        assert_eq!(find(env), [("orchard_dev".into(), "mongodb://localhost:27017/orchard_dev".into(), Some(Label::Local))], "{env}");
+    }
+    // Two names, or one that is filled in later, say nothing.
+    for env in
+        ["MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=a\nDB_NAME=b", "MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=${NAME}"]
+    {
+        assert_eq!(find(env)[0].1, "mongodb://localhost:27017", "{env}");
+    }
+}

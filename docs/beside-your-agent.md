@@ -39,7 +39,7 @@ Everything else runs as if Rowcomb weren't there. It answers within a few millis
 
 **Say what your databases are.** `rowcomb list` shows them, and `rowcomb label <database> staging` or `development` says that one isn't production. You have to do that yourself, in your own terminal. An agent can't.
 
-**Before a destructive command runs on a local PostgreSQL, MySQL, MariaDB, SQLite or Redis, Rowcomb takes a checkpoint.** Deleting a SQLite file counts as one. One is taken at the start of each session as well. `rowcomb changes` shows what is different since then, and `rowcomb rollback <database>` puts it back. Only you can do that, not your agent.
+**Before a destructive command runs on a local PostgreSQL, MySQL, MariaDB, SQLite, MongoDB or Redis, Rowcomb takes a checkpoint.** Deleting a SQLite file counts as one. One is taken at the start of each session as well. `rowcomb changes` shows what is different since then, and `rowcomb rollback <database>` puts it back. Only you can do that, not your agent.
 
 ## What it recognises
 
@@ -56,4 +56,4 @@ It is a seat belt, not a wall.
 - **What a program does inside of itself can't be seen.** A test or a script that empties a table is an example
 - **It only knows the usual tools of hosting companies.** Commands that delete a database at Heroku, Neon, Turso, PlanetScale, Supabase, Railway, Fly.io, Cloudflare, AWS, Google Cloud, Azure or DigitalOcean, and `terraform destroy`, are refused if the project can reach production. A click on their page, a call of their interface with `curl`, or another tool passes
 - **It can be fooled** by someone who tries. It is made for mistakes, not for attacks
-- **There are no checkpoints of databases that Rowcomb only recognises,** such as MongoDB and SQL Server. On another local database, a destructive command simply runs
+- **There are no checkpoints of databases that Rowcomb only recognises,** such as SQL Server. On another local database, a destructive command simply runs

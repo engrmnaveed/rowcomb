@@ -18,6 +18,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **First release** | People outside the project can try it | 0.1.0 is prepared. The owner makes the tag and publishes it |
 | **Step 5** | MySQL, SQLite and Redis | Done |
 | **Step 6** | Changing data by hand | Done |
+| **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
 | **Steps 7 to 9** | Better questions, more families, moving and comparing | After people have used the first release |
 
 ## Step 2: checkpoints, measured
@@ -84,6 +85,13 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 |---|---|
 | **6.1** (done) Change cells, add and remove rows, with a look at the change before it is written | Each change can be rolled back |
 | **6.2** (done) Questions that change data, and production locked until the user opens it for one sitting, in their own terminal | An agent can't open it |
+
+## MongoDB, from step 8
+
+| Piece | Proof |
+|---|---|
+| **8.1** (done) MongoDB: look, ask, checkpoints, rolling back and changing by hand | The same tests as for the others, and a document fits beside a table without becoming one |
+| **8.2** (later) Addresses that begin with `mongodb+srv` or name several servers, as hosting companies give them | Against a group of three servers |
 
 ## Steps 7 to 9
 
