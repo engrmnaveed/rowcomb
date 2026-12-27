@@ -1,16 +1,22 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Change, Rows, TableChanges, Value } from "./api";
-import { Details, Grid, isNumber, plain, widths } from "./grid";
-import { mayChange, pending, tableOf, writeForm } from "./edit";
-import { actions, back, compare, find, named, show, usable, type Action } from "./keys";
+import type { Change, TableChanges, Value } from "./api";
+import { Details, dragEdge, Grid, plain, widths } from "./grid";
+import { canAdd, mayChange, openForm, pending, tableOf, writeForm } from "./edit";
+import { FilterBar, Number_, Standing } from "./filter";
+import { Icon, kindOfTable, type Name } from "./icons";
+import { actions, back, compare, find, grid, named, show, usable, type Action } from "./keys";
 import { Count, eventName, Label, Left, openItem } from "./left";
-import { begin, changesOf, db, documents, draw, leftItems, load, onDraw, openTable, openTab, state, tab, time, type GridState, type Tab } from "./state";
+import { keepNow, look } from "./look";
+import { menuKey, Menus, openMenu, openMenuAt } from "./menu";
+import { columnsMenu, goneEntry, keyOfAction, saveMenu, tabMenu } from "./menus";
+import { chosen, shown, unselect, type Source } from "./select";
+import { activate, begin, changesOf, closeTabs, db, documents, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
 
 const Key = ({ k }: { k: string }) => <kbd>{k}</kbd>;
 function Button({ a, name, go }: { a: string; name?: string; go?: boolean }) {
   const action = actions.find((x) => x.name === a)!;
-  return <button class={`btn${go ? " go" : ""}`} onClick={action.run}>{action.key && <Key k={action.key} />} {name ?? action.name}</button>;
+  return <button class={`btn${go ? " go" : ""}`} onClick={action.run}>{action.key && <Key k={keyOfAction(a)!} />} {name ?? action.name}</button>;
 }
 
 function StartTab() {
@@ -44,38 +50,37 @@ function StartTab() {
   );
 }
 
+const Tool = ({ icon, name, run, children }: { icon: Name; name: string; run: (e: MouseEvent) => void; children?: preact.ComponentChildren }) => <button class="tool-btn" title={name} aria-label={name} onClick={run}><Icon name={icon} />{children}</button>;
+
 function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
-  const g = t.grid, c = changesOf(t.db, t.table), d = db(t.db), since = state.changes[t.db];
-  const table = state.tables[t.db], about = Array.isArray(table) ? table.find((x) => x.name === t.table)?.about_rows : null;
+  const g = t.grid, c = changesOf(t.db, t.table), d = db(t.db), since = state.changes[t.db], s: Source = { db: t.db, table: t.table };
+  const hidden = g.columns.length - shown(g, s).length, n = (x: number) => x.toLocaleString("en"), waits = pending(g).length;
   return (
     <>
-      {d?.treated_as_production && <div class="bar alarm">■ This is {d.label ?? "treated as production, because it has no label"}. You can look, and nothing here can change it.</div>}
-      <div class="bar">
-        {t.finding || g.find ? <FindBox t={t} /> : <button class="btn" onClick={() => { t.finding = true; draw(); }}><Key k="/" /> Filter</button>}
-        <span class="quiet">{g.sort ? <><Key k="S" /> Sorted by <b>{g.sort}</b> {g.down ? "↓" : "↑"}</> : <><Key k="S" /> sort</>}</span>
-        <span class="quiet">{g.busy ? "Loading…" : place(g, about)}</span>
-        {pending(g).length > 0 && <span class="honey">{pending(g).length} not written <Button a="Write What You Changed" name="Write…" go /></span>}
-        {c && <button class="link push" onClick={compare}>Since {typeof since === "object" ? time(since.since.taken) : ""}: <Count n={c.new} c={c.changed} g={c.gone} /> {c.structure.length > 0 && <span class="honey">and its structure</span>}</button>}
+      {d?.treated_as_production && <div class="bar alarm"><Icon name="warning" /> This is {d.label ?? "treated as production, because it has no label"}. You can look, and nothing here can change it.</div>}
+      <div class="bar table-bar">
+        <FilterBar t={t} />
+        <Number_ t={t} />
+        <span class="tools">
+          {canAdd() && <Tool icon="plus" name={`Add a row (${keyOfAction("Add a Row")})`} run={openForm} />}
+          <Tool icon="columns" name="Columns" run={(e) => openMenuAt(e.currentTarget as Element, columnsMenu(g, s, true))}>{hidden > 0 && <small>{hidden} hidden</small>}</Tool>
+          <Tool icon="save" name="Save the rows" run={(e) => openMenuAt(e.currentTarget as Element, saveMenu(g, s))} />
+          <Tool icon="refresh" name={`Refresh (${keyOfAction("Refresh")})`} run={() => actions.find((a) => a.name === "Refresh")!.run()} />
+        </span>
       </div>
-      <div class="split"><Grid t={t} key={`${t.db} ${t.table}`} />{t.details && <Details t={t} />}</div>
+      {g.why && g.filter && <div class="bar bad" role="alert"><Icon name="warning" /> <span class="wrap">{g.why}</span></div>}
+      {waits > 0 && <div class="bar waits"><b>{waits} row{waits === 1 ? "" : "s"} changed here and not written yet</b><span class="push"><Button a="Drop What Isn't Written" name="Drop" /><Button a="Write What You Changed" name="Look and write…" go /></span></div>}
+      {c && (
+        <div class="bar since">
+          <span class="quiet">Since {typeof since === "object" ? time(since.since.taken) : "the checkpoint"}</span>
+          <Count n={c.new} c={c.changed} g={c.gone} words /> {c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>its structure</span>}
+          {c.gone > 0 && !g.filter && !g.find && <label class="check"><input type="checkbox" checked={!look.noGone} onChange={() => goneEntry().run!()} /> show the {n(c.gone)} gone</label>}
+          <span class="push"><button class="btn" onClick={compare}><Icon name="changes" /> Compare</button><Button a="Roll Back This Table" name="Roll back…" /></span>
+        </div>
+      )}
+      <div class="split"><Grid t={t} g={g} s={s} key={`${t.db} ${t.table}`} />{t.details && <Details t={t} />}</div>
     </>
   );
-}
-/** Where the cursor is, as far as that is known without counting a whole table. */
-function place(g: GridState, about: number | null | undefined): string {
-  if (!g.rows.length) return "No rows";
-  const n = (x: number) => x.toLocaleString("en");
-  if (!g.after && !g.before) return `Row ${n(g.row + 1)} of ${n(g.rows.length)}`;
-  const all = about != null && !g.find ? `about ${n(about)}` : "many";
-  const last = g.rows.length - g.row + g.tail;
-  return g.fromEnd ? (last === 1 ? `Last row of ${all}` : `Row ${n(last)} from the end, of ${all}`) : `Row ${n(g.skipped + g.row + 1)} of ${all}`;
-}
-function FindBox({ t }: { t: Extract<Tab, { kind: "table" }> }) {
-  const box = useRef<HTMLInputElement>(null);
-  // At once, or the first letters go elsewhere.
-  useLayoutEffect(() => { if (t.finding) box.current?.focus(); }, [t.finding]);
-  return <input ref={box} class="field" aria-label="Show only rows that hold this text" placeholder="Rows that hold this text" value={t.grid.typed} onFocus={() => { t.finding = true; }} onInput={(e) => { t.grid.typed = e.currentTarget.value; }}
-    onKeyDown={(e) => { if (e.key === "Enter") { t.grid.find = t.grid.typed; t.finding = false; e.currentTarget.blur(); state.focus = "middle"; e.stopPropagation(); void load(t, "start"); } }} />;
 }
 
 function ChangesTab({ t }: { t: Extract<Tab, { kind: "changes" }> }) {
@@ -92,7 +97,7 @@ function ChangesTab({ t }: { t: Extract<Tab, { kind: "changes" }> }) {
   if (!c) return <p class="pad quiet">Nothing has changed in {t.table} since {time(all.since.taken)}.</p>;
   t.row = Math.min(t.row, Math.max(0, c.rows.length - 1));
   // Side by side only if both sides fit, unless the user has said otherwise.
-  const need = 2 * (26 + widths(c.columns, c.rows.flatMap((r) => [r.before, r.now].filter(Boolean) as Value[][]), c.key).reduce((a, b) => a + b, 0));
+  const need = 2 * (26 + widths(c.columns, c.rows.flatMap((r) => [r.before, r.now].filter(Boolean) as Value[][])).reduce((a, b) => a + b, 0));
   const wide = t.wide ?? need <= room;
   t.shown = wide;
   const more = c.new + c.changed + c.gone - c.rows.length;
@@ -114,7 +119,7 @@ function ChangesTab({ t }: { t: Extract<Tab, { kind: "changes" }> }) {
 }
 
 function Comparison({ c, at, wide, since, pick }: { c: TableChanges; at: number; wide: boolean; since: string; pick: (i: number) => void }) {
-  const w = widths(c.columns, c.rows.flatMap((r) => [r.before, r.now].filter(Boolean) as Value[][]), c.key);
+  const w = widths(c.columns, c.rows.flatMap((r) => [r.before, r.now].filter(Boolean) as Value[][]));
   const numbers = c.columns.map((_, i) => c.rows.every((r) => [r.before?.[i], r.now?.[i]].every((v) => v == null || /^-?\d+(\.\d+)?$/.test(v))));
   const differs = (r: Change, i: number) => !!r.before && !!r.now && r.before[i] !== r.now[i];
   const sign = (r: Change) => (!r.before ? "+" : !r.now ? "−" : "~"), kind = (r: Change) => (!r.before ? "new" : !r.now ? "gone" : "chg");
@@ -167,7 +172,7 @@ function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
   const [offer, setOffer] = useState<{ from: number; names: { name: string; what: string }[]; at: number; x: number; y: number } | null>(null);
   // At once, or the first letters go elsewhere.
   useLayoutEffect(() => { if (state.focus === "middle" && !state.overlay) box.current?.focus(); }, [t.number, state.focus, state.overlay]);
-  const look = (always: boolean) => {
+  const suggest = (always: boolean) => {
     const b = box.current!, n = namesFor(t.db, b.value, b.selectionStart);
     if (!n.names.length || (!always && b.selectionStart - n.from < 2 && b.value[n.from - 1] !== ".")) return setOffer(null);
     // Where the cursor is on the screen: the same text in an element that can be measured.
@@ -186,7 +191,7 @@ function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
     draw();
   };
   const key = (e: KeyboardEvent) => {
-    if (e.ctrlKey && e.key === " ") { e.preventDefault(); e.stopPropagation(); return look(true); }
+    if (e.ctrlKey && e.key === " ") { e.preventDefault(); e.stopPropagation(); return suggest(true); }
     if (!offer) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step) setOffer({ ...offer, at: (offer.at + step + offer.names.length) % offer.names.length });
@@ -196,32 +201,22 @@ function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
     e.preventDefault();
     e.stopPropagation();
   };
-  const a = t.answer;
+  const a = t.answer, s: Source = { db: t.db, table: null };
   return (
     <>
       <div class="bar"><span class="quiet">Asks <b>{t.db}</b></span><Button a="Run the Question" name={t.busy ? "Running…" : "Run"} go /><span class="quiet push">It can only read. The database itself takes care of that.</span></div>
-      <div class="editor">
-        <textarea ref={box} spellcheck={false} autocomplete="off" aria-label={`A question to ${t.db}`} placeholder={{ mongodb: 'db.trees.find({kind: "Apple"})', redis: "GET …" }[db(t.db)?.kind ?? ""] ?? "select …"} value={t.text} onKeyDown={key} onInput={(e) => { t.text = e.currentTarget.value; look(false); }} onBlur={() => setOffer(null)} onFocus={() => { state.focus = "middle"; }} />
+      <div class="editor" style={{ height: `${look.editor ?? 220}px` }}>
+        <textarea ref={box} spellcheck={false} autocomplete="off" aria-label={`A question to ${t.db}`} placeholder={{ mongodb: 'db.trees.find({kind: "Apple"})', redis: "GET …" }[db(t.db)?.kind ?? ""] ?? "select …"} value={t.text} onKeyDown={key} onInput={(e) => { t.text = e.currentTarget.value; suggest(false); keepTabs(); }} onBlur={() => setOffer(null)} onFocus={() => { state.focus = "middle"; }} />
         <pre ref={ghost} class="ghost" aria-hidden="true" />
         {offer && <div class="offer" role="listbox" style={{ left: `${offer.x}px`, top: `${offer.y}px` }}>{offer.names.map((n, i) => <div role="option" aria-selected={i === offer.at} class={i === offer.at ? "sel" : ""} key={n.name} onMouseDown={(e) => { e.preventDefault(); take(n.name); }}><b>{n.name}</b><span class="quiet">{n.what}</span></div>)}</div>}
       </div>
-      <div class="pane">
-        {t.why && <p class="pad gone wrap">{t.why}</p>}
-        {t.why && mayChange(t.db) && <p class="pad quiet">Is it meant to change data? <Button a="Run It as a Change" name="Look at what it changes…" /></p>}
-        {a && <div class="bar quiet">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{a.more ? " and more" : ""} in {a.milliseconds} ms</div>}
-        {a && <Plain a={a} />}
-      </div>
+      <div class="seam" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.editor ?? 220, 1, (n) => { look.editor = Math.max(80, Math.min(innerHeight - 260, n)); }, true)} />
+      {t.why && <p class="pad gone wrap">{t.why}</p>}
+      {t.why && mayChange(t.db) && <p class="pad quiet">Is it meant to change data? <Button a="Run It as a Change" name="Look at what it changes…" /></p>}
+      {a && <div class="bar quiet">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{t.more ? ", and there are more" : ""} in {t.milliseconds} ms
+        <span class="tools"><Tool icon="columns" name="Columns" run={(e) => openMenuAt(e.currentTarget as Element, columnsMenu(a, s, true))} /><Tool icon="save" name="Save the answer" run={(e) => openMenuAt(e.currentTarget as Element, saveMenu(a, s))} /></span></div>}
+      {a && <div class="split"><Grid t={null} g={a} s={s} key={`${t.number} ${a.columns.join()}`} /></div>}
     </>
-  );
-}
-/** An answer of at most a thousand rows. */
-function Plain({ a }: { a: Rows }) {
-  const w = widths(a.columns, a.rows);
-  return (
-    <div class="half" role="grid" aria-label="Answer">
-      <div class="row flow headline" role="row">{a.columns.map((c, i) => <div role="columnheader" class={`cell${isNumber(a.kinds[i]) ? " num" : ""}`} style={{ width: `${w[i]}px` }} key={i} title={a.kinds[i]}>{c}</div>)}</div>
-      {a.rows.map((r, n) => <div class="row flow" role="row" key={n}>{a.columns.map((_, i) => <div role="gridcell" class={`cell${isNumber(a.kinds[i]) ? " num" : ""}${r[i] == null ? " null" : ""}`} style={{ width: `${w[i]}px` }} key={i}>{plain(r[i])}</div>)}</div>)}
-    </div>
   );
 }
 
@@ -256,19 +251,68 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `◐ ${t.table}: before and now` : t.kind === "structure" ? `${t.table}: structure` : `▦ ${t.table}`);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "structure" ? `${t.table}: structure` : t.table);
+const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind);
+function Tabs() {
+  const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
+  useLayoutEffect(() => { box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [state.tab, state.tabs.length]);
+  const many = (state.start?.databases.length ?? 0) > 1;
+  const press = (e: PointerEvent, i: number) => {
+    if (e.button === 1) { e.preventDefault(); return closeTabs([state.tabs[i]!]); }
+    if (e.button !== 0 || (e.target as Element).closest(".only")) return;
+    activate(i);
+    const t = state.tabs[i]!, start = e.clientX;
+    let at = -1;
+    const move = (m: PointerEvent) => {
+      if (at < 0 && Math.abs(m.clientX - start) < 8) return;
+      const all = [...box.current!.children].map((x) => x.getBoundingClientRect());
+      at = all.findIndex((r) => m.clientX < r.left + r.width / 2);
+      if (at < 0) at = all.length;
+      setLand(at);
+    };
+    const up = () => {
+      removeEventListener("pointermove", move); removeEventListener("pointerup", up); setLand(null);
+      if (at < 0) return;
+      const rest = state.tabs.filter((x) => x !== t);
+      rest.splice(at > i ? at - 1 : at, 0, t);
+      state.tabs = rest; state.tab = rest.indexOf(t);
+      keepTabs(); draw();
+    };
+    addEventListener("pointermove", move); addEventListener("pointerup", up);
+  };
+  return (
+    <div class="tabs" role="tablist" ref={box} onWheel={(e) => { if (!e.deltaX) box.current!.scrollLeft += e.deltaY; }}>
+      {state.tabs.map((t, i) => (
+        <div role="tab" tabIndex={i === state.tab ? 0 : -1} aria-selected={i === state.tab} class={`${i === state.tab ? "on" : ""}${land === i ? " before" : ""}${land === state.tabs.length && i === land - 1 ? " after" : ""}`} key={`${t.kind} ${"db" in t ? t.db : ""} ${"table" in t ? t.table : ""} ${t.kind === "question" ? t.number : ""}`}
+          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onAuxClick={(e) => e.preventDefault()} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tabMenu(i)); }}>
+          <Icon name={signOf(t)} /><span>{nameOf(t)}</span>{many && "db" in t && <small>{t.db}</small>}{t.kind === "table" && pending(t.grid).length > 0 && <b class="honey" title="Not written yet">✎</b>}
+          {t.kind !== "start" && <button class="only" tabIndex={-1} title={`Close (${keyOfAction("Close Tab")})`} aria-label={`Close ${nameOf(t)}`} onClick={() => closeTabs([t])}><Icon name="close" /></button>}
+        </div>
+      ))}
+    </div>
+  );
+}
 function Middle() {
   const t = tab();
   return (
     <section class="mid" aria-label={nameOf(t)}>
-      <div class="tabs" role="tablist">{state.tabs.map((o, i) => <button role="tab" aria-selected={i === state.tab} class={i === state.tab ? "on" : ""} key={i} onClick={() => { state.tab = i; state.focus = "middle"; draw(); }}>{nameOf(o)}</button>)}</div>
+      <Tabs />
       {t.kind === "start" && <StartTab />}
       {t.kind === "table" && <TableTab t={t} />}
       {t.kind === "changes" && <ChangesTab t={t} />}
-      {t.kind === "question" && <QuestionTab t={t} />}
+      {t.kind === "question" && <QuestionTab t={t} key={t.number} />}
       {t.kind === "structure" && <StructureTab t={t} />}
       {t.kind === "event" && <EventTab t={t} />}
     </section>
+  );
+}
+function Toast() {
+  const t = state.told;
+  if (!t) return null;
+  return (
+    <div class={`toast${t.bad ? " bad" : ""}`} role="status" onMouseEnter={() => { t.until = Infinity; }} onMouseLeave={() => { t.until = Date.now() + 2500; setTimeout(() => { if (state.told === t) { state.told = null; draw(); } }, 2500); }}>
+      <span class="wrap">{t.text}</span>{t.action && <button class="btn" onClick={() => { state.told = null; t.action!.run(); draw(); }}>{t.action.name}</button>}<button class="only" aria-label="Close this message" onClick={() => { state.told = null; draw(); }}><Icon name="close" /></button>
+    </div>
   );
 }
 
@@ -313,7 +357,7 @@ function Overlay() {
     return (
       <div class="shade top-shade" onClick={back}><div class="box dialog list" role="dialog" aria-label="Every action" onClick={(e) => e.stopPropagation()}>
         <input ref={box} class="field" placeholder="Find an action" aria-label="Find an action" value={state.overlayText} onInput={(e) => { state.overlayText = e.currentTarget.value; state.overlayCursor = 0; draw(); }} />
-        <div role="listbox" class="actions">{all.map((a, i) => <div role="option" aria-selected={i === at} key={a.name} class={i === at ? "sel" : ""} ref={(e) => { if (e && i === at) e.scrollIntoView({ block: "nearest" }); }} onClick={() => { state.overlay = null; a.run(); draw(); }}><span>{state.overlay === "menu" && <small class="faint">{a.menu} › </small>}{a.name}</span>{a.key && <kbd>{a.key}</kbd>}</div>)}{!all.length && <p class="quiet">No action has this name</p>}</div>
+        <div role="listbox" class="actions">{all.map((a, i) => <div role="option" aria-selected={i === at} key={a.name} class={i === at ? "sel" : ""} ref={(e) => { if (e && i === at) e.scrollIntoView({ block: "nearest" }); }} onClick={() => { state.overlay = null; a.run(); draw(); }}><span>{state.overlay === "menu" && <small class="faint">{a.menu} › </small>}{a.name}</span>{a.key && <kbd>{keyOfAction(a.name)}</kbd>}</div>)}{!all.length && <p class="quiet">No action has this name</p>}</div>
       </div></div>
     );
   }
@@ -345,26 +389,29 @@ async function confirm() {
 }
 
 function App() {
-  const t = tab(), dbs = state.start?.databases ?? [];
+  const t = tab();
   const now = "db" in t ? db(t.db) : undefined;
   const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "structure" ? "structure" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
-  const strip = [["databases", "▦", "1", false], ["changes", "◐", "0", waits], ["record", "≡", "9", news]] as const;
-  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Whole Row", "Change This Cell", "Add a Row", "Next Change", "Filter Rows"] : ["Whole Row", "Filter Rows", "Structure of This Table"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Any Action"]).map((n) => actions.find((a) => a.name === n)!);
+  const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;
+  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Any Action"]).map((n) => actions.find((a) => a.name === n)!);
+  document.title = [t.kind === "start" ? "" : nameOf(t), now?.name, state.start?.project].filter(Boolean).join(" · ") || "Rowcomb";
   return (
     <div class={`app${now?.treated_as_production ? " live" : ""}`}>
       <header class="top">
-        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={() => { state.overlay = "menu"; state.overlayText = ""; draw(); }}>☰</button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
+        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={() => { state.overlay = "menu"; state.overlayText = ""; draw(); }}><Icon name="menu" /></button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
         <span class="right">{now && <Label d={now} />}<span class="hint"><kbd>F10</kbd> <span>Menu</span></span><span class="hint"><kbd>Ctrl+.</kbd> <span>Navigate</span></span></span>
       </header>
       <div class={`main${state.shown ? " shown" : ""}`}>
-        <nav class="strip" aria-label="Windows">{strip.map(([w, sign, n, dot], i) => <>{i === 2 && <span class="gap" />}<button key={w} class={state.shown && state.left === w ? "on" : ""} title={`${w[0]!.toUpperCase()}${w.slice(1)} (Alt+${n})`} aria-label={w} onClick={() => show(w)}>{sign}<small>{n}</small>{dot && <span class="dot" title="Something waits here" />}</button></>)}</nav>
+        <nav class="strip" aria-label="Windows">{strip.map(([w, sign, n, dot], i) => <>{i === 2 && <span class="gap" />}<button key={w} class={state.shown && state.left === w ? "on" : ""} title={`${w[0]!.toUpperCase()}${w.slice(1)} (Alt+${n})`} aria-label={w} onClick={() => show(w)}><Icon name={sign} /><small>{n}</small>{dot && <span class="dot" title="Something waits here" />}</button></>)}</nav>
         {state.shown && <Left />}
         {state.why ? <section class="mid"><p class="pad gone">{state.why}</p></section> : state.start ? <Middle /> : <section class="mid"><p class="pad quiet">Looking at the project…</p></section>}
       </div>
-      <div class="status" role="status">{state.told ? <span class="honey">{state.told}</span> : hints.map((a) => <span key={a.name}><kbd>{a.key}</kbd> {a.name.toLowerCase()}</span>)}<span class="push extra">{dbs.length > 0 && crumb}</span></div>
+      <div class="status"><span class="hints">{hints.map((a) => <button key={a.name} class="hint" onClick={() => a.run()}><kbd>{keyOfAction(a.name)}</kbd> {a.name.toLowerCase()}</button>)}</span><span class="standing" role="status"><Standing /></span></div>
+      <Toast />
       <Overlay />
+      <Menus />
     </div>
   );
 }
@@ -389,13 +436,15 @@ function move(pressed: string): boolean {
     draw();
     return true;
   }
-  if (t.kind === "table") {
-    const g = t.grid;
-    if (step) { g.row = Math.max(0, Math.min(g.rows.length - 1, g.row + step)); g.moved++; }
-    else if (pressed === "Right") g.column = Math.min(g.columns.length - 1, g.column + 1);
-    else if (pressed === "Left") g.column = Math.max(0, g.column - 1);
-    else if (pressed === "Home") g.column = 0;
-    else if (pressed === "End") g.column = g.columns.length - 1;
+  const h = grid();
+  if (h) {
+    const { g, s } = h, wide = pressed.startsWith("Shift+"), plainly = wide ? pressed.slice(6) : pressed, by = steps[plainly] ?? 0, all = shown(g, s), n = all.indexOf(g.column);
+    const to = plainly === "Right" ? n + 1 : plainly === "Left" ? n - 1 : plainly === "Home" ? 0 : plainly === "End" ? all.length - 1 : null;
+    if (by || to !== null) {
+      // With Shift, what is selected grows.
+      if (wide) g.from ??= { row: g.row, column: g.column }; else unselect(g);
+      if (by) { g.row = Math.max(0, Math.min(g.rows.length - 1, g.row + by)); g.moved++; } else g.column = all[Math.max(0, Math.min(all.length - 1, to!))] ?? g.column;
+    } else if (pressed === "Enter" && h.t) h.t.details = !h.t.details;
     else if (pressed === "Tab" && state.shown) state.focus = "left";
     else return false;
     draw();
@@ -406,8 +455,22 @@ function move(pressed: string): boolean {
   return false;
 }
 
+/** What is selected leaves the page as text, with a tab between two cells, as every table program reads it. */
+addEventListener("copy", (e) => {
+  const h = grid(), at = document.activeElement;
+  if (!h || state.focus !== "middle" || !h.g.rows.length || at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || getSelection()?.toString()) return;
+  const c = chosen(h.g, h.s, "text");
+  e.clipboardData?.setData("text/plain", c.text);
+  e.preventDefault();
+  tell(`${c.what} copied`);
+});
+addEventListener("beforeunload", keepNow);
+// After a click, a button doesn't keep the keys. They belong to the table again.
+addEventListener("click", (e) => { if (e.detail > 0 && document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); });
+
 addEventListener("keydown", (e) => {
   const pressed = named(e);
+  if (state.menu) { e.preventDefault(); e.stopPropagation(); if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) menuKey(e); return; }
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
   const done = () => { e.preventDefault(); e.stopPropagation(); };
   if (state.confirm || state.overlay === "production") {
@@ -436,8 +499,10 @@ addEventListener("keydown", (e) => {
     return;
   }
   // In a text field, only keys that can't be typed count.
-  const plainKey = pressed.length === 1 || ["Space", "Shift+Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Tab", "Shift+Tab", "Ctrl+Home", "Ctrl+End", "Delete", "Backspace", "Shift+Enter"].includes(pressed);
+  const plainKey = pressed.length === 1 || ["Space", "Shift+Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Tab", "Shift+Tab", "Ctrl+Home", "Ctrl+End", "Delete", "Backspace", "Shift+Enter", "Ctrl+A", "Cmd+A", "Shift+Left", "Shift+Right", "Shift+Up", "Shift+Down", "Shift+Home", "Shift+End", "Shift+Alt+Left", "Shift+Alt+Right", "Shift+S"].includes(pressed) || (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1);
   if (typing && plainKey) return;
+  // A button that the user has reached with the keyboard is pressed with these.
+  if (e.target instanceof HTMLButtonElement && ["Enter", "Space"].includes(pressed)) return;
   const a = find(pressed);
   // In the window at the left, Enter opens the line, and Space marks nothing.
   if (a && !(state.focus === "left" && ["Enter", "Space"].includes(pressed))) {

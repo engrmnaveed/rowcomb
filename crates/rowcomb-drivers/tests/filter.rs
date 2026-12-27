@@ -37,7 +37,7 @@ fn cells(db: &mut dyn Driver, t: &Table, w: &Window) -> Result<Vec<Vec<String>>,
     let columns = db.rows(t, &Window { limit: 1000, after: vec![], sort: None, ..w.clone() })?.columns;
     let of_documents = ["collection", "view"].contains(&t.kind.as_str()) && t.columns.len() != columns.len();
     let one = |r: Row| {
-        let all = columns.iter().zip(r).map(|(c, v)| (c, v)).filter(|(_, v)| !of_documents || v.is_some());
+        let all = columns.iter().zip(r).filter(|(_, v)| !of_documents || v.is_some());
         all.map(|(c, v)| format!("{c}: {v:?}")).collect()
     };
     Ok(rows.into_iter().map(one).collect())

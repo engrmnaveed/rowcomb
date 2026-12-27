@@ -15,9 +15,10 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **Step 1** | Know which databases a project can reach, and guard them | Done, with one proof still open: [how often the right database is found](measurements.md#finding-a-projects-databases) |
 | **Step 3** | Look, see what changed, roll back, for PostgreSQL | Done |
 | **Step 4** | Servers on other computers | Done |
-| **First release** | People outside the project can try it | 0.1.0. [How it goes out](releasing.md) |
+| **First release** | People outside the project can try it | Done, 0.1.0. [How it goes out](releasing.md) |
 | **Step 5** | MySQL, SQLite and Redis | Done |
 | **Step 6** | Changing data by hand | Done |
+| **A page that is one** | What a page can do and a terminal can't: the mouse, menus, columns as you like them | In work |
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
 | **Steps 7 to 9** | Better questions, more families, moving and comparing | After people have used the first release |
 
@@ -68,7 +69,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 |---|---|---|
 | **R.1** (done, except for a Mac with Apple's processor, which GitHub can't lend us) Packages for macOS, Linux and Windows, and the install script | Installed on fresh systems by GitHub's machines | Maintainer |
 | **R.2** Signing for the Mac, and the check of the name | | Owner |
-| **R.5** (in work) Installing, updating and removing as in Hexcomb, with the short address `16xlabs.com/rowcomb` | Every system in [the list](releasing.md#what-happens-by-itself) | Maintainer, and the 16xLabs server |
+| **R.5** (done) Installing, updating and removing as in Hexcomb, with the short address `16xlabs.com/rowcomb` | Every system in [the list](releasing.md#what-happens-by-itself) | Maintainer, and the 16xLabs server |
 | **R.3** Version 0.1.0 goes out | The install command from the README works on a computer that never had Rowcomb | Owner says yes, maintainer does it |
 | **R.4** Ten developers outside the project use it | They open it on most working days, and look at what changed | Owner and maintainer |
 
@@ -86,6 +87,16 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 |---|---|
 | **6.1** (done) Change cells, add and remove rows, with a look at the change before it is written | Each change can be rolled back |
 | **6.2** (done) Questions that change data, and production locked until the user opens it for one sitting, in their own terminal | An agent can't open it |
+
+## A page that is one
+
+The first page did everything with keys, like a terminal. A page can do more, and the first person who used it missed that at once. The keys all stay.
+
+| Piece | Proof |
+|---|---|
+| **P.1** (done) The table: filters in the database's language, menus with the right mouse button, columns that can be resized, moved, held and hidden, selecting, copying and saving, links to other tables, and everything still there after a reload | [A test](../page/test/mouse.mjs) uses all of it with the mouse, 600 and 1440 pixels wide |
+| **P.2** (next) Finding your way and asking: one search for tables and actions, a light theme to choose, questions with colours and a memory | The same |
+| **P.3** (next) What changed: an overview, rolling back a row where it stands, and what will be written as a table | The same |
 
 ## MongoDB, from step 8
 

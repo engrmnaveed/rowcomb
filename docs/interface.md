@@ -12,7 +12,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb page [--link]` | The same. `--link` only prints a link, which works once | The same |
 | `rowcomb list` | The project's databases with kind, address without password, and label | The same |
 | `rowcomb structure <database> [table]` | Tables, columns, kinds, keys, and about how many rows | The same |
-| `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000 | Refused, unless the user allowed rows |
+| `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000. `--where` takes a condition in the database's language | Refused, unless the user allowed rows |
 | `rowcomb ask <database> "<question>"` | One question that only reads, in SQL, as in `mongosh` or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
@@ -69,6 +69,17 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 
 **Beside a chat there are about 600 pixels,** so one thing shows at a time. A left window covers the middle, details move below the table, a comparison becomes one column with before and now in the same cell, and a table scrolls sideways while its mark and key stay in place.
 
+## The table
+
+- **The filter takes the database's own language:** `kilos > 5 and picker = 2`, `{kind: "Apple"}`, or `cache:*` for the keys of Redis. While you type, it offers columns, and values that are often in them. [It can only read](decisions.md#16-a-filter-is-written-in-the-databases-own-language), like a question. Beside it, a second field finds a text in any column
+- **The right mouse button** opens a menu on a cell, a header, a table, a database and a tab. On a value it writes the filter for you, opens the row that a link points to, or the rows that point here. Each line shows its key, and **Shift+F10** opens the same menu without a mouse
+- **Columns:** drag an edge to resize, double-click it to fit, drag a header to move the column. The menu hides a column, or holds it in place while the others scroll
+- **Selecting:** drag over cells, or over the numbers at the left for whole rows. At the bottom right stand how many, their sum and their average. **Ctrl+C** copies them for a table program, and the menu as CSV, JSON, Markdown or SQL
+- **Saving** writes every row that the filter shows to a file, up to 100,000
+- **A double click** changes a cell
+
+**Everything is still there after a reload:** tabs, filters, questions, and how you have arranged the columns. Rowcomb keeps that on your computer, for each project. Of production, only the arrangement of the columns is kept, and neither tabs nor filters, which can hold somebody's name.
+
 ## The keys
 
 Everything works from the keyboard alone, and the screen shows the keys.
@@ -90,7 +101,11 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Roll back a row, a table, everything | **Ctrl+Alt+Z, Ctrl+Alt+T, Shift+Ctrl+Alt+Z** |
 | Remember this state | **Ctrl+Alt+S** |
 | New question | **Ctrl+Alt+Q** |
-| Filter, sort, refresh, while in a table | **/, S, R** |
+| Filter, find a text, sort, refresh, while in a table | **/, Ctrl+F, S, R** |
+| The menu of what is marked | **Shift+F10** |
+| Select more, select all | **Shift** with the arrows, **Ctrl+A** |
+| Make a column wider, narrower, fit it | **Ctrl+Alt+Right, Ctrl+Alt+Left, Shift+S** |
+| Move a column | **Shift+Alt+Right, Shift+Alt+Left** |
 | Step out | **Esc** |
 
 **With several databases,** a key acts on what is marked: at the left while you are there, and otherwise in the open tab. The question before a roll back always names the database. If nothing is marked, Rowcomb asks you to choose and never takes the first one.

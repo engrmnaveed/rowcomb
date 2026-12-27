@@ -43,7 +43,7 @@ try {
   const press = async (...keys) => { for (const k of keys) await page.keyboard.press(k); };
   const text = () => page.evaluate(() => document.body.innerText);
   const see = (what) => until(what, async () => (await text()).includes(what), text);
-  const columns = () => page.evaluate(() => [...document.querySelectorAll(".mid [role=columnheader]")].map((e) => e.firstChild.textContent));
+  const columns = () => page.evaluate(() => [...document.querySelectorAll(".mid [role=columnheader]")].map((e) => (e.querySelector(".name") ?? e).textContent));
   const cells = () => page.evaluate(() => [...document.querySelectorAll(".row.cur .cell")].map((e) => e.textContent));
 
   await page.goto(link);
@@ -68,7 +68,7 @@ try {
   await press("Control+Home");
   await until("the first document again", async () => (await cells())[0] === "1", text);
   mongo("db.trees.updateOne({_id: 2}, {$set: {'size.height': 99, note: 'cut'}}); db.trees.deleteOne({_id: 3})");
-  await see("~1 −1");
+  await see("~1 changed −1 gone");
   await press("F7", "Enter");
   await see('"height": 99');
   await see("was");

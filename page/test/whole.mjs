@@ -100,16 +100,35 @@ async function walk(p, width, height) {
   await gone("Sorted by");
   await press("/");
   // The page can be drawn again at any moment, because somebody else changes something. That must not take away what is being typed.
-  await page.keyboard.type("2020-01-02");
+  await page.keyboard.type("day = '2020-01-02' and tree > 0");
   await page.evaluate(() => { window.rowcomb.draw(); return new Promise((go) => setTimeout(go, 50)); });
   await press("Enter");
   await until("rows of that day", async () => (await cursor()) === "450", text);
+  await see("Row 1 of 450");
   await press("Escape");
   await until("all rows", async () => (await cursor()) === "1", text);
+  await press("Control+f");
+  await page.keyboard.type("2020-01-02");
+  await press("Enter");
+  await until("rows with that text", async () => (await cursor()) === "450", text);
+  await see("Row 1 of 450");
+  await press("Escape");
+  await until("all rows", async () => (await cursor()) === "1", text);
+  // A condition that is wrong says why, and one can't get out of a filter to change something.
+  for (const [wrong, why] of [["kilo > 5", "kilo"], ["true); delete from harvests; --", "syntax error"]]) {
+    await press("/");
+    await page.keyboard.type(wrong);
+    await press("Enter");
+    await see(why, "about a wrong filter");
+    await until("it is said beside the filter", () => page.evaluate(() => !!document.querySelector(".bar.bad")), text);
+    await fits("a wrong filter");
+    await press("Escape");
+    await until("all rows", async () => !(await page.evaluate(() => !!document.querySelector(".bar.bad"))) && (await cursor()) === "1", text);
+  }
 
   // Somebody else changes something, and nobody presses a key.
   psql(p.name, "update harvests set kilos = 0 where id in (5, 9, 14); delete from harvests where id = 12; insert into harvests values (1000001, 4, '2026-12-26', 6.1, 'Ann')");
-  await see("+1 ~3 −1", "without a key");
+  await see("+1 new ~3 changed −1 gone", "without a key");
   await press("F7", "F7");
   assert.equal(await cursor(), "9");
   await press("Enter");
@@ -182,11 +201,11 @@ async function walk(p, width, height) {
   await press("Tab");
   await page.keyboard.type("Ann O'Neill");
   await press("Enter");
-  await see("1 not written");
+  await see("1 row changed here and not written yet");
   await press("ArrowDown", "F2");
   await page.keyboard.type("nobody will see this");
   await press("Escape", "Delete", "ArrowDown", "ArrowDown", "Control+Alt+n");
-  await see("3 not written");
+  await see("3 rows changed here and not written yet");
   await fits("a table with changes by hand");
   assert.deepEqual([row(1), row(2)], [one, two], "nothing is written yet");
   await press("Control+s");
@@ -196,7 +215,7 @@ async function walk(p, width, height) {
   await fits("the look at the changes");
   await sleep(300);
   await press("Enter");
-  await see("Written.");
+  await see("Written");
   assert.deepEqual([row(1), row(2), row(4)], ["12.5|Ann O'Neill", "", "0.5|NULL"]);
   await press("Control+Alt+Backspace");
   await see("Take back your last change");
@@ -210,7 +229,7 @@ async function walk(p, width, height) {
   await press("Home", "ArrowRight", "ArrowRight", "ArrowRight", "F2");
   await page.keyboard.type("5");
   await press("Enter");
-  await see("1 not written");
+  await see("1 row changed here and not written yet");
   psql(p.name, "update harvests set kilos = 44 where id = 1");
   await press("Control+s");
   await see("Write 1 changed row");
@@ -230,7 +249,7 @@ async function walk(p, width, height) {
   await see("Add a row to harvests");
   await sleep(300);
   await press("Enter");
-  await see("Written.");
+  await see("Written");
   assert.equal(psql(p.name, "select tree, kilos, picker is null from harvests where id = 1000007"), "3|7.5|t");
   await press("Control+Alt+Backspace");
   await see("Take back your last change");
@@ -307,8 +326,14 @@ async function walk(p, width, height) {
   assert.deepEqual(twice, [], "two actions have the same key");
 
   // What was reviewed is still known after a reload, and the page still works without its link.
+  psql(p.name, "update harvests set picker = 'Eve' where id < 4");
   await page.reload();
-  await see("Found in this project");
+  // What was open is there again. The question is one that changes rows, so it mustn't run by itself.
+  await until("the question again", () => page.evaluate(() => document.querySelector("textarea")?.value === "update harvests set picker = 'Dee' where id < 4"), text);
+  await until("the open tabs", () => page.evaluate(() => ["harvests", "Question 1"].every((n) => [...document.querySelectorAll("[role=tab]")].some((t) => t.textContent.includes(n)))), text);
+  await sleep(300);
+  assert.equal(await page.evaluate(() => document.querySelectorAll(".mid .grid").length), 0, "a question was asked again without anybody");
+  assert.equal(psql(p.name, "select count(*) from harvests where picker = 'Eve'"), "3");
   assert.deepEqual(elsewhere, [], "the page loads something from elsewhere");
   assert.deepEqual(faults, []);
   await context.close();

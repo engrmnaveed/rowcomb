@@ -1,12 +1,18 @@
 // The window at the left: databases, changes or the record.
 import type { Db } from "./api";
-import { changesOf, draw, leftItems, loadChanges, loadTables, openTab, openTable, state, time, type Item, type Tab } from "./state";
+import { Icon, kindOfTable } from "./icons";
+import { dragEdge } from "./grid";
+import { look } from "./look";
+import { openMenu } from "./menu";
+import { databaseMenu, tableEntries } from "./menus";
+import { changesOf, draw, keepTabs, leftItems, loadChanges, loadTables, openTab, openTable, state, time, type Item, type Tab } from "./state";
 
 export function openItem(i: Item | undefined) {
   if (!i) return;
   if (i.kind === "db" && i.db) {
     if (state.open.has(i.db)) state.open.delete(i.db);
     else { state.open.add(i.db); if (!Array.isArray(state.tables[i.db])) { delete state.tables[i.db]; void loadTables(i.db); } }
+    keepTabs();
   }
   if (i.kind === "table") return void openTable(i.db!, i.table!);
   if (i.kind === "change") return openTab({ kind: "changes", db: i.db!, table: i.table!, row: 0, wide: null });
@@ -19,8 +25,8 @@ export const Label = ({ d }: { d: Db }) =>
   d.label === "production" ? <span class="lab prod">■ production</span> : d.label === "staging" ? <span class="lab stage">staging</span> : d.label === "development" ? <span class="lab dev">development</span> : d.label ? <span class="lab">local</span> : <span class="lab none">? no label</span>;
 const short: Record<string, string> = { postgresql: "PG", mysql: "MY", sqlite: "SL", redis: "RD", mongodb: "MG", sqlserver: "MS", clickhouse: "CH", unknown: "?" };
 
-export const Count = ({ n, c, g }: { n: number; c: number; g: number }) => (
-  <span class="cnt">{n > 0 && <span class="n">+{n} </span>}{c > 0 && <span class="c">~{c} </span>}{g > 0 && <span class="g">−{g}</span>}</span>
+export const Count = ({ n, c, g, words }: { n: number; c: number; g: number; words?: boolean }) => (
+  <span class="cnt">{n > 0 && <span class="n">+{n.toLocaleString("en")}{words && " new"} </span>}{c > 0 && <span class="c">~{c.toLocaleString("en")}{words && " changed"} </span>}{g > 0 && <span class="g">−{g.toLocaleString("en")}{words && " gone"}</span>}</span>
 );
 const what: Record<string, [string, string]> = {
   stopped: ["■", "Stopped"], asked: ["!", "You were asked"], "let through": ["✓", "Ran after a checkpoint"], checkpoint: ["●", "Checkpoint"], "rolled back": ["✓", "Rolled back"], label: ["◆", "Label"],
@@ -33,13 +39,15 @@ export function Left() {
   const at = Math.min(state.cursor[state.left], items.length - 1);
   const props = (i: Item) => {
     const n = items.indexOf(i);
-    return { role: "treeitem" as const, id: `item-${n}`, "aria-selected": n === at, "data-n": n, onClick: () => { state.cursor[state.left] = n; state.focus = "left"; openItem(i); } };
+    return { role: "treeitem" as const, id: `item-${n}`, "aria-selected": n === at, "data-n": n, onClick: () => { state.cursor[state.left] = n; state.focus = "left"; openItem(i); },
+      onContextMenu: (e: MouseEvent) => { e.preventDefault(); state.cursor[state.left] = n; state.focus = "left"; if (i.db) openMenu(e.clientX, e.clientY, i.table ? tableEntries(i.db, i.table) : databaseMenu(i.db)); } };
   };
   const cls = (i: Item, level: string) => `${level}${items.indexOf(i) === at ? (state.focus === "left" ? " sel" : " sel dim") : ""}`;
   const dbs = state.start?.databases ?? [];
   const title = { databases: "Databases", changes: "Changes", record: "Record" }[state.left];
   return (
-    <aside class="tool" aria-label={title}>
+    <aside class="tool" aria-label={title} style={{ width: state.narrow ? undefined : `${look.left ?? 290}px` }}>
+      {!state.narrow && <span class="handle" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.left ?? 290, 1, (n) => { look.left = Math.max(180, Math.min(innerWidth - 420, n)); })} />}
       <div class="head"><span>{title}</span><kbd>{{ databases: "Alt+1", changes: "Alt+0", record: "Alt+9" }[state.left]}</kbd></div>
       <div class="body tree" role="tree" aria-label={title} aria-activedescendant={`item-${at}`}>
         {state.left === "databases" && (dbs.length === 0 ? <p class="pad quiet">This project's settings lead to no database. Rowcomb reads .env and compose files, and the settings of common frameworks.</p> : !dbs[0]!.added && <div class="grp">Found in this project</div>)}
@@ -48,11 +56,11 @@ export function Left() {
           if (i.kind === "db") {
             const d = dbs.find((d) => d.name === i.db)!;
             const first = d.added && !dbs[dbs.indexOf(d) - 1]?.added;
-            const line = <div {...props(i)} class={cls(i, "l0")} key={d.name} title={d.address} aria-expanded={state.open.has(d.name)}><span class="faint">{state.open.has(d.name) ? "▾" : "▸"}</span><span class="kind">{short[d.kind] ?? "?"}</span><span class="name">{d.name}</span><span class="end"><Label d={d} /></span></div>;
+            const line = <div {...props(i)} class={cls(i, "l0")} key={d.name} title={d.address} aria-expanded={state.open.has(d.name)}><Icon name={state.open.has(d.name) ? "opened" : "open"} /><span class="kind">{short[d.kind] ?? "?"}</span><span class="name">{d.name}</span><span class="end"><Label d={d} /></span></div>;
             return first ? <><div class="grp">Added by you</div>{line}</> : line;
           }
           const c = changesOf(i.db!, i.table!);
-          return <div {...props(i)} class={cls(i, "l2")} key={`${i.db} ${i.table}`}><span class="name">▦ {i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c?.unknown && <span class="honey" title="Too large to copy, so it isn't known what changed">?</span>}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}</span></div>;
+          return <div {...props(i)} class={cls(i, "l2")} key={`${i.db} ${i.table}`}><Icon name={kindOfTable(Array.isArray(state.tables[i.db!]) ? (state.tables[i.db!] as { name: string; kind: string }[]).find((x) => x.name === i.table)?.kind : undefined)} /><span class="name">{i.table}</span><span class="end">{c?.made ? <span class="cnt"><span class="n">new</span></span> : c && <Count n={c.new} c={c.changed} g={c.gone} />}{c?.unknown && <span class="honey" title="Too large to copy, so it isn't known what changed">?</span>}{c && c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>±</span>}</span></div>;
         })}
         {state.left === "changes" && dbs.filter((d) => d.remembers).map((d) => {
           const c = state.changes[d.name];

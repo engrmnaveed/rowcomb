@@ -50,10 +50,13 @@ export function setCell(value: Value) {
 export function removeRow() {
   const h = here();
   if (!h?.row) return;
-  const { g, row } = h, id = JSON.stringify(keyOf(g, row));
-  if (g.edits[id]?.remove) delete g.edits[id];
-  // Every value that is on the screen counts, so nobody removes a row that has changed in the meantime.
-  else g.edits[id] = { key: keyOf(g, row), was: Object.fromEntries(g.columns.map((c, i) => [c, row[i] ?? null])), now: {}, remove: true };
+  const { g } = h, last = g.whole && g.from ? g.from.row : g.row, some = g.rows.slice(Math.min(last, g.row), Math.max(last, g.row) + 1);
+  const ids = some.map((row) => JSON.stringify(keyOf(g, row))), back = ids.every((id) => g.edits[id]?.remove);
+  some.forEach((row, n) => {
+    if (back) delete g.edits[ids[n]!];
+    // Every value that is on the screen counts, so nobody removes a row that has changed in the meantime.
+    else g.edits[ids[n]!] = { key: keyOf(g, row), was: Object.fromEntries(g.columns.map((c, i) => [c, row[i] ?? null])), now: {}, remove: true };
+  });
   draw();
 }
 export function dropEdits() {
@@ -71,7 +74,7 @@ async function send(name: string, table: string, edits: object[], keys: Value[][
   state.last = lost ? null : { db: name, table, since: done.before.id, keys, written: done.written };
   await Promise.all([refreshStart(), loadChanges(name)]);
   for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
-  tell(lost ? "Written" : "Written. Ctrl+Alt+Backspace takes it back");
+  tell("Written", lost ? {} : { action: { name: "Take back", run: takeBack } });
 }
 const first = (name: string, table: string) => (tableOf(name, table)?.too_large ? `${table} is too large to copy, so this can't be taken back.` : FIRST);
 const FIRST = "First takes a checkpoint, so this can be taken back.", SAME = "If somebody has changed one of these rows since you looked, nothing is written.";
@@ -113,7 +116,7 @@ export function writeForm() {
     go: async () => {
       const known = table?.key.every((k) => k in f.values);
       await send(f.db, f.table, [{ what: "add", now: f.values }], known ? [table!.key.map((k) => f.values[k]!)] : []);
-      if (!known) { state.last = null; tell("Written. The database gave it a key of its own. To take it back, look at the changes"); }
+      if (!known) { state.last = null; tell("Written. The database gave it a key of its own. To take it back, look at the changes", { action: { name: "Show changes", run: () => { state.left = "changes"; state.shown = true; state.focus = "left"; draw(); } } }); }
       state.form = null;
     },
   };

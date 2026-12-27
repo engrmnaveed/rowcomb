@@ -40,7 +40,16 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
   if command -v npm >/dev/null; then
     # With the program as people get it, because comparing a million rows takes too long without optimising.
     cargo build --release --locked -p rowcomb
-    (cd page && npx playwright-core install chromium-headless-shell >/dev/null && node test/whole.mjs && node test/several.mjs && node test/documents.mjs)
+    (cd page && npx playwright-core install chromium-headless-shell >/dev/null && node test/whole.mjs)
+    # These have no limits of time to keep, so they can run beside each other.
+    (cd page && {
+      node test/mouse.mjs & mouse=$!
+      node test/several.mjs & several=$!
+      node test/documents.mjs & documents=$!
+      failed=0
+      for test in $mouse $several $documents; do wait "$test" || failed=1; done
+      exit $failed
+    })
   fi
 elif [ -n "${NEEDS_DOCKER:-}" ]; then
   echo "Docker isn't running, and here it has to" >&2

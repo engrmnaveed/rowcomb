@@ -1,9 +1,13 @@
 // Every action with its key. This is data, so another place can bring other keys, and each action can be found without one.
 import {
-  askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, leftItems, load, loadChanges, meant, newQuestion,
-  openTab, openTable, refreshStart, reload, review, reviewTable, runQuestion, state, stricter, tab, takeCheckpoint, tell,
-  type Window3,
+  apply, askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
+  activate, refreshStart, reload, review, reviewTable, runQuestion, sortBy, state, stricter, tab, takeCheckpoint, tell, load, type Window3,
 } from "./state";
+import { moveColumn, setWidth, widthOf } from "./grid";
+import { keep, look } from "./look";
+import { openMenuAt } from "./menu";
+import { cellMenu, databaseMenu, headerMenu, tabMenu, tableEntries } from "./menus";
+import { selectAll, shown, unselect, type Source } from "./select";
 import { canAdd, canChange, dropEdits, hasPending, mayChange, openForm, removeRow, runChange, setCell, startTyping, takeBack, write } from "./edit";
 
 export interface Action {
@@ -66,14 +70,38 @@ export function compare() {
     if (now.kind === "changes" && row) now.row = row;
   } else tell("Nothing has changed in this table since the checkpoint");
 }
-function sort() {
+/** The table or the answer that is on the screen. */
+export function grid(): { t: Extract<ReturnType<typeof tab>, { kind: "table" }> | null; g: import("./state").GridState; s: Source } | null {
   const t = tab();
-  if (t.kind !== "table") return;
-  const g = t.grid, c = g.columns[g.column];
-  if (!c) return;
+  if (t.kind === "table") return { t, g: t.grid, s: { db: t.db, table: t.table } };
+  return t.kind === "question" && t.answer ? { t: null, g: t.answer, s: { db: t.db, table: null } } : null;
+}
+function sort() {
+  const h = grid(), c = h?.g.columns[h.g.column];
+  if (!h || !c) return;
   // Up, down, and back to the key.
-  if (g.sort !== c) { g.sort = c; g.down = false; } else if (!g.down) g.down = true; else { g.sort = null; g.down = false; }
-  void load(t, "start");
+  void sortBy(h.t, h.g, h.g.sort === c && h.g.down ? null : c, h.g.sort === c);
+}
+function column(what: "left" | "right" | "wider" | "narrower" | "fit") {
+  const h = grid();
+  if (!h) return;
+  const { g, s } = h, i = g.column, n = shown(g, s).indexOf(i);
+  if (what === "left" && n > 0) moveColumn(g, s, i, n - 1);
+  if (what === "right") moveColumn(g, s, i, n + 2);
+  if (what === "wider" || what === "narrower") setWidth(g, s, i, widthOf(g, s, i) + (what === "wider" ? 24 : -24));
+  if (what === "fit") setWidth(g, s, i, "fit");
+}
+/** The menu of whatever is marked, for those who don't use a mouse. */
+function menuHere() {
+  if (state.focus === "left" && state.shown) {
+    const i = leftItems()[state.cursor[state.left]], e = document.getElementById(`item-${state.cursor[state.left]}`);
+    if (i?.table && i.db) openMenuAt(e, tableEntries(i.db, i.table), true); else if (i?.db) openMenuAt(e, databaseMenu(i.db), true);
+    return;
+  }
+  const h = grid();
+  if (h && h.g.rows.length) return openMenuAt(document.querySelector(".cell.here:not([data-h])"), cellMenu(h.t, h.g, h.s), true);
+  if (h) return openMenuAt(document.querySelector(".headline .here"), headerMenu(h.t, h.g, h.s, h.g.column), true);
+  openMenuAt(document.querySelector("[role=tab].on"), tabMenu(state.tab), true);
 }
 function details() {
   const t = tab();
@@ -81,14 +109,15 @@ function details() {
 }
 /** Esc always steps out of the innermost thing. */
 export function back() {
-  const t = tab();
+  const t = tab(), g = grid()?.g;
   if (state.confirm) { if (!state.confirm.busy) state.confirm = null; }
   else if (state.overlay) state.overlay = null;
   else if (state.form) state.form = null;
-  else if (t.kind === "table" && t.grid.typing !== null) t.grid.typing = null;
-  else if (t.kind === "table" && t.finding) { t.finding = false; t.grid.typed = t.grid.find; }
+  else if (g && g.typing !== null) g.typing = null;
+  else if (t.kind === "table" && t.finding) { t.finding = false; t.grid.typed = t.grid.find; t.grid.where = t.grid.filter; }
+  else if (g?.from && state.focus === "middle") unselect(g);
   else if (t.kind === "table" && t.details && state.focus === "middle") t.details = false;
-  else if (t.kind === "table" && t.grid.find && state.focus === "middle") { t.grid.find = t.grid.typed = ""; void load(t, "start"); }
+  else if (t.kind === "table" && (t.grid.filter || t.grid.find) && state.focus === "middle") void apply(t, { filter: "", find: "" });
   else if (state.focus === "middle") { state.focus = "left"; state.shown = true; }
   else if (state.narrow && state.tabs.length > 1) { state.shown = false; state.focus = "middle"; }
   draw();
@@ -106,7 +135,8 @@ function refresh() {
   const c = current();
   if (c) void loadChanges(c);
 }
-const goTab = (i: number) => { state.tab = (i + state.tabs.length) % state.tabs.length; state.focus = "middle"; draw(); };
+const goTab = (i: number) => activate((i + state.tabs.length) % state.tabs.length);
+const inGrid = () => !!grid();
 
 export const actions: Action[] = [
   { name: "Databases", key: "Alt+1", letter: "D", menu: "Go to", run: () => show("databases") },
@@ -116,12 +146,19 @@ export const actions: Action[] = [
   { name: "Previous Tab", key: "Alt+Left", letter: "P", menu: "Go to", when: () => state.tabs.length > 1, run: () => goTab(state.tab - 1) },
   { name: "Close Tab", key: "Alt+W", letter: "W", menu: "Go to", when: () => state.tabs.length > 1, run: closeTab },
 
-  { name: "Filter Rows", key: "/", letter: "F", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.finding = true; draw(); } } },
-  { name: "Sort by This Column", key: "S", letter: "S", menu: "Table", when: inTable, run: sort },
+  { name: "Filter Rows", key: "/", letter: "F", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.finding = "where"; draw(); } } },
+  { name: "Find a Text in the Rows", key: "Ctrl+F", also: ["Cmd+F"], menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.finding = "find"; draw(); } } },
+  { name: "Sort by This Column", key: "S", letter: "S", menu: "Table", when: inGrid, run: sort },
   { name: "Whole Row", key: "Enter", letter: "E", menu: "Table", when: () => inTable() && state.focus === "middle", run: details },
+  { name: "Select All Rows", key: "Ctrl+A", also: ["Cmd+A"], menu: "Table", when: () => inGrid() && state.focus === "middle", run: () => selectAll(grid()!.g) },
   { name: "First Row", key: "Ctrl+Home", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") void load(t, "start"); } },
   { name: "Last Row", key: "Ctrl+End", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table" && !t.grid.sort) void load(t, "end"); } },
-  { name: "Hide or Show Gone Rows", key: "G", letter: "G", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.grid.hideGone = !t.grid.hideGone; draw(); } } },
+  { name: "Hide or Show Gone Rows", key: "G", letter: "G", menu: "Table", when: inTable, run: () => { look.noGone = !look.noGone; keep(); draw(); } },
+  { name: "Fit This Column", key: "Shift+S", menu: "Table", when: inGrid, run: () => column("fit") },
+  { name: "Make This Column Wider", key: "Ctrl+Alt+Right", menu: "Table", when: inGrid, run: () => column("wider") },
+  { name: "Make This Column Narrower", key: "Ctrl+Alt+Left", menu: "Table", when: inGrid, run: () => column("narrower") },
+  { name: "Move This Column Right", key: "Shift+Alt+Right", menu: "Table", when: inGrid, run: () => column("right") },
+  { name: "Move This Column Left", key: "Shift+Alt+Left", menu: "Table", when: inGrid, run: () => column("left") },
   { name: "Structure of This Table", key: "Ctrl+B", letter: "B", menu: "Table", when: () => "table" in tab() || state.left === "databases", run: structure },
   { name: "Refresh", key: "R", letter: "L", menu: "Table", run: refresh },
 
@@ -151,6 +188,7 @@ export const actions: Action[] = [
 
   { name: "Call It Production", key: "P", menu: "Database", when: () => state.focus === "left" && state.left === "databases" && leftItems()[state.cursor.databases]?.kind === "db", run: () => { const i = leftItems()[state.cursor.databases]; if (i?.db) void stricter(i.db); } },
 
+  { name: "Menu of What Is Marked", key: "Shift+F10", also: ["ContextMenu"], menu: "Page", run: menuHere },
   { name: "Menu", key: "F10", menu: "Page", run: () => { state.overlay = "menu"; state.overlayCursor = 0; state.overlayText = ""; draw(); } },
   { name: "Find Any Action", key: "Ctrl+Shift+A", also: ["Cmd+Shift+A"], letter: "A", menu: "Page", run: () => { state.overlay = "find"; state.overlayCursor = 0; state.overlayText = ""; draw(); } },
   { name: "Navigate", key: "Ctrl+.", also: ["Cmd+."], menu: "Page", run: () => { state.overlay = "navigate"; draw(); } },

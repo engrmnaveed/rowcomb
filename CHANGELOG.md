@@ -2,6 +2,14 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **The table is a real one now.** Drag the edge of a column to resize it, drag its header to move it, hide columns, or hold them in place. Select cells or rows and copy them as text, CSV, JSON, Markdown or SQL, with their sum at the bottom. Save all rows of a filter to a file
+- **Filter in the language of your database,** `kilos > 5 and picker = 2` or `{kind: "Apple"}`, with columns and values offered while you type. `rowcomb rows` takes the same with `--where`
+- **The right mouse button** opens a menu everywhere, which also shows the keys. From a value you filter by it, or go to the row that it points to and back
+- **A reload keeps everything:** tabs, filters, questions and how the columns are arranged. Tabs have a cross, a menu, and can be moved
+- **Light,** if your system is
+
 ## 0.1.1
 
 - **Installing is one short command,** `curl -fsSL https://16xlabs.com/rowcomb | sh`, or `irm https://16xlabs.com/rowcomb.ps1 | iex` in PowerShell. It shows what it does and sets the PATH. The same command updates, and with `--uninstall` it removes everything but your own data. [The install guide](docs/installing.md)
