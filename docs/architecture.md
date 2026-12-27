@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 27, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, Redis and Valkey. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 27, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, MongoDB, Redis and Valkey. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -28,7 +28,7 @@ flowchart TD
     GUARD --> REACH
     MEMORY --> DRIVERS
     APP --> DRIVERS["drivers<br/>one per family, behind one small set of questions"]
-    DRIVERS -. pipes .-> PARTS["downloaded parts<br/>MongoDB, SQL Server, DuckDB, ClickHouse"]
+    DRIVERS -. pipes .-> PARTS["downloaded parts<br/>SQL Server, DuckDB, ClickHouse"]
 ```
 
 Each part becomes a crate named `rowcomb-<part>` when its first code is written, not before.
@@ -157,6 +157,23 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Times of the type `timestamp` are shown in UTC** in tables and changes, and as the server likes in the answer to a question
 - **Not covered:** rights, partitions as something of their own, MariaDB's sequences, and tables without a key can only be rolled back as a whole
 
+### MongoDB
+
+- **A collection is a table with two columns for the memory:** the `_id`, and everything else as one text. A new field is then no change of structure. On the page and in answers, each field is a column of its own, and one that a document doesn't have is shown as "no field", because `null` is a value
+- **Every value comes back exactly,** also the difference between `5`, `5.0` and a long 5, the order of fields, and bytes that no program should have written. The text is MongoDB's own Extended JSON. What has no form there is kept as its bytes, under `$bson`
+- **Reading only:** Rowcomb reads a question as `mongosh` would, and builds the command itself: `find`, `count`, `distinct` or `aggregate`. The first three can't write. In a pipeline only the last stage can write, and Rowcomb always puts one of its own behind it, so the server refuses the others. [A test](../crates/rowcomb-drivers/tests/mongo.rs) tries 38 ways past it. Code of a question, as in `$where`, runs on the server, where it can't reach the database, and for 30 seconds at most
+- **A replica set, also one of a single server,** can show everything as it was at one moment and take back several documents in one step. **A server that runs alone can do neither.** There a document is only written over if it is still what was compared, and Rowcomb says before it starts that a failure on the way leaves the roll back half done
+- **A collection is never emptied.** If all of it has to come back, it is built beside the old one, compared with the checkpoint, and only then takes the place of the old one in one step. So for that moment there is twice as much of it
+- **Nobody's write is lost.** Before that last step the old collection is compared once more, and meanwhile it refuses what others write, with a rule that no document can keep. MongoDB has no lock for this. A user who may only read and write can't make rules, and then a write in the few milliseconds between is lost
+- **More than 10,000 documents of one collection,** or more than a server takes in one step, come back in this way as well
+- **Structure:** options, rules for documents, indexes and views come back. Their change is final at once, as in MySQL
+- **What changed** is found by reading everything, because the server doesn't tell which documents are new
+- **What a person sees** is what they typed into `mongosh`, but numbers keep their kind when a cell is changed: a double that becomes 6 stays a double
+- **Without encryption** nothing goes to another computer. MongoDB speaks either way on a port and doesn't say which, so Rowcomb begins with encryption there, whatever the address says
+- **Documents that an index removes after some time** aren't missing. One that ends within ten seconds counts as gone, before and afterwards
+- **Not covered:** time series, which can be looked at and aren't kept. A checkpoint says so, and so does a roll back if one is gone. Users, rights and stored functions. Addresses that begin with `mongodb+srv` or name several servers
+- **Tried with** 4.4, 6.0 and 8.0, alone and as a replica set of one server. Before 4.2 it can't be opened
+
 ### Redis and Valkey
 
 - **All keys of a database are one table,** called `keys`, with the columns `key`, `kind`, `expires` and `value`. A value is written as in JSON. Streams, and kinds that a module adds, are kept as the bytes in which the server hands them over
@@ -191,7 +208,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **A value that doesn't fit is refused,** and never cut off
 - **A statement gets a connection of its own,** because it can leave it in another database or with other settings
 - **Links and triggers work as they do for everybody.** Only a roll back switches them off
-- **What can't be tried:** Redis commands, changes of structure in MySQL and MariaDB, and every statement in a database there that has a table of an old kind such as MyISAM, because those write at once. Trying a statement can move a counter on, and functions that reach out of the database do so
+- **What can't be tried:** Redis commands, commands of MongoDB that aren't about counted documents, changes of structure in MySQL and MariaDB, and every statement in a database there that has a table of an old kind such as MyISAM, because those write at once. Trying a statement can move a counter on, and functions that reach out of the database do so
 - **Staging and production are never changed from the page,** because an agent may be able to press its buttons. `rowcomb change <database>` opens a sitting in the user's own terminal: it begins with typing the name of the database, asks before each statement, and ends with an empty line. The guard refuses that command when an agent runs it
 
 [A test](../crates/rowcomb-app/tests/change.rs) does this in every family of databases.
@@ -224,7 +241,7 @@ These are targets, except where a measurement is named. Each gets a test with th
 
 | What | Limit | Test |
 |---|---|---|
-| The program, with the four built-in families and the page | 30 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
+| The program, with the five built-in families and the page | 30 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
 | Memory of the page's server | 50 MB | [Yes](../page/test/whole.mjs), after work with a million rows |
 | Memory with a table of 10 million rows open | 100 MB | [Measured](measurements.md) |
 | From Enter to the first rows of a local table | 1 second | [Yes](../page/test/whole.mjs), with a million rows |

@@ -35,8 +35,9 @@ They come by family, because most products speak one of a few languages.
 | **Built in** | PostgreSQL | CockroachDB, Neon, Supabase and others |
 | | MySQL and MariaDB | TiDB, PlanetScale |
 | | SQLite | |
+| | MongoDB | |
 | | Redis | Valkey, Garnet |
-| **Downloaded when needed** | MongoDB, SQL Server | |
+| **Downloaded when needed** | SQL Server | |
 | | DuckDB, ClickHouse | |
 | **Later, if people ask** | Oracle, Elasticsearch, DynamoDB, Cassandra, Snowflake, BigQuery | |
 
@@ -57,7 +58,7 @@ Each step must prove something before the next one is built on it. If it doesn't
 | **5. MySQL, SQLite and Redis** | The other built-in families | The core isn't shaped by PostgreSQL, and a key fits beside a table | A family needs a core of its own |
 | **6. Changing by hand** | Cells, rows and questions that change data, each after a checkpoint | Every change by hand can be rolled back | |
 | **7. Questions grown up** | Names offered while typing, plans, saved questions | | |
-| **8. More families** | MongoDB, SQL Server, DuckDB, ClickHouse | A document fits beside a table without becoming one | |
+| **8. More families** | MongoDB, which is built. SQL Server, DuckDB, ClickHouse | A document fits beside a table without becoming one | |
 | **9. Moving and comparing** | Import and export, comparing two databases, changing structure | | |
 
 Steps 1 to 4 are the first version. What steps 7 and 9 must prove gets written down before they start.

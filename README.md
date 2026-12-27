@@ -4,7 +4,7 @@
 
 **Your coding agent has just worked on your database. What did it change?** Rowcomb shows you row by row, and puts back what shouldn't have happened.
 
-It is a light database application: one program of 9 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey.**
+It is a light database application: one program of 10 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey.**
 
 [Install](#install) · [First steps](#first-steps) · [Add it to your agent](docs/beside-your-agent.md) · [What it can't do](#good-to-know)
 
@@ -40,7 +40,7 @@ On your own computer the same command runs, and Rowcomb takes a checkpoint first
 ## Look, ask and change
 
 - **Look:** a table with ten million rows opens [in less than a tenth of a second](docs/measurements.md#a-large-table-on-the-page). Filter, sort, and follow every action by keyboard
-- **Ask:** in SQL, or with a command of Redis. The database itself makes sure that a question can only read
+- **Ask:** in SQL, in MongoDB's own language, or with a command of Redis. A question can only read, whatever it says
 - **Change:** cells, rows and statements, after you have seen how many rows it is about
 - **For agents too:** they get the same answers from commands, without ever holding a password. They see no rows of production unless you allow it
 
@@ -118,7 +118,7 @@ rowcomb rollback orchard_dev harvests
 - **It is private.** No account, no usage tracking, and no AI of its own. Nothing leaves your computer, and checkpoints lie in a folder that only you can read
 - **It is a seat belt, not a wall.** The guard follows ordinary commands. It can't see what a program does inside of itself, and somebody who tries can get past it. [All limits](docs/architecture.md#what-it-cant-do)
 - **Checkpoints are copies.** 1 GB took about 3 seconds to copy and 10 to put back, [on a fast Mac](docs/measurements.md#checkpoints-by-copying). A table above 1 GB is only copied if you ask for it
-- **On another computer,** a database is reached through encryption with a certificate that is checked, or through your own `ssh`. Passwords stay in the system's keychain
+- **On another computer,** a database is reached through encryption with a certificate that is checked, or through your own `ssh`. Passwords stay in the system's keychain. Addresses that begin with `mongodb+srv` can't be opened yet
 - **The packages aren't signed yet.** The install scripts work. macOS refuses a package that you download with a browser
 - **It doesn't find every database.** Among public projects it found the right ones in about 8 of 10. You can add one with `rowcomb connect`
 

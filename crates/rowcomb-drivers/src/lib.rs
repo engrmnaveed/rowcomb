@@ -4,6 +4,7 @@
 //! the database itself, not by a look at the text.
 pub mod edit;
 pub mod lines;
+pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod redis;
@@ -114,7 +115,7 @@ pub struct Window {
 impl Table {
     /// Whether its rows can be remembered. A view holds none of its own.
     pub fn holds_rows(&self) -> bool {
-        ["table", "keys"].contains(&self.kind.as_str())
+        ["table", "keys", "collection"].contains(&self.kind.as_str())
     }
     /// The columns whose values are kept: all but those that the database works out itself.
     pub fn kept(&self) -> Vec<&Column> {
@@ -215,8 +216,8 @@ pub trait Keep {
         false
     }
     /// What a person has to know before a roll back begins, if it can't be done in one step. `structure` means that more than rows differ,
-    /// and `tables` are those that differ.
-    fn caveat(&mut self, _structure: bool, _tables: &[String]) -> Result<Option<String>> {
+    /// `tables` are those that differ, and `rows` is how many rows do.
+    fn caveat(&mut self, _structure: bool, _tables: &[String], _rows: u64) -> Result<Option<String>> {
         Ok(None)
     }
     /// Whether something is final already, although `finish` hasn't come yet. Then nobody may say that nothing was done.
@@ -256,6 +257,10 @@ pub trait Driver: Keep + Send {
     fn pulse(&mut self) -> Result<String>;
     /// Whether this connection is of no use any more.
     fn is_closed(&self) -> bool;
+    /// Fills in what is only known after a look at some rows, for databases whose tables have no fixed columns. Only for showing it.
+    fn describe(&mut self, _tables: &mut [Table]) -> Result<()> {
+        Ok(())
+    }
     /// Lets go of what others may need, until the next use.
     fn let_go(&mut self) {}
 }

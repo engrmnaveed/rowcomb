@@ -6,7 +6,7 @@ What people notice, version by version. Everything else is in the pull requests.
 
 The first version.
 
-- **Look and ask:** PostgreSQL, MySQL, MariaDB, SQLite, Redis and Valkey, on a local page and as commands. Questions can only read
+- **Look and ask:** PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey, on a local page and as commands. Questions can only read
 - **Remember:** checkpoints of local and development databases, what is new, changed or gone since then, and rolling back a row, a table or everything
 - **Guard:** plugins for Claude Code and Codex stop commands that would destroy data in production, and take a checkpoint before those that destroy data on your own computer
 - **Other computers:** certificates that are checked, tunnels through your own `ssh`, passwords in the system's keychain
@@ -18,4 +18,5 @@ The first version.
 - The packages aren't signed yet, neither for macOS nor for Windows. The install scripts work. A package that was downloaded with a browser is refused by macOS, and Windows may warn
 - After an update, macOS asks again whether Rowcomb may use its passwords in the keychain
 - The guard is a seat belt, not a wall. It follows ordinary commands, and somebody who tries can get past it
+- MongoDB: addresses that begin with `mongodb+srv` or name several servers can't be opened yet
 - Not tried yet: Firefox and Safari, databases at hosting companies, older versions of the servers, and the keychain on Linux

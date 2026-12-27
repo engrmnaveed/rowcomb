@@ -1,0 +1,1237 @@
+//! MongoDB.
+//!
+//! A collection is a table with two columns for the memory: `_id`, and `document` with everything else as exact text. So the memory works
+//! without knowing about documents, and a new field is no change of structure. People see the fields instead, each in a column of its own.
+//!
+//! What only reads is built here, never passed on: `find`, `count` and `distinct` can't write by their nature. A pipeline can, but only with
+//! its last stage, and Rowcomb always puts one of its own behind it. Then the server refuses the others.
+mod bson;
+mod login;
+mod memory;
+mod text;
+
+use crate::{Do, Driver, Edit, Keep as _, Refused, Result, Rows, Run, Table, Way, Window, edit, wire::Need, wire::Wire};
+use bson::{Bson, Doc, at};
+use rowcomb_reach::address::Address;
+use std::{
+    collections::{HashMap, HashSet},
+    io::{BufReader, Read as _, Write as _},
+    time::{Duration, Instant},
+};
+pub use text::Call;
+use text::{cell, uncell};
+
+/// More of a value isn't shown in a table.
+const LONG: usize = 20_000;
+/// How long an answer may take while something is written. The server goes on with it, whether we wait or not.
+const LONG_WORK: Duration = Duration::from_secs(600);
+const STRANGE: &str = "The server answers in a way that Rowcomb doesn't know";
+/// A little less than the server takes at once.
+const MOST: usize = 12 << 20;
+
+pub struct Mongo {
+    wire: BufReader<Wire>,
+    broken: bool,
+    count: i32,
+    db: String,
+    /// It belongs to a group of servers, also if it is alone in it. Only then several writes can be one step.
+    set: bool,
+    /// The number by which servers tell what they can do. 13 is version 5.0, and 17 is 7.0.
+    level: i64,
+    /// The one moment that everything is read from, if the server can do that.
+    moment: Option<Moment>,
+    /// A step that has begun: its session, its number, and whether the server knows of it yet.
+    step: Option<([u8; 16], i64, bool)>,
+    steps: i64,
+    half: bool,
+    /// Collections of a fixed size. Before version 8, a server can't read them as they were at one moment, and never inside of a step.
+    capped: HashSet<String>,
+    /// Collections with rules for their documents, and those that compare text in a way of their own.
+    ruled: HashSet<String>,
+    collated: HashSet<String>,
+    /// Which documents remove themselves: the field with a time, and how many milliseconds later. For each collection, and for the one that
+    /// was read last.
+    ends: HashMap<String, Vec<(String, i64)>>,
+    reading: Vec<(String, i64)>,
+    /// What time it is on the server.
+    clock: i64,
+    /// Everything that was written up to here has to be seen, also what only one server of the group knows yet.
+    after: Option<Bson>,
+    /// How many documents the comparison has found in collections that it didn't read.
+    counted: HashMap<String, u64>,
+    /// While something is rolled back that isn't one step: a short name of each document, as it was compared.
+    seen: Option<HashMap<String, HashMap<u64, u64>>>,
+    /// How long a question may take.
+    pub patience: Duration,
+}
+enum Moment {
+    /// The first answer will name it.
+    Open,
+    At(Bson),
+}
+
+/// Builds a document: `fields!("find" => name, "limit" => 5)`.
+macro_rules! fields {
+    () => { $crate::mongo::bson::Doc::new() };
+    ($($k:expr => $v:expr),+ $(,)?) => { vec![$(($k.to_string(), $crate::mongo::bson::Bson::from($v))),+] };
+}
+use fields;
+fn list<T: Into<Bson>, const N: usize>(all: [T; N]) -> Bson {
+    Bson::List(all.into_iter().map(Into::into).collect())
+}
+impl From<&str> for Bson {
+    fn from(t: &str) -> Bson {
+        Bson::text(t)
+    }
+}
+impl From<i32> for Bson {
+    fn from(n: i32) -> Bson {
+        Bson::Int(n)
+    }
+}
+impl From<bool> for Bson {
+    fn from(b: bool) -> Bson {
+        Bson::Bool(b)
+    }
+}
+impl From<Doc> for Bson {
+    fn from(d: Doc) -> Bson {
+        Bson::Doc(d)
+    }
+}
+impl From<Vec<Bson>> for Bson {
+    fn from(l: Vec<Bson>) -> Bson {
+        Bson::List(l)
+    }
+}
+impl From<Duration> for Bson {
+    fn from(d: Duration) -> Bson {
+        Bson::Long(d.as_millis().max(1) as i64)
+    }
+}
+
+/// An error of the server, with its number, so that we can tell them apart. People don't see the number.
+fn code(e: &str) -> Option<i64> {
+    e.rsplit_once(" (code ")?.1.strip_suffix(')')?.parse().ok()
+}
+fn told(e: String) -> String {
+    match e.rsplit_once(" (code ") {
+        Some((why, n)) if n.trim_end_matches(')').parse::<i64>().is_ok() => why.to_string(),
+        _ => e,
+    }
+}
+
+impl Mongo {
+    pub fn connect(address: &Address, way: &Way) -> Result<Mongo> {
+        let whole = address.whole.reveal();
+        let host = whole.split_once("://").map_or("", |w| w.1).split(['/', '?']).next().unwrap_or("");
+        let host = host.rsplit('@').next().unwrap_or("");
+        if whole.starts_with("mongodb+srv:") {
+            return Err("Addresses with mongodb+srv can't be opened yet. Your provider also shows one that begins with mongodb:// and names a server".into());
+        }
+        if host.contains(',') {
+            return Err("It names several servers, and Rowcomb can't choose yet. Name the one that is written to".into());
+        }
+        let asked = |n: &str| ["tls", "ssl"].contains(&n);
+        let query = whole.split_once('?').map_or("", |q| q.1);
+        let pairs: Vec<(String, String)> =
+            query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect();
+        let wants = pairs.iter().find(|(k, _)| asked(k)).map(|(_, v)| v == "true");
+        if let Some((_, how)) = pairs.iter().find(|(k, v)| k == "authmechanism" && !v.starts_with("SCRAM")) {
+            return Err(format!("Rowcomb can't log in with {how} yet, only with a name and a password"));
+        }
+        let (mut wire, need) = Wire::open(address, way, &["/tmp/mongodb-27017.sock"])?;
+        wire.patience(Some(Duration::from_secs(15)));
+        // The server speaks either way on this port, and never both. So there is no asking whether it offers encryption.
+        if wants == Some(true) || need == Need::Yes {
+            // On this computer, any certificate is better than none.
+            let own = if need == Need::No { Way { safe: true, ..way.clone() } } else { way.clone() };
+            let roots = address.setting("tlsCAFile").or_else(|| address.setting("ssl_ca_certs"));
+            if let Err(why) = wire.secure(address, &own, roots.as_deref()) {
+                let named = way.refused.lock().is_ok_and(|r| matches!(*r, Some(Refused::Certificate { .. })));
+                return Err(if wants != Some(true) && !named { Wire::is_open(way) } else { why });
+            }
+        }
+        let mut m = Mongo {
+            wire: BufReader::with_capacity(256 << 10, wire),
+            broken: false,
+            count: 0,
+            db: if address.database.is_empty() { "test".into() } else { address.database.clone() },
+            set: false,
+            level: 0,
+            moment: None,
+            step: None,
+            steps: 0,
+            half: false,
+            capped: HashSet::new(),
+            ruled: HashSet::new(),
+            collated: HashSet::new(),
+            ends: HashMap::new(),
+            reading: vec![],
+            clock: 0,
+            after: None,
+            counted: HashMap::new(),
+            seen: None,
+            patience: Duration::from_secs(30),
+        };
+        let (user, password) = address.login();
+        let password = password.or_else(|| way.password.clone());
+        // Users belong to the database that the address itself names, and otherwise to `admin`.
+        let path = whole.split_once("://").and_then(|w| w.1.split('?').next()?.split_once('/')).map_or("", |p| p.1);
+        let from = address.setting("authSource").unwrap_or_else(|| if path.is_empty() { "admin".into() } else { address.database.clone() });
+        let who = user.as_deref().map(|u| format!("{from}.{u}"));
+        let mut hello = fields!("hello" => 1, "client" => fields!(
+            "application" => fields!("name" => "rowcomb"),
+            "driver" => fields!("name" => "rowcomb", "version" => env!("CARGO_PKG_VERSION")),
+            "os" => fields!("type" => std::env::consts::OS)
+        ));
+        if let Some(who) = &who {
+            hello.push(("saslSupportedMechs".into(), Bson::text(who)));
+        }
+        let about = m.send("admin", hello).map_err(told).map_err(|e| {
+            if wants != Some(true) && e.contains("connection to the server broke") {
+                format!("{e}. It may want encryption: add ?tls=true to the address")
+            } else {
+                e
+            }
+        })?;
+        m.level = at(&about, "maxWireVersion").and_then(Bson::number).unwrap_or(0);
+        if m.level < 8 {
+            return Err("Rowcomb needs MongoDB 4.2 or a newer one".into());
+        }
+        m.set = at(&about, "setName").is_some() || at(&about, "msg").and_then(Bson::str) == Some("isdbgrid");
+        if at(&about, "arbiterOnly") == Some(&Bson::Bool(true)) {
+            return Err("This server only votes and holds no data".into());
+        }
+        if let (Some(u), Some(p)) = (&user, &password) {
+            // `admin` is where users usually are. Only an address that names another place gets exactly that.
+            let known = at(&about, "saslSupportedMechs");
+            if let Err(why) = m.login(&from, u, p.reveal(), known) {
+                if address.setting("authSource").is_some() || from == "admin" || m.broken {
+                    return Err(why);
+                }
+                m.login("admin", u, p.reveal(), None)
+                    .map_err(|_| format!("{why}. If the user belongs to another database, say so in the address with ?authSource=admin"))?;
+            }
+        }
+        // Whoever isn't logged in hears it here, and not at some later question.
+        match m.run(fields!("listCollections" => 1, "nameOnly" => true, "authorizedCollections" => true)) {
+            Err(e) if code(&e) == Some(13) && password.is_none() => return Err("It needs a password".into()),
+            Err(e) => return Err(told(e)),
+            Ok(_) => {}
+        }
+        m.wire.get_ref().patience(Some(LONG_WORK));
+        Ok(m)
+    }
+
+    fn send_many(&mut self, all: Vec<(&str, Doc)>) -> Result<Vec<Doc>> {
+        let doc = |b: Vec<u8>| if let Ok(Bson::Doc(d)) = bson::read(&b) { Ok(d) } else { Err(STRANGE.into()) };
+        self.send_bytes(all)?.into_iter().map(doc).collect()
+    }
+    /// Sends several commands at once and reads as many answers. An answer can be an error of its own.
+    fn send_bytes(&mut self, all: Vec<(&str, Doc)>) -> Result<Vec<Vec<u8>>> {
+        let many = all.len();
+        let mut out = vec![];
+        for (db, mut command) in all {
+            command.push(("$db".into(), Bson::text(db)));
+            self.count = self.count.wrapping_add(1);
+            let from = out.len();
+            out.extend_from_slice(&[0; 4]);
+            for n in [self.count, 0, 2013, 0] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            out.push(0);
+            bson::write(&command, &mut out);
+            let long = (out.len() - from) as i32;
+            out[from..from + 4].copy_from_slice(&long.to_le_bytes());
+        }
+        // Whatever goes wrong in between, nobody would know any more which answer belongs to what.
+        self.broken = true;
+        let lost = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                "The server doesn't answer any more, and it may still be at work on this. Look at what is there before you go on"
+                    .to_string()
+            }
+            std::io::ErrorKind::UnexpectedEof => "The connection to the server broke".into(),
+            _ => format!("The connection to the server broke: {e}"),
+        };
+        let to = self.wire.get_mut();
+        to.write_all(&out).and_then(|()| to.flush()).map_err(lost)?;
+        drop(out);
+        let first = self.count.wrapping_sub(many as i32);
+        let mut answers = Vec::with_capacity(many);
+        for i in 0..many {
+            let mut head = [0; 20];
+            self.wire.read_exact(&mut head).map_err(lost)?;
+            let n = |i: usize| i32::from_le_bytes(head[i..i + 4].try_into().unwrap());
+            let long = usize::try_from(n(0)).ok().filter(|l| (26..=64 << 20).contains(l)).ok_or(STRANGE)?;
+            if n(12) != 2013 || n(8) != first.wrapping_add(i as i32 + 1) || n(16) & !1 != 0 {
+                return Err(STRANGE.into());
+            }
+            // One more says that a single document follows.
+            self.wire.read_exact(&mut [0]).map_err(lost)?;
+            let mut body = vec![0; long - 21];
+            self.wire.read_exact(&mut body).map_err(lost)?;
+            answers.push(body);
+        }
+        self.broken = false;
+        Ok(answers)
+    }
+    fn send_all(&mut self, all: Vec<(&str, Doc)>) -> Result<Vec<Result<Doc>>> {
+        Ok(self.send_many(all)?.into_iter().map(good).collect())
+    }
+    /// The answer as it is, also if some of several writes were refused.
+    fn send_raw(&mut self, db: &str, command: Doc) -> Result<Doc> {
+        let d = self.send_many(vec![(db, command)])?.pop().unwrap_or_default();
+        if at(&d, "ok").and_then(Bson::number) == Some(1) { Ok(d) } else { good(d) }
+    }
+    fn send(&mut self, db: &str, command: Doc) -> Result<Doc> {
+        self.send_all(vec![(db, command)])?.pop().unwrap_or(Err("There is no answer".into()))
+    }
+    fn run(&mut self, command: Doc) -> Result<Doc> {
+        self.send(&self.db.clone(), command)
+    }
+
+    /// Reads documents, and takes them one after the other until `take` says that it is enough.
+    fn documents(&mut self, command: Doc, take: &mut dyn FnMut(Bson) -> Result<bool>) -> Result<()> {
+        self.raw_documents(command, &mut |b| take(bson::read(b).map_err(|_| STRANGE)?))
+    }
+    /// The same with the bytes of each document.
+    fn raw_documents(&mut self, command: Doc, take: &mut dyn FnMut(&[u8]) -> Result<bool>) -> Result<()> {
+        if (self.step.is_some() || self.moment.is_some()) && command[0].1.str().is_some_and(|n| self.capped.contains(n)) {
+            let held = (self.step.take(), self.moment.take());
+            let done = self.read_on(command, take);
+            (self.step, self.moment) = held;
+            return done;
+        }
+        self.read_on(command, take)
+    }
+    fn read_on(&mut self, mut command: Doc, take: &mut dyn FnMut(&[u8]) -> Result<bool>) -> Result<()> {
+        if self.step.is_some() {
+            self.within(&mut command);
+        } else {
+            if let Some(m) = &self.moment {
+                let mut level = fields!("level" => "snapshot");
+                if let Moment::At(t) = m {
+                    level.push(("atClusterTime".into(), t.clone()));
+                }
+                command.push(("readConcern".into(), level.into()));
+            }
+            // Whoever names one server wants to look at this one, also if another one is written to.
+            command.push(("$readPreference".into(), fields!("mode" => "primaryPreferred").into()));
+        }
+        let db = self.db.clone();
+        let mut empty = 0;
+        loop {
+            let body = self.send_bytes(vec![(&db, command)])?.pop().unwrap_or_default();
+            let all = bson::parts(&body).map_err(|_| STRANGE)?;
+            let Some(cursor) = all.iter().find(|p| p.name == b"cursor") else {
+                let Ok(Bson::Doc(d)) = bson::read(&body) else { return Err(STRANGE.into()) };
+                return Err(good(d).err().unwrap_or("The server sends no documents".into()));
+            };
+            let (mut id, mut name, mut some) = (0, String::new(), vec![]);
+            for p in bson::parts(cursor.value).map_err(|_| STRANGE)? {
+                match p.name {
+                    b"firstBatch" | b"nextBatch" => some = bson::parts(p.value).map_err(|_| STRANGE)?,
+                    b"id" => id = p.read().ok().and_then(|v| v.number()).unwrap_or(0),
+                    b"ns" => name = p.read().ok().and_then(|v| Some(v.str()?.split_once('.')?.1.to_string())).unwrap_or_default(),
+                    b"atClusterTime" if matches!(self.moment, Some(Moment::Open)) => {
+                        self.moment = Some(Moment::At(p.read().map_err(|_| STRANGE)?));
+                    }
+                    _ => {}
+                }
+            }
+            empty = if some.is_empty() { empty + 1 } else { 0 };
+            if empty > 1000 {
+                return Err(STRANGE.into());
+            }
+            let mut enough = Ok(false);
+            for d in some.iter().filter(|p| p.kind == 3) {
+                enough = take(d.value);
+                if !matches!(enough, Ok(false)) {
+                    break;
+                }
+            }
+            if id == 0 {
+                return enough.map(|_| ());
+            }
+            if !matches!(enough, Ok(false)) {
+                // If the server has let go of it already, that is as good.
+                let _ = self.run(fields!("killCursors" => name.as_str(), "cursors" => vec![Bson::Long(id)]));
+                return enough.map(|_| ());
+            }
+            command = fields!("getMore" => Bson::Long(id), "collection" => name.as_str());
+            if self.step.is_some() {
+                self.within(&mut command);
+            }
+        }
+    }
+    fn all_documents(&mut self, command: Doc) -> Result<Vec<Bson>> {
+        let mut all = vec![];
+        self.documents(command, &mut |d| {
+            all.push(d);
+            Ok(false)
+        })?;
+        Ok(all)
+    }
+
+    /// Writes, and says how many documents it was about.
+    fn write(&mut self, mut command: Doc) -> Result<u64> {
+        if self.step.is_some() {
+            self.within(&mut command);
+        }
+        let said = self.run(command)?;
+        Ok(at(&said, "n").and_then(Bson::number).unwrap_or(0) as u64)
+    }
+
+    /// Makes a command a part of the step that has begun.
+    fn within(&mut self, command: &mut Doc) {
+        let Some((session, number, known)) = &mut self.step else { return };
+        command.push(("lsid".into(), fields!("id" => Bson::Binary(4, session.to_vec())).into()));
+        command.push(("txnNumber".into(), Bson::Long(*number)));
+        if !*known {
+            command.push(("startTransaction".into(), true.into()));
+            let mut level = fields!("level" => "snapshot");
+            if let Some(t) = &self.after {
+                level.push(("afterClusterTime".into(), t.clone()));
+            }
+            command.push(("readConcern".into(), level.into()));
+        }
+        command.push(("autocommit".into(), false.into()));
+        *known = true;
+    }
+    /// The time of the server, and the last thing that was written there. What is read later has to hold it.
+    fn look_at_the_clock(&mut self) -> Result<()> {
+        let said = self.send("admin", fields!("hello" => 1)).map_err(told)?;
+        self.clock = if let Some(Bson::Date(ms)) = at(&said, "localTime") { *ms } else { 0 };
+        let last = at(&said, "lastWrite").and_then(|w| of(&of(w, "opTime")?, "ts"));
+        self.after = last.or_else(|| at(&said, "operationTime").cloned()).filter(|_| self.set);
+        Ok(())
+    }
+    fn begin_step(&mut self) -> Result<()> {
+        let mut session = [0; 16];
+        aws_lc_rs::rand::fill(&mut session).map_err(|_| "This computer gives no random numbers")?;
+        (session[6], session[8]) = (session[6] & 0x0f | 0x40, session[8] & 0x3f | 0x80);
+        self.steps += 1;
+        self.step = Some((session, self.steps, false));
+        Ok(())
+    }
+    /// Makes everything since `begin_step` final, or takes it back.
+    fn end_step(&mut self, good: bool) -> Result<()> {
+        let Some((session, _, known)) = self.step else { return Ok(()) };
+        let mut c = if good {
+            fields!("commitTransaction" => 1, "writeConcern" => fields!("w" => "majority"))
+        } else {
+            fields!("abortTransaction" => 1)
+        };
+        self.within(&mut c);
+        self.step = None;
+        if !known {
+            return Ok(());
+        }
+        let done = self.send("admin", c).map(|_| ());
+        let _ = self.send("admin", fields!("endSessions" => list([fields!("id" => Bson::Binary(4, session.to_vec()))])));
+        // The server gives a step up by itself as soon as something in it fails. Then there is nothing left to take back.
+        if good && self.broken {
+            return done.map_err(|e| {
+                format!("{e}. So nobody knows whether this was written. Look at the changes in a minute, before you try it again")
+            });
+        }
+        if good { done } else { done.or_else(|e| if code(&e) == Some(251) { Ok(()) } else { Err(e) }) }
+    }
+
+    /// One document as it is now.
+    fn one(&mut self, name: &str, id: &Bson) -> Result<Option<Bson>> {
+        let which = fields!("_id" => fields!("$eq" => id.clone()));
+        Ok(self.all_documents(fields!("find" => name, "filter" => which, "limit" => 1))?.pop())
+    }
+    /// The write that puts a document in the place of another one, or removes it, but only if that one is still what it was.
+    fn exchange(&self, name: &str, was: &Bson, now: Option<&Bson>, compare: bool) -> Doc {
+        let mut which = fields!("_id" => fields!("$eq" => of(was, "_id").unwrap_or(Bson::Null)));
+        if compare && can_be_said(was) {
+            which.push(("$expr".into(), is(was, self.level)));
+        }
+        let mut c = match now {
+            Some(now) if can_be_said(now) => {
+                fields!("q" => which, "u" => list([fields!("$replaceWith" => fields!("$literal" => now.clone()))]))
+            }
+            Some(now) => fields!("q" => which, "u" => now.clone()),
+            None => fields!("q" => which, "limit" => 1),
+        };
+        // Otherwise a collection that doesn't tell Pear from PEAR would take one for the other.
+        if self.collated.contains(name) {
+            c.push(("collation".into(), fields!("locale" => "simple").into()));
+        }
+        c
+    }
+    /// Does that for one document, and says whether it still was what it was. `back` puts one back that broke a rule already.
+    fn swap(&mut self, name: &str, was: &Bson, now: Option<&Bson>, back: bool) -> Result<bool> {
+        let mut size = vec![];
+        bson::element("", was, &mut size);
+        // Both together have to fit into one command.
+        let one = self.exchange(name, was, now, size.len() < 5 << 20);
+        let mut c = if now.is_some() {
+            fields!("update" => name, "updates" => list([one]))
+        } else {
+            fields!("delete" => name, "deletes" => list([one]))
+        };
+        if now.is_some() {
+            self.exactly(&mut c, back && self.ruled.contains(name));
+        }
+        Ok(self.write(c)? == 1)
+    }
+
+    /// Commands that change something, for a person who has seen what they are about.
+    fn writing(&mut self, c: &Call, how: Run) -> Result<Option<u64>> {
+        let name = c.of.clone().unwrap_or_default();
+        let (step, given) = c.steps.first().map(|(s, g)| (s.as_str(), g.as_slice())).unwrap_or(("", &[]));
+        if c.steps.len() > 1 {
+            return Err("One command at a time, without anything behind it".into());
+        }
+        let given = given.to_vec();
+        let one = |i: usize| given.get(i).cloned();
+        let doc = |i: usize| match given.get(i) {
+            Some(Bson::Doc(d)) => Ok(d.clone()),
+            None => Ok(vec![]),
+            _ => Err(format!("{step} needs a document in {{ }} there")),
+        };
+        let needs = |i: usize| one(i).ok_or_else(|| format!("{step} needs more to go on"));
+        let real = how != Run::Try;
+        let more = |mut c: Doc, d: Doc| {
+            c.extend(d);
+            c
+        };
+        let which = |d: Doc, how: i32| -> Doc { fields!("q" => d, "limit" => how) };
+        // What stands behind these words says how many documents it is about.
+        let filter = match step {
+            "updateOne" | "updateMany" | "deleteOne" | "deleteMany" | "replaceOne" if c.of.is_some() => {
+                if !matches!(one(0), Some(Bson::Doc(_))) {
+                    return Err(format!("{step} needs to know which documents. {{}} means all of them"));
+                }
+                Some(doc(0)?)
+            }
+            _ => None,
+        };
+        if let Some(filter) = filter {
+            let many = step.ends_with("Many");
+            let removes = step.starts_with("delete");
+            let own =
+                if removes { &["collation", "hint", "let"][..] } else { &["upsert", "arrayFilters", "collation", "hint", "sort", "let"] };
+            let options = options(step, doc(if removes { 1 } else { 2 })?, own)?;
+            let (all, each): (Doc, Doc) = options.into_iter().partition(|o| o.0 == "let");
+            let mut count = fields!("aggregate" => name.as_str(), "pipeline" => list([fields!("$match" => filter.clone()), fields!("$count" => "n")]), "cursor" => fields!());
+            if !many {
+                let Bson::List(p) = &mut count[1].1 else { unreachable!() };
+                p.insert(1, fields!("$limit" => 1).into());
+            }
+            count.extend(each.iter().filter(|o| ["collation", "hint"].contains(&o.0.as_str())).chain(&all).cloned());
+            let command = if removes {
+                fields!("delete" => name.as_str(), "deletes" => list([more(which(filter.clone(), i32::from(!many)), each.clone())]))
+            } else {
+                let u = needs(1)?;
+                let is_change = matches!(&u, Bson::List(_)) || u.doc().and_then(|d| d.first()).is_some_and(|f| f.0.starts_with('$'));
+                if is_change == (step == "replaceOne") {
+                    return Err(if is_change {
+                        "replaceOne needs a whole document"
+                    } else {
+                        "It has to say how to change them, for example {$set: {kind: \"Pear\"}}"
+                    }
+                    .into());
+                }
+                fields!("update" => name.as_str(), "updates" => list([more(fields!("q" => filter.clone(), "u" => u, "multi" => many), each.clone())]))
+            };
+            let command = more(command, all);
+            let makes = at(&each, "upsert") == Some(&Bson::Bool(true));
+            let n = |m: &mut Mongo| -> Result<u64> {
+                let n = m.all_documents(count.clone())?.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as u64;
+                Ok(if makes { n.max(1) } else { n })
+            };
+            if !real {
+                return n(self).map(Some);
+            }
+            // Where it can be one step, nobody comes in between.
+            if self.set {
+                self.begin_step()?;
+            }
+            let done = (|| {
+                let now = n(self)?;
+                if let Run::Write(Some(seen)) = how
+                    && seen != now
+                {
+                    return Err(edit::other_number(seen, now));
+                }
+                self.write(command)
+            })();
+            let end = self.end_step(done.is_ok());
+            let done = done.and_then(|n| end.map(|()| Some(n)));
+            return done.map_err(|e| if many && !self.set && !e.contains("you saw") { half(e) } else { e });
+        }
+        let command = match (step, c.of.is_some()) {
+            ("insertOne", true) => {
+                let own = options(step, doc(1)?, &["bypassDocumentValidation"])?;
+                more(fields!("insert" => name.as_str(), "documents" => vec![with_id(needs(0)?)]), own)
+            }
+            ("insertMany" | "insert", true) => {
+                let all = match needs(0)? {
+                    Bson::List(all) => all,
+                    d => vec![d],
+                };
+                let own = options(step, doc(1)?, &["bypassDocumentValidation"])?;
+                more(fields!("insert" => name.as_str(), "documents" => all.into_iter().map(with_id).collect::<Vec<_>>()), own)
+            }
+            ("aggregate", _) => {
+                let to: Bson = if c.of.is_some() { name.as_str().into() } else { 1.into() };
+                more(fields!("aggregate" => to, "pipeline" => needs(0)?, "cursor" => fields!()), doc(1)?)
+            }
+            ("drop", true) => fields!("drop" => name.as_str()),
+            ("createIndex", true) => {
+                let mut index = more(fields!("key" => doc(0)?), doc(1)?);
+                if at(&index, "name").is_none() {
+                    let plain = |v: &Bson| v.str().map_or_else(|| text::json(v), String::from);
+                    let short: Vec<String> = doc(0)?.iter().map(|(k, v)| format!("{k}_{}", plain(v))).collect();
+                    index.push(("name".into(), Bson::text(&short.join("_"))));
+                }
+                fields!("createIndexes" => name.as_str(), "indexes" => list([index]))
+            }
+            ("dropIndex", true) => fields!("dropIndexes" => name.as_str(), "index" => needs(0)?),
+            ("dropIndexes", true) => fields!("dropIndexes" => name.as_str(), "index" => one(0).unwrap_or("*".into())),
+            ("renameCollection", true) => {
+                let to = needs(0)?;
+                let full = |n: &str| format!("{}.{n}", self.db);
+                let to = to.str().ok_or("renameCollection needs a name in quotes")?;
+                if real {
+                    self.send("admin", fields!("renameCollection" => full(&name).as_str(), "to" => full(to).as_str())).map_err(told)?;
+                }
+                return Ok(None);
+            }
+            ("createCollection", false) => more(fields!("create" => needs(0)?), doc(1)?),
+            ("createView", false) => {
+                more(fields!("create" => needs(0)?, "viewOn" => needs(1)?, "pipeline" => one(2).unwrap_or(Bson::List(vec![]))), doc(3)?)
+            }
+            ("dropDatabase", false) => fields!("dropDatabase" => 1),
+            ("runCommand", false) => doc(0)?,
+            _ => return Err(format!("Rowcomb doesn't know {step} here. db.runCommand({{…}}) takes every command")),
+        };
+        let known = match at(&command, "documents") {
+            Some(Bson::List(all)) => Some(all.len() as u64),
+            _ => None,
+        };
+        if real {
+            // Several new documents are all there afterwards, or none.
+            let several = known.is_some_and(|n| n > 1) && self.set;
+            if several {
+                self.begin_step()?;
+            }
+            let done = self.write(command);
+            let end = self.end_step(done.is_ok());
+            done.and(end).map_err(|e| if known.is_some_and(|n| n > 1) && !self.set { half(e) } else { e }).map_err(told)?;
+        }
+        Ok(known)
+    }
+}
+
+/// What has to be known about an error of a server that writes one document after the other.
+fn half(e: String) -> String {
+    format!("{}. A part of it may be written, because this server can't write several documents in one step", told(e).trim_end_matches('.'))
+}
+/// An answer that says that something went wrong is an error, wherever it says so.
+fn good(d: Doc) -> Result<Doc> {
+    let error = |d: &Doc| {
+        let why = at(d, "errmsg").and_then(Bson::str).unwrap_or("The server gives no reason").trim_end_matches('.');
+        format!("{why} (code {})", at(d, "code").and_then(Bson::number).unwrap_or(0))
+    };
+    if at(&d, "ok").and_then(Bson::number) != Some(1) {
+        return Err(error(&d));
+    }
+    if let Some(Bson::List(all)) = at(&d, "writeErrors")
+        && let Some(Bson::Doc(first)) = all.first()
+    {
+        return Err(error(first));
+    }
+    match at(&d, "writeConcernError") {
+        Some(Bson::Doc(w)) => Err(error(w)),
+        _ => Ok(d),
+    }
+}
+
+/// The condition that a document is still this one, with its fields in the same order. Written as a comparison, because version 4.4 can't
+/// take the shorter way. For the server 5 and a long 5 are equal, and only the size tells them apart.
+fn is(was: &Bson, level: i64) -> Bson {
+    let both = vec![Bson::text("$$ROOT"), fields!("$literal" => was.clone()).into()];
+    let same = fields!("$eq" => vec![Bson::Int(0), fields!("$cmp" => both).into()]);
+    if level < 9 {
+        return same.into();
+    }
+    let mut size = vec![];
+    bson::element("", was, &mut size);
+    let size = vec![fields!("$bsonSize" => "$$ROOT").into(), Bson::Int(size.len() as i32 - 2)];
+    fields!("$and" => list([same, fields!("$eq" => size)])).into()
+}
+/// Whether the server takes this inside of an expression. There it refuses bytes that call themselves an id or a checksum and have another
+/// length.
+fn can_be_said(v: &Bson) -> bool {
+    match v {
+        Bson::Binary(3..=5, b) => b.len() == 16,
+        Bson::Doc(d) | Bson::Scoped(_, d) => d.iter().all(|p| can_be_said(&p.1)),
+        Bson::List(l) => l.iter().all(can_be_said),
+        _ => true,
+    }
+}
+/// The options of a command that Rowcomb knows. One that it would have to leave out is refused, because then it would do something else.
+fn options(step: &str, given: Doc, known: &[&str]) -> Result<Doc> {
+    // These only say how to do it, and not what.
+    let harmless = ["maxTimeMS", "batchSize", "cursor", "comment", "readPreference", "ordered", "writeConcern"];
+    match given.iter().find(|o| !known.contains(&o.0.as_str()) && !harmless.contains(&o.0.as_str())) {
+        Some(o) => Err(format!("Rowcomb doesn't know the option {} of {step} here", o.0)),
+        None => Ok(given.into_iter().filter(|o| known.contains(&o.0.as_str())).collect()),
+    }
+}
+
+/// A field of a document, also of one that is kept as bytes.
+fn of(d: &Bson, name: &str) -> Option<Bson> {
+    match d {
+        Bson::Doc(d) => at(d, name).cloned(),
+        Bson::Raw(3, b) => bson::parts(b).ok()?.iter().find(|p| p.name == name.as_bytes())?.read().ok(),
+        _ => None,
+    }
+}
+fn with_id(d: Bson) -> Bson {
+    match d {
+        Bson::Doc(mut d) if at(&d, "_id").is_none() => {
+            d.insert(0, ("_id".into(), Bson::Id(text::new_id())));
+            Bson::Doc(d)
+        }
+        d => d,
+    }
+}
+
+/// Documents as rows, with a column for each field that one of them has. A field that is missing is empty, and `null` is a value.
+fn spread(all: &[Bson], long: usize) -> (Vec<String>, Vec<String>, Vec<Vec<Option<String>>>) {
+    let mut columns: Vec<String> = vec![];
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut kinds: Vec<Vec<&'static str>> = vec![];
+    let mut rows = vec![];
+    for d in all {
+        let mut row: Vec<Option<String>> = vec![None; columns.len()];
+        let mut put = |name: &str, v: &Bson| {
+            let i = *places.entry(name.to_string()).or_insert_with(|| {
+                columns.push(name.to_string());
+                kinds.push(vec![]);
+                columns.len() - 1
+            });
+            row.resize(columns.len(), None);
+            if !kinds[i].contains(&v.kind()) && *v != Bson::Null {
+                kinds[i].push(v.kind());
+            }
+            let mut t = cell(v);
+            if t.len() > long {
+                t.truncate((0..=long).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0));
+            }
+            // A name can be there twice, and then the first one counts, as it does for the server.
+            row[i].get_or_insert(t);
+        };
+        match d {
+            Bson::Doc(d) => d.iter().for_each(|(n, v)| put(n, v)),
+            Bson::Raw(3, b) => {
+                for p in bson::parts(b).unwrap_or_default() {
+                    let mut whole = vec![];
+                    let v = p.read().unwrap_or_else(|_| {
+                        let from = bson::begin(&mut whole);
+                        whole.extend_from_slice(p.all);
+                        bson::end(from, &mut whole);
+                        Bson::Raw(3, whole)
+                    });
+                    put(&String::from_utf8_lossy(p.name), &v);
+                }
+            }
+            v => put("value", v),
+        }
+        rows.push(row);
+    }
+    rows.iter_mut().for_each(|r| r.resize(columns.len(), None));
+    // The id comes first, also if the first document had none.
+    if let Some(i) = columns.iter().position(|c| c == "_id").filter(|i| *i > 0) {
+        columns[..=i].rotate_right(1);
+        kinds[..=i].rotate_right(1);
+        rows.iter_mut().for_each(|r| r[..=i].rotate_right(1));
+    }
+    (columns, kinds.into_iter().map(|k| k.join(", ")).collect(), rows)
+}
+
+/// The same for rows of the memory, which hold the id and the rest as text. Each row is before and now, and either can be missing.
+/// A name that no field has, for what only the order of the fields tells.
+pub const ORDER: &str = "order of the fields";
+/// The names of the fields of such a row, in their order.
+pub fn order_in(row: &[Option<String>]) -> String {
+    match row.get(1).and_then(|r| r.as_ref()).and_then(|r| text::read(r).ok()) {
+        Some(Bson::Doc(d)) => d.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
+#[allow(clippy::type_complexity)]
+pub fn unfold(rows: &[&Vec<Option<String>>]) -> (Vec<String>, Vec<Vec<Option<String>>>) {
+    let one = |r: &&Vec<Option<String>>| -> Bson {
+        let [Some(id), Some(rest)] = &r[..] else { return Bson::Doc(vec![]) };
+        let id = uncell(id).unwrap_or(Bson::text(id));
+        match text::read(rest) {
+            Ok(rest) => memory::joined(&id, &rest),
+            Err(_) => fields!("_id" => id, "document" => rest.as_str()).into(),
+        }
+    };
+    let (columns, _, rows) = spread(&rows.iter().map(one).collect::<Vec<_>>(), usize::MAX);
+    (columns, rows)
+}
+
+impl Driver for Mongo {
+    fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let falling = w.sort.as_ref().is_some_and(|s| s.1);
+        let sorted = w.sort.as_ref().filter(|s| s.0 != "_id" || s.1);
+        let order = |falling: bool| if falling { -1 } else { 1 };
+        let mut c = fields!("find" => t.name.as_str(), "maxTimeMS" => self.patience);
+        let (mut skip, mut limit) = (0, w.limit);
+        let after = || w.after.first().and_then(|n| n.parse::<usize>().ok());
+        // What has no ids of its own, such as a view, is counted from the start.
+        let by_place = t.key.is_empty();
+        let find = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase());
+        if by_place && w.back && sorted.is_none() {
+            if find.is_some() {
+                return Err("In a view, what is looked for can only be read from the start".into());
+            }
+            let end = match after() {
+                Some(n) => n.saturating_sub(1),
+                None => {
+                    let c = fields!("aggregate" => t.name.as_str(), "pipeline" => list([fields!("$count" => "n")]), "cursor" => fields!(), "maxTimeMS" => self.patience);
+                    self.all_documents(c).map_err(told)?.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as usize
+                }
+            };
+            skip = end.saturating_sub(w.limit);
+            limit = end - skip;
+        } else if let Some((by, _)) = sorted {
+            let mut sort = fields!(by.as_str() => order(falling));
+            if by != "_id" {
+                sort.push(("_id".into(), 1.into()));
+            }
+            c.push(("sort".into(), sort.into()));
+            c.push(("allowDiskUse".into(), true.into()));
+            skip = after().unwrap_or(0);
+        } else if by_place {
+            skip = after().unwrap_or(0);
+        } else {
+            c.push(("sort".into(), fields!("_id" => order(w.back)).into()));
+            if let Some(after) = w.after.first() {
+                // Ids can be of several kinds, and only an expression compares them all.
+                let than = if w.back { "$lt" } else { "$gt" };
+                let id = fields!("$literal" => uncell(after)?);
+                c.push(("filter".into(), fields!("$expr" => fields!(than => vec![Bson::text("$_id"), id.into()])).into()));
+            }
+        }
+        let first = skip;
+        if limit == 0 {
+            return Ok(Rows { columns: vec!["_id".into()], kinds: vec!["objectId".into()], rows: vec![], more: false });
+        }
+        if find.is_none() {
+            c.push(("skip".into(), Bson::Long(skip as i64)));
+            c.push(("limit".into(), Bson::Long(limit as i64 + 1)));
+        }
+        let (start, most, mut all) = (Instant::now(), self.patience, vec![]);
+        let done = self.documents(c, &mut |d| {
+            if let Some(f) = &find {
+                // The server can't look into every kind of value, so we do.
+                let there = match &d {
+                    Bson::Doc(d) => d.iter().any(|(_, v)| cell(v).to_lowercase().contains(f)),
+                    d => text::json(d).to_lowercase().contains(f),
+                };
+                if start.elapsed() > most {
+                    return Err(
+                        "Looking through all documents takes too long. Ask for what you want instead: db.trees.find({kind: \"Apple\"})"
+                            .into(),
+                    );
+                }
+                if !there {
+                    return Ok(false);
+                }
+                if skip > 0 {
+                    skip -= 1;
+                    return Ok(false);
+                }
+            }
+            all.push(d);
+            Ok(all.len() > limit)
+        });
+        done.map_err(told)?;
+        let backwards = by_place && w.back && sorted.is_none();
+        let more = if backwards { first > 0 } else { all.len() > limit };
+        all.truncate(limit);
+        if w.back && sorted.is_none() && !by_place {
+            all.reverse();
+        }
+        let (mut columns, mut kinds, mut rows) = spread(&all, LONG);
+        if by_place {
+            // The place of each row stands behind its values, as the name to go on from.
+            rows.iter_mut().enumerate().for_each(|(i, r)| r.push(Some((first + i + 1).to_string())));
+        }
+        if columns.is_empty() {
+            (columns, kinds) = (vec!["_id".into()], vec!["objectId".into()]);
+        }
+        Ok(Rows { columns, kinds, rows, more })
+    }
+
+    /// One question by somebody else. Rowcomb builds the command, and none of those that it builds here can write.
+    fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        // The server is told how long it may take. If it doesn't keep to that, the line is given up.
+        self.wire.get_ref().patience(Some(self.patience + Duration::from_secs(5)));
+        let done = self.answer(question, limit);
+        self.wire.get_ref().patience(Some(LONG_WORK));
+        let silent = |e: String| {
+            if e.starts_with("The server doesn't answer") { "It took too long, and the line to the server was closed".into() } else { e }
+        };
+        done.map_err(silent)
+    }
+
+    fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
+        if t.kind != "collection" {
+            return Err(format!("{} is a {}, and only collections can be changed", t.name, t.kind));
+        }
+        let several = edits.len() > 1;
+        if several && self.set {
+            self.begin_step()?;
+        }
+        // What was written already, in case that a later one fails and it is no single step.
+        let mut done: Vec<(Option<Bson>, Option<Bson>)> = vec![];
+        let result = edits.iter().try_for_each(|e| {
+            let (was, now) = self.edited(t, e)?;
+            let fits = match (&was, &now) {
+                (None, Some(new)) => {
+                    let said = self.write(fields!("insert" => t.name.as_str(), "documents" => vec![new.clone()]));
+                    said.map(|_| true).map_err(|e| {
+                        if code(&e) == Some(11000) && e.contains("_id_") { "There is a document with this _id already".into() } else { e }
+                    })?
+                }
+                (Some(was), now) => self.swap(&t.name, was, now.as_ref(), false)?,
+                (None, None) => true,
+            };
+            if !fits {
+                return Err(edit::NOT_THE_SAME.to_string());
+            }
+            done.push((was, now));
+            Ok(())
+        });
+        if self.step.is_some() {
+            let end = self.end_step(result.is_ok());
+            return result.and(end).map_err(told);
+        }
+        let Err(why) = result else { return Ok(()) };
+        let why = told(why);
+        // Each one is taken back that can be, also if another one can't.
+        let mut left = 0;
+        for (was, now) in done.iter().rev() {
+            let back = match (was, now) {
+                (Some(was), Some(now)) => self.swap(&t.name, now, Some(was), true),
+                (Some(was), None) => {
+                    let mut c = fields!("insert" => t.name.as_str(), "documents" => vec![was.clone()]);
+                    self.exactly(&mut c, self.ruled.contains(&t.name));
+                    self.write(c).map(|n| n == 1)
+                }
+                (None, Some(now)) => self.swap(&t.name, now, None, true),
+                (None, None) => Ok(true),
+            };
+            left += usize::from(back != Ok(true));
+        }
+        if left > 0 {
+            return Err(format!(
+                "{why}. {left} of {} changes are written and couldn't be taken back, because this server can't write several documents in one step",
+                edits.len()
+            ));
+        }
+        Err(why)
+    }
+
+    fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
+        self.writing(&text::call(statement)?, how).map_err(told)
+    }
+
+    /// The server counts what it writes, for all of its databases. Not everybody may see that, and then the size of this one has to do.
+    fn pulse(&mut self) -> Result<String> {
+        // Only these numbers also count what somebody finds and changes in one go. The large parts beside them are left out.
+        let leave =
+            ["commands", "aggStageCounters", "operatorCounters", "query", "repl", "apiVersions", "queryExecutor", "cursor", "network"];
+        let leave: Doc = leave.iter().map(|n| (n.to_string(), false.into())).collect();
+        let all = fields!("serverStatus" => 1, "none" => true, "metrics" => leave);
+        let db = self.db.clone();
+        let said = self.send_all(vec![(&db, fields!("dbStats" => 1)), ("admin", all)])?;
+        let mut out = String::new();
+        if let Some(Ok(d)) = said.first() {
+            ["collections", "views", "objects", "dataSize", "indexes"].iter().for_each(|n| out += &format!("{:?} ", at(d, n)));
+        }
+        if let Some(Ok(d)) = said.get(1) {
+            let count = at(d, "metrics").and_then(|m| of(m, "document")).unwrap_or(Bson::Null);
+            ["inserted", "updated", "deleted"].iter().for_each(|n| out += &format!("{:?} ", of(&count, n)));
+            out += &format!("{:?}", at(d, "pid"));
+        }
+        if out.is_empty() { Err("The server doesn't say whether something was written".into()) } else { Ok(out) }
+    }
+    fn is_closed(&self) -> bool {
+        self.broken
+    }
+
+    /// The fields that some documents of each collection have, because nothing else says so.
+    fn describe(&mut self, all: &mut [Table]) -> Result<()> {
+        let db = self.db.clone();
+        for some in all.chunks_mut(50) {
+            // The oldest and the newest ones. What isn't stored as it is shown has no such order.
+            let orders = |t: &Table| if t.kind == "collection" { &[1, -1][..] } else { &[0] };
+            let look = |t: &Table, order: i32| {
+                let mut c = fields!("find" => t.name.as_str(), "limit" => 50, "singleBatch" => true, "maxTimeMS" => 2000);
+                if order != 0 {
+                    c.push(("sort".into(), fields!("$natural" => order).into()));
+                }
+                (db.as_str(), c)
+            };
+            let ask: Vec<_> = some.iter().flat_map(|t| orders(t).iter().map(|o| look(t, *o))).collect();
+            let mut said = self.send_all(ask)?.into_iter();
+            for t in some.iter_mut() {
+                let mut found = vec![];
+                for one in said.by_ref().take(orders(t).len()).flatten() {
+                    if let Some(Bson::Doc(c)) = at(&one, "cursor")
+                        && let Some(Bson::List(all)) = at(c, "firstBatch")
+                    {
+                        found.extend(all.iter().cloned());
+                    }
+                }
+                let (names, kinds, rows) = spread(&found, 0);
+                let column = |(i, (name, kind)): (usize, (String, String))| crate::Column {
+                    name,
+                    kind: if kind.is_empty() { "null".into() } else { kind },
+                    nullable: rows.iter().any(|r| r[i].is_none()),
+                    default: None,
+                    generated: false,
+                };
+                if !names.is_empty() {
+                    t.columns = names.into_iter().zip(kinds).enumerate().map(column).collect();
+                } else {
+                    t.columns.truncate(1);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Mongo {
+    fn answer(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        let c = text::call(question)?;
+        let (first, given) = &c.steps[0];
+        let time = |d: &mut Doc, most: Duration| d.push(("maxTimeMS".into(), most.into()));
+        let one = |name: &str, kind: &str, v: String| Rows {
+            columns: vec![name.into()],
+            kinds: vec![kind.into()],
+            rows: vec![vec![Some(v)]],
+            more: false,
+        };
+        let list = |name: &str, all: Vec<String>| {
+            let more = all.len() > limit;
+            Rows {
+                columns: vec![name.into()],
+                kinds: vec!["string".into()],
+                rows: all.into_iter().take(limit).map(|n| vec![Some(n)]).collect(),
+                more,
+            }
+        };
+        let doc = |i: usize| match given.get(i) {
+            Some(Bson::Doc(d)) => Ok(d.clone()),
+            None | Some(Bson::Null | Bson::Undefined) => Ok(vec![]),
+            _ => Err(format!("{first} needs a document in {{ }} there")),
+        };
+        let alone = |r: Rows| if c.steps.len() == 1 { Ok(r) } else { Err(format!("Nothing can stand behind {first}")) };
+        let Some(name) = c.of.as_deref() else {
+            return match (first.as_str(), &given[..]) {
+                ("show dbs", []) => {
+                    let said = self.send("admin", fields!("listDatabases" => 1, "nameOnly" => true)).map_err(told)?;
+                    let Some(Bson::List(all)) = at(&said, "databases") else { return Ok(list("name", vec![])) };
+                    alone(list("name", all.iter().filter_map(|d| of(d, "name")?.str().map(String::from)).collect()))
+                }
+                ("getCollectionNames", []) => alone(list("name", self.tables()?.into_iter().map(|t| t.name).collect())),
+                ("version", []) => {
+                    let v = self.run(fields!("buildInfo" => 1)).map_err(told)?;
+                    alone(one("version", "string", at(&v, "version").and_then(Bson::str).unwrap_or("").into()))
+                }
+                ("aggregate", [Bson::List(p), ..]) => self.pipeline(1.into(), p, doc(1)?, &c.steps[1..], limit),
+                _ => Err("Only questions that read are answered here, for example: db.trees.find({kind: \"Apple\"}).limit(5)".into()),
+            };
+        };
+        let most = self.patience;
+        match first.as_str() {
+            "find" | "findOne" => {
+                let mut find = fields!("find" => name, "filter" => doc(0)?);
+                let shown = doc(1)?;
+                if !shown.is_empty() {
+                    find.push(("projection".into(), shown.into()));
+                }
+                let (mut asked, mut count, mut explain) = (if first == "findOne" { Some(1) } else { None }, false, None);
+                let known = ["sort", "skip", "limit", "hint", "collation", "projection", "min", "max", "let"];
+                for (name, v) in options(first, doc(2)?, &known)? {
+                    match name.as_str() {
+                        "limit" => asked = v.number().map(|n| n.unsigned_abs() as usize).filter(|n| *n > 0).or(asked),
+                        _ => find.push((name, v)),
+                    }
+                }
+                for (step, given) in &c.steps[1..] {
+                    match (step.as_str(), &given[..]) {
+                        ("sort" | "hint" | "collation", [v]) => find.push((step.clone(), v.clone())),
+                        ("projection" | "project", [v]) => find.push(("projection".into(), v.clone())),
+                        ("skip", [n]) => find.push(("skip".into(), Bson::Long(n.number().unwrap_or(0).max(0)))),
+                        ("limit", [n]) => asked = n.number().map(|n| n.unsigned_abs() as usize).filter(|n| *n > 0).or(asked),
+                        ("toArray" | "pretty", []) | ("batchSize" | "maxTimeMS", [_]) => {}
+                        ("count" | "size" | "itcount", []) => count = true,
+                        ("explain", v) => explain = Some(v.first().cloned().unwrap_or("queryPlanner".into())),
+                        _ => return Err(format!("Rowcomb doesn't know {step} behind find")),
+                    }
+                }
+                if count {
+                    let mut c = fields!("count" => name, "query" => doc(0)?);
+                    c.extend(find.into_iter().filter(|p| ["skip", "hint", "collation"].contains(&p.0.as_str())));
+                    if let Some(n) = asked {
+                        c.push(("limit".into(), Bson::Long(n as i64)));
+                    }
+                    time(&mut c, most);
+                    let n = self.run(c).map_err(told)?;
+                    return Ok(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()));
+                }
+                let want = asked.map_or(limit + 1, |n| n.min(limit + 1));
+                find.push(("limit".into(), Bson::Long(want as i64)));
+                find.push(("allowDiskUse".into(), true.into()));
+                if let Some(how) = explain {
+                    return self.explain(find, how);
+                }
+                time(&mut find, most);
+                self.table_of(find, limit)
+            }
+            "aggregate" => match &given[..] {
+                [Bson::List(p), ..] => self.pipeline(name.into(), p, doc(1)?, &c.steps[1..], limit),
+                _ => Err("aggregate needs a list of stages: db.trees.aggregate([{$match: {kind: \"Apple\"}}])".into()),
+            },
+            "countDocuments" | "count" | "estimatedDocumentCount" => {
+                let all = first == "estimatedDocumentCount";
+                let own = options(first, doc(if all { 0 } else { 1 })?, if all { &[] } else { &["limit", "skip", "hint", "collation"] })?;
+                let mut c = fields!("count" => name, "query" => if all { vec![] } else { doc(0)? });
+                c.extend(own);
+                time(&mut c, most);
+                let n = self.run(c).map_err(told)?;
+                alone(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()))
+            }
+            "distinct" => {
+                let Some(Bson::Text(by)) = given.first() else { return Err("distinct needs the name of a field in quotes".into()) };
+                let mut c = fields!("distinct" => name, "key" => by.as_str(), "query" => doc(1)?);
+                c.extend(options(first, doc(2)?, &["collation", "hint"])?);
+                time(&mut c, most);
+                let said = self.run(c).map_err(told)?;
+                let Some(Bson::List(all)) = at(&said, "values") else { return Err("The server sends no values".into()) };
+                let some: Vec<Bson> = all.iter().take(limit).map(|v| fields!(by.as_str() => v.clone()).into()).collect();
+                let (columns, kinds, rows) = spread(&some, LONG);
+                alone(Rows { columns, kinds, rows, more: all.len() > limit })
+            }
+            "getIndexes" | "indexes" => {
+                let r = self.table_of(fields!("listIndexes" => name), limit)?;
+                alone(r)
+            }
+            _ => Err(format!(
+                "Only questions that read are answered here, and {first} is none that Rowcomb knows. It knows find, findOne, aggregate, countDocuments, distinct and getIndexes"
+            )),
+        }
+    }
+
+    fn table_of(&mut self, command: Doc, limit: usize) -> Result<Rows> {
+        let mut all = vec![];
+        self.documents(command, &mut |d| {
+            all.push(d);
+            Ok(all.len() > limit)
+        })
+        .map_err(told)?;
+        let more = all.len() > limit;
+        all.truncate(limit);
+        let (columns, kinds, rows) = spread(&all, LONG);
+        Ok(Rows { columns, kinds, rows, more })
+    }
+    /// A pipeline with a stage of ours at its end. What writes has to be the last stage, so the server refuses it.
+    fn pipeline(&mut self, on: Bson, stages: &[Bson], own: Doc, after: &[(String, Vec<Bson>)], limit: usize) -> Result<Rows> {
+        let mut own = options("aggregate", own, &["allowDiskUse", "collation", "hint", "let", "explain"])?;
+        let explained = own.iter().position(|o| o.0 == "explain").map(|i| own.remove(i).1);
+        let mut explain = explained.filter(|v| *v != Bson::Bool(false)).map(|v| if v.str().is_some() { v } else { "queryPlanner".into() });
+        for (step, given) in after {
+            match (step.as_str(), &given[..]) {
+                ("toArray" | "pretty", []) => {}
+                ("explain", v) => explain = Some(v.first().cloned().unwrap_or("queryPlanner".into())),
+                _ => return Err(format!("Rowcomb doesn't know {step} behind aggregate")),
+            }
+        }
+        let mut all = stages.to_vec();
+        all.push(fields!("$limit" => Bson::Long(limit as i64 + 1)).into());
+        let mut c = fields!("aggregate" => on, "pipeline" => all, "cursor" => fields!());
+        c.extend(own);
+        if let Some(how) = explain {
+            return self.explain(c, how);
+        }
+        c.push(("maxTimeMS".into(), self.patience.into()));
+        let writes = |s: &Bson| s.doc().is_some_and(|d| d.iter().any(|p| p.0 == "$out" || p.0 == "$merge"));
+        self.table_of(c, limit)
+            .map_err(|e| if stages.iter().any(writes) { format!("Only questions that read are answered here. {e}") } else { e })
+    }
+    fn explain(&mut self, command: Doc, how: Bson) -> Result<Rows> {
+        let said = self.run(fields!("explain" => command, "verbosity" => how, "maxTimeMS" => self.patience)).map_err(told)?;
+        let own = ["ok", "$clusterTime", "operationTime", "serverInfo", "serverParameters", "command"];
+        let all: Vec<Vec<Option<String>>> =
+            said.iter().filter(|p| !own.contains(&p.0.as_str())).map(|(n, v)| vec![Some(n.clone()), Some(cell(v))]).collect();
+        Ok(Rows { columns: vec!["part".into(), "value".into()], kinds: vec!["string".into(); 2], rows: all, more: false })
+    }
+
+    /// What a document was, and what a person wants to have.
+    fn edited(&mut self, t: &Table, e: &Edit) -> Result<(Option<Bson>, Option<Bson>)> {
+        let value = |t: &Option<String>, old: Option<&Bson>| t.as_ref().map(|t| text::typed(t, old)).transpose();
+        if e.what == Do::Add {
+            let mut new: Doc = vec![];
+            for (name, v) in &e.now {
+                if let Some(v) = value(v, None)? {
+                    new.push((name.clone(), v));
+                }
+            }
+            if let Some(i) = new.iter().position(|p| p.0 == "_id") {
+                new[..=i].rotate_right(1);
+            }
+            return Ok((None, Some(with_id(Bson::Doc(new)))));
+        }
+        let [key] = &e.key[..] else { return Err("Nothing says which document is meant".into()) };
+        let id = uncell(key)?;
+        let was = self.one(&t.name, &id)?.ok_or(edit::NOT_THE_SAME)?;
+        for (name, seen) in e.was.iter().filter(|w| w.0 != "_id") {
+            if of(&was, name).map(|v| cell(&v)) != *seen {
+                return Err(
+                    "Somebody has changed this document since you looked, or its value is too long to be changed here. Nothing was written"
+                        .into(),
+                );
+            }
+        }
+        if e.what == Do::Remove {
+            return Ok((Some(was), None));
+        }
+        if e.now.is_empty() {
+            return Err("There is nothing to change".into());
+        }
+        let Bson::Doc(mut new) = was.clone() else {
+            return Err("This document holds something that only its own program can write".into());
+        };
+        for (name, v) in &e.now {
+            let there = new.iter().position(|p| p.0 == *name);
+            let v = value(v, there.map(|i| &new[i].1))?;
+            if name == "_id" && v.as_ref() != Some(&id) {
+                return Err("The _id of a document can't be changed. Add a new document and remove this one".into());
+            }
+            match (there, v) {
+                (Some(i), Some(v)) => new[i].1 = v,
+                (Some(i), None) => drop(new.remove(i)),
+                (None, Some(v)) => new.push((name.clone(), v)),
+                (None, None) => {}
+            }
+        }
+        Ok((Some(was), Some(Bson::Doc(new))))
+    }
+}

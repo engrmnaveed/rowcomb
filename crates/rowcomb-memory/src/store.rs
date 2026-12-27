@@ -33,6 +33,10 @@ impl Checkpoint {
     pub fn left_out(&self) -> Vec<String> {
         self.tables.iter().filter(|t| t.file.is_none()).map(|t| t.table.shown()).collect()
     }
+    /// What holds data and is never kept, whatever its size. That it was there is known, and what was in it isn't.
+    pub fn not_kept(&self) -> Vec<String> {
+        self.objects.iter().filter(|o| o.kind == "time series").map(|o| o.name.clone()).collect()
+    }
 }
 
 /// Which tables are copied although they are large.

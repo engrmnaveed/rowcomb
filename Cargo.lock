@@ -953,6 +953,8 @@ name = "rowcomb-drivers"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "base64",
+ "md-5",
  "postgres",
  "rcgen",
  "rowcomb-reach",
@@ -962,6 +964,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "stringprep",
  "tempfile",
  "tokio",
  "tokio-rustls",

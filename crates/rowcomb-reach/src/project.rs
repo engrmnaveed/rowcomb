@@ -777,9 +777,25 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
         let address = Address::read(value)
             .or_else(|| if name.contains("ConnectionStrings") || name.contains("CONNECTION_STRING") { words(value, None) } else { None });
         // `file:` is used for much more than databases.
-        if let Some(a) = address
+        if let Some(mut a) = address
             && (a.kind != Kind::Sqlite || !value.starts_with("file:") || name.contains("DATABASE") || name.contains("DB"))
         {
+            // Programs for MongoDB often keep the name of the database apart. Two different ones say nothing.
+            if a.kind == Kind::Mongo && a.database.is_empty() {
+                let own = ["URI", "URL", "CONNECTION_STRING"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or("");
+                let fronts = [own.trim_end_matches('_'), "MONGO", "MONGODB"].into_iter().filter(|f| !f.is_empty()).map(|f| format!("{f}_"));
+                let ends = ["DB", "DB_NAME", "DBNAME", "DATABASE", "DATABASE_NAME", "NAME"];
+                // `DB_NAME` can belong to another database, whose other settings stand around it.
+                let others = ["CONNECTION", "HOST", "HOSTNAME", "PORT", "USER", "USERNAME", "PASSWORD", "DRIVER", "DIALECT", "ENGINE"];
+                let alone = |f: &&str| !others.iter().any(|o| vars.contains_key(&format!("{f}_{o}")));
+                let plain_names = ["DB", "DATABASE"].iter().copied().filter(|f| alone(f)).map(|f| format!("{f}_NAME"));
+                let all = fronts.flat_map(|f| ends.map(|e| format!("{f}{e}"))).chain(plain_names);
+                let plain = |v: &&String| !v.is_empty() && v.chars().all(|c| c.is_alphanumeric() || "-_".contains(c));
+                let named: std::collections::BTreeSet<&String> = all.filter_map(|n| vars.get(&n)).filter(plain).collect();
+                if let [one] = named.into_iter().collect::<Vec<_>>()[..] {
+                    a.database = one.clone();
+                }
+            }
             found.push((name.clone(), a));
         }
     }
