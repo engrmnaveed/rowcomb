@@ -258,7 +258,7 @@ AI agents write most of the code. The danger we most want to avoid is an agent c
 - **The database.** A test makes random inserts, changes, deletes and changes of structure on a real server, and knows the truth itself. What Rowcomb says changed must equal it. After a roll back, the database must equal the checkpoint
 - **The guard** replays the commands of known cases, and a week of ordinary commands that must pass
 - **Reading only:** every published way past it runs against real databases
-- **The page** is driven by a real browser, with the keyboard alone, 600 pixels wide and wider
+- **The page** is driven by a real browser, with the keyboard alone and with the mouse, 600 pixels wide and wider. On Linux, GitHub does the same in Firefox and in Safari's engine
 
 ## What it can't do
 
