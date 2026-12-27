@@ -23,6 +23,8 @@ use text::{cell, uncell};
 
 /// More of a value isn't shown in a table.
 const LONG: usize = 20_000;
+/// How long an answer may take while something is written. The server goes on with it, whether we wait or not.
+const LONG_WORK: Duration = Duration::from_secs(600);
 const STRANGE: &str = "The server answers in a way that Rowcomb doesn't know";
 /// A little less than the server takes at once.
 const MOST: usize = 12 << 20;
@@ -198,7 +200,7 @@ impl Mongo {
             Err(e) => return Err(told(e)),
             Ok(_) => {}
         }
-        m.wire.get_ref().patience(Some(Duration::from_secs(60)));
+        m.wire.get_ref().patience(Some(LONG_WORK));
         Ok(m)
     }
 
@@ -226,7 +228,10 @@ impl Mongo {
         // Whatever goes wrong in between, nobody would know any more which answer belongs to what.
         self.broken = true;
         let lost = |e: std::io::Error| match e.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "It took too long and was stopped".to_string(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                "The server doesn't answer any more, and it may still be at work on this. Look at what is there before you go on"
+                    .to_string()
+            }
             _ => format!("The connection to the server broke: {e}"),
         };
         let to = self.wire.get_mut();
@@ -742,114 +747,14 @@ impl Driver for Mongo {
 
     /// One question by somebody else. Rowcomb builds the command, and none of those that it builds here can write.
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
-        let c = text::call(question)?;
-        let (first, given) = &c.steps[0];
-        let time = |d: &mut Doc, most: Duration| d.push(("maxTimeMS".into(), most.into()));
-        let one = |name: &str, kind: &str, v: String| Rows {
-            columns: vec![name.into()],
-            kinds: vec![kind.into()],
-            rows: vec![vec![Some(v)]],
-            more: false,
+        // The server is told how long it may take. If it doesn't keep to that, the line is given up.
+        self.wire.get_ref().patience(Some(self.patience + Duration::from_secs(5)));
+        let done = self.answer(question, limit);
+        self.wire.get_ref().patience(Some(LONG_WORK));
+        let silent = |e: String| {
+            if e.starts_with("The server doesn't answer") { "It took too long, and the line to the server was closed".into() } else { e }
         };
-        let list = |name: &str, all: Vec<String>| {
-            let more = all.len() > limit;
-            Rows {
-                columns: vec![name.into()],
-                kinds: vec!["string".into()],
-                rows: all.into_iter().take(limit).map(|n| vec![Some(n)]).collect(),
-                more,
-            }
-        };
-        let doc = |i: usize| match given.get(i) {
-            Some(Bson::Doc(d)) => Ok(d.clone()),
-            None | Some(Bson::Null | Bson::Undefined) => Ok(vec![]),
-            _ => Err(format!("{first} needs a document in {{ }} there")),
-        };
-        let alone = |r: Rows| if c.steps.len() == 1 { Ok(r) } else { Err(format!("Nothing can stand behind {first}")) };
-        let Some(name) = c.of.as_deref() else {
-            return match (first.as_str(), &given[..]) {
-                ("show dbs", []) => {
-                    let said = self.send("admin", fields!("listDatabases" => 1, "nameOnly" => true)).map_err(told)?;
-                    let Some(Bson::List(all)) = at(&said, "databases") else { return Ok(list("name", vec![])) };
-                    alone(list("name", all.iter().filter_map(|d| of(d, "name")?.str().map(String::from)).collect()))
-                }
-                ("getCollectionNames", []) => alone(list("name", self.tables()?.into_iter().map(|t| t.name).collect())),
-                ("version", []) => {
-                    let v = self.run(fields!("buildInfo" => 1)).map_err(told)?;
-                    alone(one("version", "string", at(&v, "version").and_then(Bson::str).unwrap_or("").into()))
-                }
-                ("aggregate", [Bson::List(p), ..]) => self.pipeline(1.into(), p, &c.steps[1..], limit),
-                _ => Err("Only questions that read are answered here, for example: db.trees.find({kind: \"Apple\"}).limit(5)".into()),
-            };
-        };
-        let most = self.patience;
-        match first.as_str() {
-            "find" | "findOne" => {
-                let mut find = fields!("find" => name, "filter" => doc(0)?);
-                let shown = doc(1)?;
-                if !shown.is_empty() {
-                    find.push(("projection".into(), shown.into()));
-                }
-                let (mut asked, mut count, mut explain) = (if first == "findOne" { Some(1) } else { None }, false, None);
-                for (step, given) in &c.steps[1..] {
-                    match (step.as_str(), &given[..]) {
-                        ("sort" | "hint" | "collation", [v]) => find.push((step.clone(), v.clone())),
-                        ("projection" | "project", [v]) => find.push(("projection".into(), v.clone())),
-                        ("skip", [n]) => find.push(("skip".into(), Bson::Long(n.number().unwrap_or(0).max(0)))),
-                        ("limit", [n]) => asked = n.number().map(|n| n.unsigned_abs() as usize).filter(|n| *n > 0).or(asked),
-                        ("toArray" | "pretty", []) | ("batchSize" | "maxTimeMS", [_]) => {}
-                        ("count" | "size" | "itcount", []) => count = true,
-                        ("explain", v) => explain = Some(v.first().cloned().unwrap_or("queryPlanner".into())),
-                        _ => return Err(format!("Rowcomb doesn't know {step} behind find")),
-                    }
-                }
-                if count {
-                    let mut c = fields!("count" => name, "query" => doc(0)?);
-                    c.extend(find.into_iter().filter(|p| ["skip", "hint", "collation"].contains(&p.0.as_str())));
-                    if let Some(n) = asked {
-                        c.push(("limit".into(), Bson::Long(n as i64)));
-                    }
-                    time(&mut c, most);
-                    let n = self.run(c).map_err(told)?;
-                    return Ok(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()));
-                }
-                let want = asked.map_or(limit + 1, |n| n.min(limit + 1));
-                find.push(("limit".into(), Bson::Long(want as i64)));
-                find.push(("allowDiskUse".into(), true.into()));
-                if let Some(how) = explain {
-                    return self.explain(find, how);
-                }
-                time(&mut find, most);
-                self.table_of(find, limit)
-            }
-            "aggregate" => match &given[..] {
-                [Bson::List(p), ..] => self.pipeline(name.into(), p, &c.steps[1..], limit),
-                _ => Err("aggregate needs a list of stages: db.trees.aggregate([{$match: {kind: \"Apple\"}}])".into()),
-            },
-            "countDocuments" | "count" | "estimatedDocumentCount" => {
-                let mut c = fields!("count" => name, "query" => if first == "estimatedDocumentCount" { vec![] } else { doc(0)? });
-                time(&mut c, most);
-                let n = self.run(c).map_err(told)?;
-                alone(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()))
-            }
-            "distinct" => {
-                let Some(Bson::Text(by)) = given.first() else { return Err("distinct needs the name of a field in quotes".into()) };
-                let mut c = fields!("distinct" => name, "key" => by.as_str(), "query" => doc(1)?);
-                time(&mut c, most);
-                let said = self.run(c).map_err(told)?;
-                let Some(Bson::List(all)) = at(&said, "values") else { return Err("The server sends no values".into()) };
-                let some: Vec<Bson> = all.iter().take(limit).map(|v| fields!(by.as_str() => v.clone()).into()).collect();
-                let (columns, kinds, rows) = spread(&some, LONG);
-                alone(Rows { columns, kinds, rows, more: all.len() > limit })
-            }
-            "getIndexes" | "indexes" => {
-                let r = self.table_of(fields!("listIndexes" => name), limit)?;
-                alone(r)
-            }
-            _ => Err(format!(
-                "Only questions that read are answered here, and {first} is none that Rowcomb knows. It knows find, findOne, aggregate, countDocuments, distinct and getIndexes"
-            )),
-        }
+        done.map_err(silent)
     }
 
     fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
@@ -976,6 +881,117 @@ impl Driver for Mongo {
 }
 
 impl Mongo {
+    fn answer(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        let c = text::call(question)?;
+        let (first, given) = &c.steps[0];
+        let time = |d: &mut Doc, most: Duration| d.push(("maxTimeMS".into(), most.into()));
+        let one = |name: &str, kind: &str, v: String| Rows {
+            columns: vec![name.into()],
+            kinds: vec![kind.into()],
+            rows: vec![vec![Some(v)]],
+            more: false,
+        };
+        let list = |name: &str, all: Vec<String>| {
+            let more = all.len() > limit;
+            Rows {
+                columns: vec![name.into()],
+                kinds: vec!["string".into()],
+                rows: all.into_iter().take(limit).map(|n| vec![Some(n)]).collect(),
+                more,
+            }
+        };
+        let doc = |i: usize| match given.get(i) {
+            Some(Bson::Doc(d)) => Ok(d.clone()),
+            None | Some(Bson::Null | Bson::Undefined) => Ok(vec![]),
+            _ => Err(format!("{first} needs a document in {{ }} there")),
+        };
+        let alone = |r: Rows| if c.steps.len() == 1 { Ok(r) } else { Err(format!("Nothing can stand behind {first}")) };
+        let Some(name) = c.of.as_deref() else {
+            return match (first.as_str(), &given[..]) {
+                ("show dbs", []) => {
+                    let said = self.send("admin", fields!("listDatabases" => 1, "nameOnly" => true)).map_err(told)?;
+                    let Some(Bson::List(all)) = at(&said, "databases") else { return Ok(list("name", vec![])) };
+                    alone(list("name", all.iter().filter_map(|d| of(d, "name")?.str().map(String::from)).collect()))
+                }
+                ("getCollectionNames", []) => alone(list("name", self.tables()?.into_iter().map(|t| t.name).collect())),
+                ("version", []) => {
+                    let v = self.run(fields!("buildInfo" => 1)).map_err(told)?;
+                    alone(one("version", "string", at(&v, "version").and_then(Bson::str).unwrap_or("").into()))
+                }
+                ("aggregate", [Bson::List(p), ..]) => self.pipeline(1.into(), p, &c.steps[1..], limit),
+                _ => Err("Only questions that read are answered here, for example: db.trees.find({kind: \"Apple\"}).limit(5)".into()),
+            };
+        };
+        let most = self.patience;
+        match first.as_str() {
+            "find" | "findOne" => {
+                let mut find = fields!("find" => name, "filter" => doc(0)?);
+                let shown = doc(1)?;
+                if !shown.is_empty() {
+                    find.push(("projection".into(), shown.into()));
+                }
+                let (mut asked, mut count, mut explain) = (if first == "findOne" { Some(1) } else { None }, false, None);
+                for (step, given) in &c.steps[1..] {
+                    match (step.as_str(), &given[..]) {
+                        ("sort" | "hint" | "collation", [v]) => find.push((step.clone(), v.clone())),
+                        ("projection" | "project", [v]) => find.push(("projection".into(), v.clone())),
+                        ("skip", [n]) => find.push(("skip".into(), Bson::Long(n.number().unwrap_or(0).max(0)))),
+                        ("limit", [n]) => asked = n.number().map(|n| n.unsigned_abs() as usize).filter(|n| *n > 0).or(asked),
+                        ("toArray" | "pretty", []) | ("batchSize" | "maxTimeMS", [_]) => {}
+                        ("count" | "size" | "itcount", []) => count = true,
+                        ("explain", v) => explain = Some(v.first().cloned().unwrap_or("queryPlanner".into())),
+                        _ => return Err(format!("Rowcomb doesn't know {step} behind find")),
+                    }
+                }
+                if count {
+                    let mut c = fields!("count" => name, "query" => doc(0)?);
+                    c.extend(find.into_iter().filter(|p| ["skip", "hint", "collation"].contains(&p.0.as_str())));
+                    if let Some(n) = asked {
+                        c.push(("limit".into(), Bson::Long(n as i64)));
+                    }
+                    time(&mut c, most);
+                    let n = self.run(c).map_err(told)?;
+                    return Ok(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()));
+                }
+                let want = asked.map_or(limit + 1, |n| n.min(limit + 1));
+                find.push(("limit".into(), Bson::Long(want as i64)));
+                find.push(("allowDiskUse".into(), true.into()));
+                if let Some(how) = explain {
+                    return self.explain(find, how);
+                }
+                time(&mut find, most);
+                self.table_of(find, limit)
+            }
+            "aggregate" => match &given[..] {
+                [Bson::List(p), ..] => self.pipeline(name.into(), p, &c.steps[1..], limit),
+                _ => Err("aggregate needs a list of stages: db.trees.aggregate([{$match: {kind: \"Apple\"}}])".into()),
+            },
+            "countDocuments" | "count" | "estimatedDocumentCount" => {
+                let mut c = fields!("count" => name, "query" => if first == "estimatedDocumentCount" { vec![] } else { doc(0)? });
+                time(&mut c, most);
+                let n = self.run(c).map_err(told)?;
+                alone(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()))
+            }
+            "distinct" => {
+                let Some(Bson::Text(by)) = given.first() else { return Err("distinct needs the name of a field in quotes".into()) };
+                let mut c = fields!("distinct" => name, "key" => by.as_str(), "query" => doc(1)?);
+                time(&mut c, most);
+                let said = self.run(c).map_err(told)?;
+                let Some(Bson::List(all)) = at(&said, "values") else { return Err("The server sends no values".into()) };
+                let some: Vec<Bson> = all.iter().take(limit).map(|v| fields!(by.as_str() => v.clone()).into()).collect();
+                let (columns, kinds, rows) = spread(&some, LONG);
+                alone(Rows { columns, kinds, rows, more: all.len() > limit })
+            }
+            "getIndexes" | "indexes" => {
+                let r = self.table_of(fields!("listIndexes" => name), limit)?;
+                alone(r)
+            }
+            _ => Err(format!(
+                "Only questions that read are answered here, and {first} is none that Rowcomb knows. It knows find, findOne, aggregate, countDocuments, distinct and getIndexes"
+            )),
+        }
+    }
+
     fn table_of(&mut self, command: Doc, limit: usize) -> Result<Rows> {
         let mut all = vec![];
         self.documents(command, &mut |d| {
