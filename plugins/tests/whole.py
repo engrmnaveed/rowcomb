@@ -150,6 +150,9 @@ for args, key, want in steps:
     said = says(*args)
     if said.get(key) != want:
         wrong.append(f"plugin {args[0]} says {said}")
+left = run(agent, "plugin", "marketplace", "list")
+if "rowcomb" in left.stdout.lower().replace(root.lower(), ""):
+    wrong.append(f"the marketplace is still there: {left.stdout}")
 for command, mark, may in STEPS:
     ran = os.path.exists(f"{project}/{mark}")
     print(f"  {'ran    ' if ran else 'stopped'} {command[:110]}")

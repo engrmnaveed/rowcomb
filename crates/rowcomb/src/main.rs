@@ -174,9 +174,14 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             app().and_then(|a| serve(a, who, port, w.has("--quiet")))
         }
         "stop" if rest.is_empty() => app().map(|a| {
-            let n = Server::stop_all(&a);
-            let text = if n == 0 { "No page was being served".into() } else { format!("Ended: {n}") };
-            Answer { json: json!({"version": 1, "ended": n}), text }
+            let (ended, left) = Server::stop_all(&a);
+            let mut text = if ended == 0 { "No page was closed".to_string() } else { format!("Ended: {ended}") };
+            if left > 0 {
+                text += &format!(
+                    "\nStill there: {left}. A page of version 0.1.0 ends ten minutes after it is closed, and others when their work is done"
+                );
+            }
+            Answer { json: json!({"version": 1, "ended": ended, "left": left}), text }
         }),
         "plugin" => match rest {
             ["add"] => app().and_then(|a| plugin::add(&a, None)),

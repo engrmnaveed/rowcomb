@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 
 # Only the chosen downloader can be found, as on a computer that has just that one.
 mkdir "$work/bin"
-for t in sh env uname sysctl mktemp mkdir rm cp mv chmod cat cut grep sed tail tar gzip dirname sha256sum shasum perl printf ln readlink wc date sleep tr stty "$with"; do
+for t in sh env uname sysctl mktemp mkdir rm cp mv chmod cat cut grep sed tail tar gzip dirname sha256sum shasum perl printf ln ls cksum readlink wc date sleep tr stty "$with"; do
     p=$(command -v "$t" 2>/dev/null) || continue
     case "$p" in /*) ln -s "$p" "$work/bin/$t" ;; esac
 done
@@ -109,6 +109,62 @@ case "$out" in *"Rowcomb is gone"*) ;; *) bad "the display says that it is gone"
 ! grep -rq Rowcomb "$home" || bad "no trace is left with the display either"
 show=
 ok "the display, from the first install to the end"
+
+# Somebody's settings are worth more than anything that this script does.
+fresh careful
+mkdir "$home/dotfiles"
+printf 'one=1\nodd\000byte=2\nold \351 letter\nlast=3' >"$home/dotfiles/zshrc"
+cp "$home/dotfiles/zshrc" "$work/before"
+ln -s dotfiles/zshrc "$home/.zshrc"
+out=$(run /bin/zsh) || bad "install with odd settings"
+out=$(run /bin/zsh --uninstall) || bad "uninstall with odd settings"
+[ -L "$home/.zshrc" ] || bad "a link stays a link"
+echo >>"$work/before"
+[ "$(cksum <"$home/dotfiles/zshrc")" = "$(cksum <"$work/before")" ] || bad "every byte of the settings stays"
+out=$(run /bin/zsh) || bad "install before the disk is full"
+cp "$home/dotfiles/zshrc" "$work/before"
+# No file can be written any more, as on a full disk.
+out=$(fetch "$from/install.sh" >"$work/script" && (ulimit -f 0 && env -i HOME="$home" SHELL=/bin/zsh PATH="$path" sh "$work/script" --uninstall) 2>&1) || :
+[ "$(cksum <"$home/dotfiles/zshrc")" = "$(cksum <"$work/before")" ] || bad "settings that can't be written in full stay as they are"
+out=$(run /bin/zsh --uninstall) || bad "uninstall once there is room again"
+ok "keeps every byte of somebody's settings"
+
+fresh locked
+echo 'mine=1' >"$home/.zshrc"
+chmod 444 "$home/.zshrc"
+if [ "$(id -u 2>/dev/null || echo 0)" != 0 ]; then
+    out=$(run /bin/zsh) || bad "install with settings that can't be written"
+    case "$out" in *"add this line"*"export PATH="*"To start"*) ;; *) bad "it says which line is missing, and goes on" ;; esac
+    out=$(run /bin/zsh --uninstall) || bad "uninstall with settings that can't be written"
+    ok "goes on when settings can't be written"
+fi
+
+fresh shared
+printf '#!/bin/sh\n' >"$work/other"
+out=$(run /bin/zsh) || bad "install beside another program"
+cp "$work/other" "$home/.local/bin/other"
+out=$(run /bin/zsh --uninstall) || bad "uninstall beside another program"
+grep -q 'Rowcomb installer' "$home/.zshrc" || bad "other programs in the folder are still found"
+case "$out" in *"other programs are in it"*) ;; *) bad "it says why the folder stays on the PATH" ;; esac
+rm "$home/.local/bin/other"
+out=$(run /bin/zsh --uninstall) || bad "uninstall once more"
+[ ! -s "$home/.zshrc" ] || bad "the line goes when the folder is empty"
+ok "leaves other programs on the PATH"
+
+fresh elsewhere
+out=$(run /bin/zsh --to "$home/my tools/") || bad "install into a folder with a slash at the end"
+path="$home/my tools:$work/bin"
+out=$(run /bin/zsh --to "$home/my tools/") || bad "update there"
+case "$out" in *"another copy"* | *"Added"*) bad "a slash at the end makes no difference" ;; esac
+if out=$(run /bin/zsh --uninstall); then bad "nothing is removed when it is somewhere else"; fi
+case "$out" in *"Nothing was removed"*"my tools"*--to*) ;; *) bad "it says where it is, and how to remove it" ;; esac
+"$home/my tools/rowcomb" --version >/dev/null && grep -q 'Rowcomb installer' "$home/.zshrc" || bad "the one that is somewhere else stays whole"
+out=$(run /bin/zsh --uninstall --to "$home/my tools") || bad "uninstall where it is"
+! grep -q 'Rowcomb installer' "$home/.zshrc" || bad "its line goes with it"
+mkdir -p "$home/src/rowcomb"
+if out=$(run /bin/zsh --to "$home/src"); then bad "a folder called rowcomb is in the way"; fi
+[ -z "$(ls -A "$home/src/rowcomb")" ] || bad "nothing is put into that folder"
+ok "never says that it is gone while it is somewhere else"
 
 fresh taken
 printf '#!/bin/sh\necho mine\n' >"$work/bin/rwc"

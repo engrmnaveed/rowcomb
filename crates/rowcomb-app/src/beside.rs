@@ -2,7 +2,7 @@
 //!
 //! Rowcomb never writes into their settings. It runs their own command for plugins, only after a yes, and never inside a project, because
 //! a project can have settings for them too. What there is to know about each agent stands in `plugins/agents.json`, and not here.
-use crate::{Places, Result};
+use crate::{App, Places, Result};
 use rowcomb_reach::text::Vars;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,7 +53,12 @@ pub struct Agent {
     #[serde(default)]
     allowed: Option<Sign>,
     add: Vec<Vec<String>>,
-    remove: Vec<Vec<String>>,
+    remove: Vec<String>,
+    /// Takes away where the plugin came from.
+    forget: Vec<String>,
+    /// What to say if the user has switched it off.
+    #[serde(default)]
+    switch_on: Option<String>,
     /// What the user has to do once the plugin is there.
     pub next: String,
 }
@@ -66,18 +71,27 @@ pub struct Found {
     program: Option<PathBuf>,
     /// The plugin is there already.
     pub added: bool,
-    /// The user has allowed it to run, where that is a step of its own.
+    /// It may run: the user has allowed it, where that is a step of its own, and hasn't switched it off.
     pub allowed: bool,
+}
+impl Found {
+    /// What is left to do for the user while it is there and may not run.
+    pub fn missing(&self) -> Option<&str> {
+        (self.added && !self.allowed).then(|| self.agent.switch_on.as_deref().unwrap_or(&self.agent.next))
+    }
 }
 
 /// The user's computer: the home folder, and what the shell says.
 pub struct Computer {
     home: PathBuf,
+    /// Where the user is now. Nothing from in there is run.
+    project: PathBuf,
     shell: Vars,
     system: &'static str,
 }
 impl Computer {
-    pub fn new(shell: &Vars) -> Result<Computer> {
+    pub fn new(app: &App) -> Result<Computer> {
+        let shell = &app.shell;
         let home = shell.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| p.is_absolute());
         let system = if cfg!(target_os = "macos") {
             "macos"
@@ -87,7 +101,7 @@ impl Computer {
             "linux"
         };
         let home = home.ok_or_else(|| format!("There is no home folder to look in. By hand: {GUIDE}"))?;
-        Ok(Computer { home, shell: shell.clone(), system })
+        Ok(Computer { home, project: rowcomb_reach::project::top_of(&app.folder), shell: shell.clone(), system })
     }
 
     /// A place such as `~/.local/bin` or `%APPDATA%/Orchard`, if everything in it is known here.
@@ -107,21 +121,23 @@ impl Computer {
         let set = self.shell.get(&a.settings.var).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
         set.or_else(|| self.place(&a.settings.folder)).unwrap_or_default()
     }
-    fn shows(&self, a: &Agent, s: &Sign) -> bool {
+    /// Whether a file shows it, and whether it isn't switched off there.
+    fn shows(&self, a: &Agent, s: &Sign) -> (bool, bool) {
         let text = fs::read_to_string(self.settings(a).join(&s.file)).unwrap_or_default();
         let by_line = s.line.as_ref().is_some_and(|start| text.lines().any(|l| l.trim_start().starts_with(start.as_str())));
-        let by_name = s.within.as_ref().is_some_and(|w| {
-            let all: Value = serde_json::from_str(&text).unwrap_or_default();
-            all[w].as_object().is_some_and(|o| o.iter().any(|(k, v)| k.starts_with("rowcomb@") && *v != false))
-        });
-        by_line || by_name
+        let all: Value = serde_json::from_str(&text).unwrap_or_default();
+        let by_name =
+            s.within.as_ref().and_then(|w| all[w].as_object()?.iter().find(|(k, _)| k.starts_with("rowcomb@")).map(|e| *e.1 != false));
+        (by_line || by_name.is_some(), by_line || by_name == Some(true))
     }
     fn program(&self, a: &Agent) -> Option<PathBuf> {
         let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
         let dirs: Vec<PathBuf> = self.shell.get("PATH").map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+        // A project can bring programs of the same name, as in `node_modules/.bin`.
+        let from_project = |d: &Path| self.project != self.home && d.canonicalize().is_ok_and(|d| d.starts_with(&self.project));
         let on_path = dirs
             .iter()
-            .filter(|d| d.is_absolute())
+            .filter(|d| d.is_absolute() && !from_project(d))
             .flat_map(|d| ends.iter().map(move |e| d.join(format!("{}{e}", a.program))))
             .find(|f| f.is_file());
         let usual = || a.programs.get(self.system).into_iter().flatten().filter_map(|p| self.place(p)).find(|f| f.is_file());
@@ -137,8 +153,8 @@ impl Computer {
         known()
             .into_iter()
             .map(|agent| {
-                let added = self.shows(&agent, &agent.added);
-                let allowed = added && agent.allowed.as_ref().is_none_or(|s| self.shows(&agent, s));
+                let (added, on) = self.shows(&agent, &agent.added);
+                let allowed = on && agent.allowed.as_ref().is_none_or(|s| self.shows(&agent, s).0);
                 (Found { program: self.program(&agent), added, allowed, agent: agent.clone() }, self.settings(&agent))
             })
             .filter(|(f, settings)| f.program.is_some() || settings.is_dir())
@@ -157,7 +173,14 @@ impl Computer {
     }
     /// Takes the plugin out again.
     pub fn remove(&self, f: &Found) -> Result<()> {
-        f.agent.remove.iter().try_for_each(|c| self.run(f, c))
+        self.run(f, &f.agent.remove)?;
+        // If this is gone already, or something else came from there as well, that is no reason to complain.
+        let _ = self.run(f, &f.agent.forget);
+        Ok(())
+    }
+    /// Where the plugin comes from, for the user.
+    pub fn source(&self) -> String {
+        self.shell.get("ROWCOMB_PLUGINS").map_or("Rowcomb's page on GitHub".into(), |s| format!("{s}, as ROWCOMB_PLUGINS says"))
     }
     fn run(&self, f: &Found, args: &[String]) -> Result<()> {
         let program = f.program.as_ref().ok_or_else(|| format!("{}'s own command for plugins wasn't found", f.agent.name))?;
@@ -279,7 +302,7 @@ mod tests {
         let home = fs::canonicalize(dir.path()).unwrap();
         let shell =
             Vars::from([("PATH".to_string(), String::new()), ("APPDATA".to_string(), home.join("data").to_string_lossy().into_owned())]);
-        (dir, Computer { home, shell, system: "linux" })
+        (dir, Computer { project: home.join("orchard"), home, shell, system: "linux" })
     }
     fn put(p: PathBuf, text: &str) -> PathBuf {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -323,12 +346,14 @@ mod tests {
             if let Some(within) = &a.added.within {
                 let sign = c.settings(&a).join(&a.added.file);
                 for (text, there) in [
-                    (format!("{{\"{within}\": {{\"rowcomb@rowcomb\": true}}}}"), true),
-                    (format!("{{\"{within}\": {{\"rowcomb@rowcomb\": false, \"other@rowcomb\": true}}}}"), false),
-                    ("not JSON".into(), false),
+                    (format!("{{\"{within}\": {{\"rowcomb@rowcomb\": true}}}}"), (true, true)),
+                    (format!("{{\"{within}\": {{\"rowcomb@rowcomb\": false, \"other@rowcomb\": true}}}}"), (true, false)),
+                    (format!("{{\"{within}\": {{\"other@rowcomb\": true}}}}"), (false, false)),
+                    ("not JSON".into(), (false, false)),
                 ] {
                     put(sign.clone(), &text);
-                    assert_eq!(one().added, there, "{text}");
+                    assert_eq!((one().added, one().allowed), there, "{text}");
+                    assert_eq!(one().missing().is_some(), there == (true, false), "{text}");
                 }
             }
         }
@@ -363,7 +388,13 @@ mod tests {
             let said = fs::read_to_string(&log).unwrap();
             assert!(said.lines().all(|l| l.starts_with(&format!("{}|plugin ", c.home.display())) && l.ends_with("|0")), "{said}");
             assert!(said.contains("marketplace add engrmnaveed/rowcomb|") && said.matches("rowcomb@rowcomb").count() == 2, "{said}");
+            assert!(said.ends_with("|plugin marketplace remove rowcomb|0\n"), "{said}");
         }
+        // What the project brings is never run, wherever the PATH leads.
+        let theirs = put(c.project.join("node_modules/.bin").join(&all[0].agent.program), "#!/bin/sh\n");
+        fs::set_permissions(&theirs, fs::Permissions::from_mode(0o755)).unwrap();
+        c.shell.insert("PATH".into(), format!("{}:{}", theirs.parent().unwrap().display(), bin.display()));
+        assert_eq!(c.agents()[0].program, Some(bin.join(&all[0].agent.program)));
         // The first reason counts, without anything that would steer the terminal.
         put(bin.join(&all[0].agent.program), "#!/bin/sh\necho; printf 'No network \\033[31mhere\\n' >&2; exit 3\n");
         assert_eq!(c.add(&all[0]).unwrap_err(), "No network here");

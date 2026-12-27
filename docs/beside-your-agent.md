@@ -16,7 +16,7 @@ rowcomb plugin add
 
 **Codex needs one more step,** because it runs nothing from a plugin before you allow it. Quit ChatGPT completely and open it again. Then choose **Review hooks** in a new chat, or open **Settings › Hooks**, and trust Rowcomb. In a terminal, Codex asks when it starts.
 
-`rowcomb plugin remove` takes the plugin out again. Only you can do that, not your agent.
+`rowcomb plugin remove` takes the plugin out again, and so does removing Rowcomb. That is for you: if your agent tries one of the ways that are written down here, the guard refuses it.
 
 <details>
 <summary><b>Adding the plugin by hand</b></summary>

@@ -49,6 +49,19 @@ impl Place {
         let said = String::from_utf8_lossy(&said).into_owned();
         (said.split(' ').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0), said)
     }
+    /// The same while the server may have gone already. Then there is no answer at all.
+    fn try_send(&self, first: &str, headers: &[(&str, &str)], body: &str) -> Option<(u16, String)> {
+        TcpStream::connect(("127.0.0.1", self.server.port)).ok()?;
+        let lines: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+        let mut s = TcpStream::connect(("127.0.0.1", self.server.port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+        let host = format!("127.0.0.1:{}", self.server.port);
+        write!(s, "{first} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{lines}Content-Length: {}\r\n\r\n{body}", body.len()).ok()?;
+        let mut said = String::new();
+        let _ = s.read_to_string(&mut said);
+        // Nothing at all means that the server never read it.
+        if said.is_empty() { None } else { Some((said.split(' ').nth(1)?.parse().ok()?, said)) }
+    }
     fn send(&self, first: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
         let host = format!("127.0.0.1:{}", self.server.port);
         let mut all = vec![("Host", host.as_str()), ("Connection", "close")];
@@ -251,11 +264,11 @@ fn it_ends_when_rowcomb_says_so_and_for_nobody_else() {
     }
     assert!(!run.is_finished());
     let app = app(&p.dir);
-    assert_eq!(Server::stop_all(&app), 1);
+    assert_eq!(Server::stop_all(&app), (1, 0));
     run.join().unwrap().unwrap();
     assert!(Server::running(&app, Who::Somebody).is_none());
     assert_eq!(fs::read_dir(p.dir.path().join("home/state/serve")).unwrap().count(), 0);
-    assert_eq!(Server::stop_all(&app), 0, "nothing is left to end");
+    assert_eq!(Server::stop_all(&app), (0, 0), "nothing is left to end");
 }
 
 /// After an update, the page comes from the new program and not from one that still runs.
@@ -272,4 +285,49 @@ fn a_server_of_another_version_ends_and_is_not_used() {
     // A note that leads nowhere goes as well.
     fs::write(&note, r#"{"port": 1, "key": "x", "version": "0.0.1"}"#).unwrap();
     assert!(Server::running(&app, Who::Somebody).is_none() && !note.exists());
+}
+
+/// Whoever is told that something was done must be right, also in the moment in which the server ends.
+#[test]
+fn what_is_in_work_gets_its_answer_before_the_server_ends() {
+    for _ in 0..6 {
+        let (p, run) = Place::new(Duration::from_secs(600));
+        let (cookie, page) = p.enter();
+        let app = app(&p.dir);
+        let p = &p;
+        std::thread::scope(|s| {
+            let asking: Vec<_> = (0..8)
+                .map(|_| {
+                    let headers = [("Cookie", cookie.as_str()), ("X-Rowcomb", page.as_str())];
+                    s.spawn(move || p.try_send("POST /api/start", &headers, "{}"))
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(2));
+            assert_eq!(Server::stop_all(&app), (1, 0));
+            for a in asking {
+                // Too late for the port, or a whole answer, or a clear no. Never half of one.
+                if let Some((status, said)) = a.join().unwrap() {
+                    assert!([200, 503].contains(&status), "{said}");
+                    let body = said.split_once("\r\n\r\n").unwrap().1;
+                    assert!(serde_json::from_str::<Value>(body).is_ok(), "{status} was cut off: {body}");
+                }
+            }
+        });
+        run.join().unwrap().unwrap();
+    }
+}
+
+/// The first version deletes the note of its successor when it ends.
+#[test]
+fn a_note_that_somebody_took_away_comes_back() {
+    let (p, _run) = Place::new(Duration::from_secs(600));
+    let app = app(&p.dir);
+    let note = fs::read_dir(p.dir.path().join("home/state/serve")).unwrap().next().unwrap().unwrap().path();
+    fs::remove_file(&note).unwrap();
+    let start = std::time::Instant::now();
+    while Server::running(&app, Who::Somebody).is_none() {
+        assert!(start.elapsed().as_secs() < 10, "the note never came back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(Server::stop_all(&app), (1, 0));
 }

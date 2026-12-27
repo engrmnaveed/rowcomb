@@ -45,7 +45,7 @@ The Linux program contains everything it needs, so the same file runs on Debian,
 
 ## Updating
 
-Run the install command again. It replaces the old version, also while a page is open. The next `rowcomb` then opens the page of the new version.
+Run the install command again. It replaces the old version, also while a page is open. The next `rowcomb` then opens the page of the new version. If anything goes wrong on the way, the old version stays.
 
 ## Removing
 
@@ -67,7 +67,9 @@ On Windows, in PowerShell:
 & ([scriptblock]::Create((irm https://16xlabs.com/rowcomb.ps1))) -Uninstall
 ```
 
-This closes the page, takes the plugin out of your coding agents, and removes the program and the line in your shell's settings.
+This closes the page once nothing is in work any more, takes the plugin out of your coding agents, and removes the program and the line in your shell's settings. If there are other programs in the same folder, such as Hexcomb, the line stays, because they are found by it as well.
+
+If Rowcomb is in another folder, nothing is removed, and the command says where it is.
 
 **What stays, and where.** The command names the folders that are left. If you don't need them any more, delete them:
 
@@ -75,7 +77,7 @@ This closes the page, takes the plugin out of your coding agents, and removes th
 |---|---|---|
 | Your checkpoints, which are copies of your data, and the record | `~/.local/state/rowcomb` | `%LOCALAPPDATA%\rowcomb` |
 | Your labels, and the connections that you have added | `~/.config/rowcomb` | `%APPDATA%\rowcomb` |
-| Passwords that you gave to Rowcomb | In your keychain, under `rowcomb` | In the Credential Manager, with `rowcomb` in their name |
+| Passwords that you gave to Rowcomb, for connections that you have added | In your keychain, under `rowcomb` | In the Credential Manager, with `rowcomb` in their name |
 
 `rowcomb disconnect <database>` removes a connection with its password, so do that before you remove Rowcomb.
 

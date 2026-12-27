@@ -31,6 +31,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 rich=false
 job=
 changed=false
+doing=installed
 set_up_display() {
     # ROWCOMB_SHOW=always is for testing the display where there is no terminal.
     if [ "${ROWCOMB_SHOW:-}" = always ] || { [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; }; then rich=true; fi
@@ -86,11 +87,11 @@ fail() {
     if "$rich"; then
         # Here it is a sentence of its own.
         first=$(printf '%.1s' "$1" | tr '[:lower:]' '[:upper:]')
-        printf '%s  %s%s Rowcomb was not installed%s\n    %s\n' "$clear" "$red" "$cross" "$off" "$first${1#?}" >&2
+        printf '%s  %s%s Rowcomb was not %s%s\n    %s\n' "$clear" "$red" "$cross" "$doing" "$off" "$first${1#?}" >&2
         "$changed" || printf '    %sNothing on your computer was changed.%s\n' "$dim" "$off" >&2
         printf '\n' >&2
     else
-        printf 'Rowcomb was not installed: %s\n' "$1" >&2
+        printf 'Rowcomb was not %s: %s\n' "$doing" "$1" >&2
     fi
     exit 1
 }
@@ -170,45 +171,88 @@ profiles() {
     esac
 }
 
-# Makes new terminals find programs in a folder. $1 is the folder.
-add_to_path() {
-    case "$1" in
-        "$HOME"/*) folder="\$HOME${1#"$HOME"}" ;;
-        *) folder=$1 ;;
+# The line for a shell's settings that makes new terminals find programs in our folder. $1 is the file.
+our_line() {
+    case "$to" in
+        "$HOME"/*) folder="\$HOME${to#"$HOME"}" ;;
+        *) folder=$to ;;
     esac
-    profiles | {
-        files=
-        while IFS= read -r file; do
-            case "$file" in
-                *.fish) line="fish_add_path --global \"$folder\" $mark" ;;
-                *) line="export PATH=\"$folder:\$PATH\" $mark" ;;
-            esac
-            if [ -f "$file" ] && grep -Fqx "$line" "$file"; then continue; fi
-            mkdir -p "$(dirname "$file")"
-            # Start on a new line, even if the file doesn't end with one.
-            if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then printf '\n' >>"$file"; fi
-            printf '%s\n' "$line" >>"$file"
-            "$rich" || say "Added $1 to your PATH in $file"
-            files="$files${files:+ and }$(short "$file")"
-        done
-        [ -z "$files" ] || did 'New terminals will find it' "one line added to $files"
-    }
+    case "$1" in
+        # Older versions of fish have no command for it.
+        *.fish) printf '%s' "contains -- \"$folder\" \$PATH; or set -gx PATH \"$folder\" \$PATH $mark" ;;
+        *) printf '%s' "export PATH=\"$folder:\$PATH\" $mark" ;;
+    esac
+}
+has_our_line() { [ -f "$1" ] && LC_ALL=C grep -Fqx -e "$(our_line "$1")" "$1" 2>/dev/null; }
+# Does something with each line of a list, also if there are spaces in it. $1 is the list, and $2 what to do.
+each() {
+    old_ifs=$IFS
+    IFS='
+'
+    set -f
+    for one in $1; do
+        IFS=$old_ifs
+        "$2" "$one"
+    done
+    IFS=$old_ifs
+    set +f
 }
 
-# Takes our lines out of the shell's files again, and leaves everything else as it is.
+add_to_path() {
+    files=
+    each "$(profiles)" add_line
+    [ -z "$files" ] || did 'New terminals will find it' "one line added to $files"
+}
+add_line() {
+    if has_our_line "$1"; then return; fi
+    line=$(our_line "$1")
+    # Start on a new line, even if the file doesn't end with one.
+    if [ -s "$1" ] && [ -n "$(tail -c 1 "$1" 2>/dev/null)" ]; then line="
+$line"; fi
+    if { mkdir -p "$(dirname "$1")" && printf '%s\n' "$line" >>"$1"; } 2>/dev/null; then
+        "$rich" || say "Added $to to your PATH in $1"
+        files="$files${files:+ and }$(short "$1")"
+    else
+        note "$(short "$1") can't be written to. To find Rowcomb in new terminals, add this line to it yourself: $(our_line "$1")"
+    fi
+}
+
+is_it_ours() { ! has_our_line "$1" || ours=true; }
+
+# Takes our line out of the shell's files again, and leaves everything else as it is.
 remove_from_path() {
     files=
-    for file in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
-        "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rowcomb.fish"; do
-        if [ ! -f "$file" ] || ! grep -Fq "$mark" "$file"; then continue; fi
-        rest=$(mktemp)
-        grep -Fv "$mark" "$file" >"$rest" || :
-        if [ -s "$rest" ]; then cat "$rest" >"$file"; else rm -f "$file"; fi
-        rm -f "$rest"
-        "$rich" || say "Cleaned $file"
-        files="$files${files:+, }$(short "$file")"
-    done
+    each "$settings_files" remove_line
     [ -z "$files" ] || did 'Took our line out of your shell settings' "$files"
+}
+remove_line() {
+    has_our_line "$1" || return 0
+    # Somebody's settings are worth more than a tidy end. So the rest is written only if it is whole, and it is compared afterwards.
+    rest=$(mktemp 2>/dev/null) || rest=
+    exact=$(our_line "$1" | sed 's|[][\\/.*^$]|\\&|g')
+    if [ -n "$rest" ] && LC_ALL=C sed "/^$exact\$/d" "$1" >"$rest" 2>/dev/null && is_the_rest "$1" "$rest"; then
+        case "$1" in
+            # This file is ours.
+            */rowcomb.fish) if [ ! -s "$rest" ] && rm -f "$1" 2>/dev/null; then : >"$rest.done"; fi ;;
+        esac
+        if [ -e "$rest.done" ] || { cat "$rest" >"$1"; } 2>/dev/null; then
+            if [ -e "$rest.done" ] || [ "$(cksum <"$rest")" = "$(cksum <"$1")" ]; then
+                rm -f "$rest" "$rest.done"
+                "$rich" || say "Cleaned $1"
+                files="$files${files:+, }$(short "$1")"
+                return
+            fi
+            note "$(short "$1") couldn't be written in full. All of it, without our line, is in $rest"
+            return
+        fi
+    fi
+    [ -z "$rest" ] || rm -f "$rest" "$rest.done"
+    note "$(short "$1") couldn't be changed. It has one line of ours, which you can delete: $(our_line "$1")"
+}
+# Whether everything is in the second file but our lines. The last line may have got an end that it didn't have.
+is_the_rest() {
+    all=$(($(wc -l <"$1"))) ours=$(LC_ALL=C sed -n "/^$exact\$/p" "$1" | wc -l) left=$(($(wc -l <"$2")))
+    [ "$left" = "$((all - ours))" ] || [ "$left" = "$((all - ours + 1))" ]
 }
 
 # Whether the program that is there has a command. The first version had fewer.
@@ -229,7 +273,23 @@ add_short_name() {
 }
 
 uninstall() {
-    if short_is_ours; then rm -f "$to/rwc"; fi
+    doing=removed
+    # Every file that a line of ours can be in.
+    settings_files="${ZDOTDIR:-$HOME}/.zshrc
+$HOME/.bashrc
+$HOME/.bash_profile
+$HOME/.bash_login
+$HOME/.profile
+${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rowcomb.fish"
+    if [ ! -f "$to/rowcomb" ]; then
+        did "Rowcomb is not in $(short "$to")" '' "Rowcomb is not in $to"
+        other=$(command -v rowcomb 2>/dev/null || :)
+        case "$other" in
+            "$to"/*) ;;
+            "${CARGO_HOME:-$HOME/.cargo}"/bin/*) elsewhere "$other" 'cargo uninstall rowcomb' ;;
+            /*) elsewhere "$other" "curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --uninstall --to \"$(dirname "$other")\"" ;;
+        esac
+    fi
     if [ -f "$to/rowcomb" ]; then
         # A page that is still open would go on without its program, and the plugin for coding agents is of no use then. If one of them
         # doesn't answer, that is no reason to stop.
@@ -244,27 +304,49 @@ uninstall() {
                     *) say "Its plugin may still be in your coding agents. See https://github.com/engrmnaveed/rowcomb/blob/main/docs/beside-your-agent.md" ;;
                 esac
             fi
+        else
+            note "This version can't take its plugin out of your coding agents. If you added it: https://github.com/engrmnaveed/rowcomb/blob/main/docs/beside-your-agent.md"
         fi
-        rm -f "$to/rowcomb"
+        changed=true
+        if short_is_ours; then rm -f "$to/rwc" 2>/dev/null || :; fi
+        rm -f "$to/rowcomb" "$to"/.rowcomb-new-* 2>/dev/null || fail "$to/rowcomb can't be deleted."
         did "Removed Rowcomb from $(short "$to")" '' "Removed $to/rowcomb"
-    else
-        did "Rowcomb is not in $(short "$to")" '' "Rowcomb is not in $to"
     fi
-    remove_from_path
+    # Other programs in this folder are found by the same line.
+    if [ -z "$(ls -A "$to" 2>/dev/null)" ]; then
+        remove_from_path
+    else
+        ours=false
+        each "$settings_files" is_it_ours
+        ! "$ours" || did "Left $(short "$to") on your PATH" 'other programs are in it' "Left $to on your PATH, because other programs are in it"
+    fi
     states=${XDG_STATE_HOME:-$HOME/.local/state}/rowcomb
     settings=${XDG_CONFIG_HOME:-$HOME/.config}/rowcomb
     checkpoints='Your checkpoints, which are copies of your data, are still in'
     labels='Your labels and connections are still in'
+    # Only a connection that somebody has added can have a password of its own.
+    [ ! -f "$settings/connections.json" ] || note 'Passwords that you gave to Rowcomb are still in your keychain, under the name rowcomb.'
     if "$rich"; then
         printf '\n  %sRowcomb is gone.%s Thank you for trying it.\n' "$bold" "$off"
         [ ! -d "$states" ] || printf '  %s %s\n' "$checkpoints" "$(short "$states")"
         [ ! -d "$settings" ] || printf '  %s %s\n' "$labels" "$(short "$settings")"
         if [ -d "$states" ] || [ -d "$settings" ]; then printf '  %sIf you don'"'"'t need them any more, delete these folders.%s\n' "$dim" "$off"; fi
+        if [ -n "${notes:-}" ]; then printf '\n%s' "$notes"; fi
         printf '\n'
     else
         [ ! -d "$states" ] || say "$checkpoints $states"
         [ ! -d "$settings" ] || say "$labels $settings"
     fi
+}
+
+# It is somewhere else, so nothing is touched here. $1 is where, and $2 what removes it.
+elsewhere() {
+    if "$rich"; then
+        printf '\n  %s%s Nothing was removed.%s Rowcomb is in %s\n  To remove that one: %s\n\n' "$honey" '!' "$off" "$(short "$(dirname "$1")")" "$2"
+    else
+        say "Nothing was removed. Rowcomb is in $(dirname "$1"). To remove that one: $2"
+    fi
+    exit 1
 }
 
 # Names the download for this computer.
@@ -335,16 +417,16 @@ why_not() {
 checksum() {
     if has sha256sum; then
         sha256sum "$1"
-    elif has shasum; then
-        shasum -a 256 "$1"
     else
-        fail "it needs sha256sum or shasum to check the download."
+        shasum -a 256 "$1"
     fi | cut -d ' ' -f 1
 }
 
 install() {
     target=$(target)
     file=rowcomb-$target.tar.gz
+    has sha256sum || has shasum || fail "it needs sha256sum or shasum to check the download."
+    [ ! -d "$to/rowcomb" ] || fail "$(short "$to") has a folder called rowcomb, where the program would go. Choose another place with --to."
     # ROWCOMB_FROM is for testing the installer before a release.
     from=${ROWCOMB_FROM:-https://github.com/engrmnaveed/rowcomb/releases}
     if [ -n "$version" ]; then from=$from/download/v$version; else from=$from/latest/download; fi
@@ -375,7 +457,7 @@ install() {
         did "Downloaded Rowcomb${named:+ $named}" "$(megabytes "$got") MB in $((took > 0 ? took : 1)) s"
     fi
     download "$from/SHA256SUMS" "$temp/sums" || fail "$from/SHA256SUMS could not be downloaded."
-    want=$(grep "[ *]$file\$" "$temp/sums" | cut -d ' ' -f 1)
+    want=$(grep "[ *]$file\$" "$temp/sums" | sed -n 1p | cut -d ' ' -f 1)
     got=$(checksum "$temp/$file")
     if [ -z "$got" ] || [ "$want" != "$got" ]; then fail "the download is damaged. Please try again."; fi
     tar -xzf "$temp/$file" -C "$temp" rowcomb/rowcomb || fail "the download could not be unpacked."
@@ -403,7 +485,7 @@ install() {
         *":$to:"*) found=true ;;
         *)
             found=false
-            add_to_path "$to"
+            add_to_path
             ;;
     esac
 
@@ -488,6 +570,7 @@ main() {
     done
     case "$version" in *[!0-9A-Za-z.-]*) fail "$version is not a version." ;; esac
     to=${to:-$HOME/.local/bin}
+    while [ "$to" != "${to%/}" ] && [ "$to" != / ]; do to=${to%/}; done
     case "$to" in
         /*) ;;
         *) to=$PWD/$to ;;

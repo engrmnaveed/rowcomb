@@ -15,7 +15,9 @@
     },
     "added": { "file": "settings.json", "within": "enabledPlugins" },
     "add": [["plugin", "marketplace", "add", "{source}"], ["plugin", "install", "rowcomb@rowcomb"]],
-    "remove": [["plugin", "uninstall", "rowcomb@rowcomb"]],
+    "remove": ["plugin", "uninstall", "rowcomb@rowcomb"],
+    "forget": ["plugin", "marketplace", "remove", "rowcomb"],
+    "switch_on": "Its plugin is switched off in Claude. To switch it on, look under Plugins, or run: claude plugin enable rowcomb@rowcomb",
     "next": "Quit Claude completely, open it again and start a new chat.\nFrom then on, Rowcomb is asked before each command that Claude wants to run."
   },
   {
@@ -39,7 +41,8 @@
     "added": { "file": "config.toml", "line": "[plugins.\"rowcomb@" },
     "allowed": { "file": "config.toml", "line": "[hooks.state.\"rowcomb@" },
     "add": [["plugin", "marketplace", "add", "{source}"], ["plugin", "add", "rowcomb@rowcomb"]],
-    "remove": [["plugin", "remove", "rowcomb@rowcomb"]],
+    "remove": ["plugin", "remove", "rowcomb@rowcomb"],
+    "forget": ["plugin", "marketplace", "remove", "rowcomb"],
     "next": "Codex runs nothing from a plugin before you allow it, so two steps are left:\n1. Quit ChatGPT completely and open it again.\n2. In a new chat, choose Review hooks, or open Settings › Hooks, and trust Rowcomb. In a terminal, Codex asks when it starts.\nUntil then, Rowcomb guards nothing there."
   }
 ]

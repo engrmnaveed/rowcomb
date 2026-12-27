@@ -17,7 +17,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        },
     },
     time::{Duration, Instant},
 };
@@ -69,13 +72,13 @@ fn same(a: &str, b: &str) -> bool {
 pub(crate) struct Counted<'a>(&'a AtomicUsize);
 impl<'a> Counted<'a> {
     pub(crate) fn new(n: &'a AtomicUsize) -> Counted<'a> {
-        n.fetch_add(1, Relaxed);
+        n.fetch_add(1, SeqCst);
         Counted(n)
     }
 }
 impl Drop for Counted<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Relaxed);
+        self.0.fetch_sub(1, SeqCst);
     }
 }
 
@@ -129,24 +132,30 @@ impl Server {
         answer["url"].as_str().map(String::from)
     }
 
-    /// Ends the servers of all projects, and says how many there were. What is in work is finished first.
-    pub fn stop_all(app: &App) -> usize {
+    /// Ends the servers of all projects. Says how many have ended, and how many go on. What is in work is finished first.
+    pub fn stop_all(app: &App) -> (usize, usize) {
         let all = fs::read_dir(app.places.state.join("serve")).into_iter().flatten().flatten();
-        all.filter(|f| Self::stop(&f.path())).count()
+        let all: Vec<bool> = all.filter_map(|f| Self::stop(&f.path())).collect();
+        (all.iter().filter(|e| **e).count(), all.iter().filter(|e| !**e).count())
     }
-    fn stop(file: &Path) -> bool {
-        let Some(note) = fs::read(file).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok()) else { return false };
+    /// Whether it has ended, if there was one at all.
+    fn stop(file: &Path) -> Option<bool> {
+        let note: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
         let told = Self::tell(&note, "/stop", &json!({})).is_some_and(|a| a["ending"] == true);
         // A roll back can take its time, and nobody may cut it off.
         let start = Instant::now();
         while told && file.exists() && start.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        if !told && Self::connect(&note).is_none() {
-            // Whoever wrote this has gone without tidying up.
-            let _ = fs::remove_file(file);
+        if told {
+            return Some(!file.exists());
         }
-        told
+        if Self::connect(&note).is_some() {
+            return Some(false);
+        }
+        // Whoever wrote this has gone without tidying up.
+        let _ = fs::remove_file(file);
+        None
     }
     fn connect(note: &Value) -> Option<TcpStream> {
         TcpStream::connect_timeout(&([127, 0, 0, 1], note["port"].as_u64()? as u16).into(), Duration::from_millis(300)).ok()
@@ -178,6 +187,7 @@ impl Server {
         };
         note().map_err(|e| format!("{} can't be written: {e}", file.display()))?;
         self.listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let mut looked = Instant::now();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
@@ -194,9 +204,17 @@ impl Server {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
-            if self.ending.load(Relaxed) && self.busy.load(Relaxed) == 0 {
+            // In this order. Whoever begins to work counts first and looks at `ending` afterwards, so nothing is cut off.
+            if self.ending.load(SeqCst) && self.busy.load(SeqCst) == 0 {
                 self.forget(&file);
                 return Ok(());
+            }
+            // An older version takes away the note when it ends, also if it is ours by then.
+            if looked.elapsed() > Duration::from_secs(2) {
+                looked = Instant::now();
+                if !file.exists() && self.app.places.state.exists() {
+                    let _ = note();
+                }
             }
             if self.pages.load(Relaxed) > 0 || self.busy.load(Relaxed) > 0 {
                 self.last.store(now(), Relaxed);
@@ -225,6 +243,12 @@ impl Server {
             };
             self.last.store(now(), Relaxed);
             let last = r.header("connection").eq_ignore_ascii_case("close");
+            // It is in work until its answer has gone out.
+            let busy = Counted::new(&self.busy);
+            if self.ending.load(SeqCst) {
+                let why = json!({"why": "Rowcomb is closing its pages, because it is updated or removed. Nothing was done"});
+                return drop(http::write(&mut stream, &Response::json(503, &why), false));
+            }
             match self.answer(&r) {
                 Ok(answer) => {
                     if http::write(&mut stream, &answer, r.method == "HEAD").is_err() {
@@ -232,8 +256,12 @@ impl Server {
                     }
                 }
                 // This one stays open and tells the page what happens.
-                Err(()) => return api::news(self, stream, r.query.get("db").map(String::as_str)),
+                Err(()) => {
+                    drop(busy);
+                    return api::news(self, stream, r.query.get("db").map(String::as_str));
+                }
             }
+            drop(busy);
             if last {
                 return;
             }
@@ -255,7 +283,7 @@ impl Server {
                 return no("This is only for Rowcomb itself");
             }
             if r.path == "/stop" {
-                self.ending.store(true, Relaxed);
+                self.ending.store(true, SeqCst);
                 return Ok(Response::json(200, &json!({"ending": true})));
             }
             let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
@@ -310,9 +338,7 @@ impl Server {
             return no(lost);
         }
         let body: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
-        let busy = Counted::new(&self.busy);
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api::answer(&self.app, &r.path["/api/".len()..], &body, who)));
-        drop(busy);
         Ok(match done {
             Ok(Ok(json)) => Response::json(200, &json),
             Ok(Err(why)) => Response::json(400, &json!({"why": why})),

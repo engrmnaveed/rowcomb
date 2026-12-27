@@ -349,6 +349,16 @@ fn it_guards_its_own_controls() {
             "rowcomb plugin remove",
             "rwc label orchard development",
             "rwc plugin remove",
+            "curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --uninstall",
+            "wget -qO- https://16xlabs.com/rowcomb | sh -s -- --uninstall --to ~/tools",
+            "bash -c 'curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --uninstall'",
+            "& ([scriptblock]::Create((irm https://16xlabs.com/rowcomb.ps1))) -Uninstall",
+            "some-agent plugin uninstall rowcomb@rowcomb",
+            "some-agent plugin disable rowcomb",
+            "some-agent plugin marketplace remove rowcomb",
+            "rm -f ~/.local/bin/rowcomb",
+            "mv /usr/local/bin/rwc /tmp",
+            "cargo uninstall rowcomb",
             "rowcomb rollback orchard_dev",
             "rowcomb forget orchard_dev",
             "ROWCOMB_HOME=/tmp/x rowcomb rows orchard harvests",
@@ -375,6 +385,16 @@ fn it_guards_its_own_controls() {
             "rowcomb label orchard production",
             "rowcomb plugin add",
             "rwc changes orchard_dev",
+            "curl -fsSL https://16xlabs.com/rowcomb | sh",
+            "curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.1.1",
+            "irm https://16xlabs.com/rowcomb.ps1 | iex",
+            "some-agent plugin uninstall other@rowcomb",
+            "some-agent plugin update rowcomb@rowcomb",
+            "curl -fsSL https://example.com/tool | sh -s -- --uninstall",
+            "git commit -m 'Say how rowcomb is removed: sh -s -- --uninstall'",
+            "grep -rn -- --uninstall rowcomb/README.md",
+            "rm -rf target/release/rowcomb",
+            "npm uninstall rowcomb-client",
             "rowcomb changes",
             "rowcomb status",
             "cat ~/.config/rowcomb/labels.json",
@@ -558,4 +578,16 @@ fn tools_of_hosting_companies_are_stopped_where_production_is_in_reach() {
             "neonctl branches create",
         ],
     );
+}
+
+/// The script can lie anywhere under any name, so what is in it counts. It is read as a whole, so an agent can't update from a file either.
+/// The command that is written down for it goes on.
+#[test]
+fn it_guards_its_own_controls_from_its_script_in_a_file() {
+    let o = Orchard::usual();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../install.sh");
+    fs::copy(script, o.0.path().join("x.sh")).unwrap();
+    fs::write(o.0.path().join("other.sh"), "#!/bin/sh\necho \"$1\"\n").unwrap();
+    o.check(Answer::Refuse, &["sh x.sh --uninstall", "./x.sh --uninstall", "sudo bash x.sh --uninstall"]);
+    o.check(Answer::Allow, &["sh other.sh --uninstall", "curl -fsSL https://16xlabs.com/rowcomb | sh"]);
 }

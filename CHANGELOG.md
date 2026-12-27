@@ -8,7 +8,8 @@ What people notice, version by version. Everything else is in the pull requests.
 - **`rwc`** is a short name for `rowcomb`
 - **Windows on ARM** has a package of its own
 - **Claude and Codex:** if you use one of them, Rowcomb asks once whether to add its plugin. `rowcomb plugin add` and `rowcomb plugin remove` do it at any time
-- **After an update,** the page comes from the new version at once. `rowcomb stop` closes all pages
+- **After an update,** the page comes from the new version at once. `rowcomb stop` closes all pages, once nothing is in work any more. Only a page of 0.1.0 that is still open doesn't hear it. That one ends ten minutes after you close it
+- **The guard** refuses an agent that wants to remove Rowcomb or its plugin
 
 ## 0.1.0
 

@@ -26,7 +26,7 @@ function Install-Rowcomb {
     # ROWCOMB_SHOW=always is for testing the display where there is no window.
     $forced = $env:ROWCOMB_SHOW -eq 'always'
     $rich = $forced -or ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected)
-    $state = @{ Named = $Version -replace '^v', ''; Changed = $false; Ready = ''; Notes = @() }
+    $state = @{ Named = $Version -replace '^v', ''; Changed = $false; Ready = ''; Notes = @(); Doing = 'installed' }
     # This file has only plain letters, because older PowerShell garbles anything else. So these signs are made from numbers.
     # The font of the classic window lacks some that Windows Terminal has.
     $modern = $forced -or $env:WT_SESSION
@@ -148,38 +148,69 @@ function Install-Rowcomb {
             [Environment]::SetEnvironmentVariable('RowcombInstaller', $null, 'User')
         }
 
+        # What this script did to a folder that isn't only ours, so that removing takes back exactly that.
+        $memo = Join-Path $To 'rowcomb-installer.txt'
+        $did = @(if (Test-Path $memo) { Get-Content $memo })
+
         if ($Uninstall) {
-            if ($ours) { Remove-Used $short }
-            if (Test-Path $exe) {
+            $state.Doing = 'removed'
+            if (-not (Test-Path $exe)) {
+                Write-Done "Rowcomb is not in $To" '' "Rowcomb is not in $To"
+                $other = Get-Command rowcomb -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($other -and (Split-Path $other.Source) -ne $To) {
+                    $at = Split-Path $other.Source
+                    $how = if ($at -like '*\.cargo\bin') { 'cargo uninstall rowcomb' }
+                    else { "& ([scriptblock]::Create((irm https://16xlabs.com/rowcomb.ps1))) -Uninstall -To '$at'" }
+                    Write-Host "$(if ($rich) { "`n  " })Nothing was removed. Rowcomb is in $at. To remove that one: $how"
+                    return
+                }
+            }
+            else {
                 # A page that is still open would go on without its program, and the plugin for coding agents is of no use then.
                 # If one of them doesn't answer, that is no reason to stop.
+                $guide = 'https://github.com/engrmnaveed/rowcomb/blob/main/docs/beside-your-agent.md'
                 try {
                     if (((& $exe --help) -join ' ') -match 'plugin remove') {
                         & $exe stop | Out-Null
                         if ($rich -and -not $forced) { & $exe plugin remove }
                         elseif (((& $exe plugin remove) -join ' ') -match '"removed":\["') { Write-Host 'Took its plugin out of your coding agents' }
                     }
-                } catch { }
+                    else { Write-Note "This version can't take its plugin out of your coding agents. If you added it: $guide" }
+                }
+                catch { Write-Note "Its plugin may still be in your coding agents: $guide" }
+                $state.Changed = $true
+                if ($ours) { Remove-Used $short }
                 Remove-Used $exe
                 Write-Done "Removed Rowcomb from $To" '' "Removed $exe"
-                if (-not (Get-ChildItem $To -Force)) { Remove-Item $To }
             }
-            else { Write-Done "Rowcomb is not in $To" '' "Rowcomb is not in $To" }
-            if ($folders -contains $To) {
-                # Everything else stays exactly as it is, even an empty entry.
-                $us = [regex]::Escape($To)
-                Save-Path ($path -replace "(?<=^|;)$us;", '' -replace ";?(?<=^|;)$us$", '')
-                Write-Done 'Took it out of your PATH' '' 'Took it out of your PATH'
+            Get-ChildItem $To -Filter 'rowcomb.old-*' -ErrorAction SilentlyContinue | ForEach-Object { try { Remove-Used $_.FullName } catch { } }
+            if (Test-Path $memo) { Remove-Item $memo }
+            $rest = @(Get-ChildItem $To -Force -ErrorAction SilentlyContinue)
+            # Other programs in this folder are found by the same entry, and an entry that was there before isn't ours.
+            if ($did -contains 'path' -and $folders -contains $To) {
+                if ($rest) { Write-Done "Left $To on your PATH" 'other files are in it' "Left $To on your PATH, because other files are in it" }
+                else {
+                    # Everything else stays exactly as it is, even an empty entry.
+                    $us = [regex]::Escape($To)
+                    Save-Path ($path -replace "(?<=^|;)$us;", '' -replace ";?(?<=^|;)$us$", '')
+                    Write-Done 'Took it out of your PATH' '' 'Took it out of your PATH'
+                }
             }
+            if ($did -contains 'folder' -and -not $rest) { Remove-Item $To }
             $kept = @()
             foreach ($k in @((Join-Path $env:LOCALAPPDATA 'rowcomb'), 'Your checkpoints, which are copies of your data, are still in'),
                 @((Join-Path $env:APPDATA 'rowcomb'), 'Your labels and connections are still in')) {
                 if (Test-Path $k[0]) { $kept += "$($k[1]) $($k[0])" }
             }
+            # Only a connection that somebody has added can have a password of its own.
+            if (Test-Path (Join-Path $env:APPDATA 'rowcomb\connections.json')) {
+                Write-Note 'Passwords that you gave to Rowcomb are still in the Credential Manager, with rowcomb in their name.'
+            }
             if ($rich) {
                 Write-Host "`n  Rowcomb is gone. Thank you for trying it."
                 foreach ($k in $kept) { Write-Host "  $k" }
                 if ($kept) { Write-Host "  If you don't need them any more, delete these folders." -ForegroundColor DarkGray }
+                foreach ($n in $state.Notes) { Write-Host "`n  ! " -ForegroundColor Yellow -NoNewline; Write-Host $n -NoNewline }
                 Write-Host
             }
             else { foreach ($k in $kept) { Write-Host $k } }
@@ -223,14 +254,34 @@ function Install-Rowcomb {
             if ($LASTEXITCODE -ne 0) { throw "the program doesn't run on this computer." }
             Write-Done 'Checked that nothing is missing or damaged'
 
-            New-Item -ItemType Directory $To -Force | Out-Null
-            # Windows can't replace a program that is running, but it can move it aside.
-            $state.Changed = $true
-            Get-ChildItem $To -Filter 'rowcomb.old-*' | Remove-Item -ErrorAction SilentlyContinue
-            foreach ($f in @($exe) + @($short | Where-Object { $ours })) {
-                if (Test-Path $f) { Move-Item $f (Join-Path $To "rowcomb.old-$([guid]::NewGuid())") }
+            if (Test-Path $exe -PathType Container) { throw "$To has a folder called rowcomb.exe, where the program would go. Choose another place with -To." }
+            if (-not (Test-Path $To)) {
+                New-Item -ItemType Directory $To -Force | Out-Null
+                $did += 'folder'
             }
-            Copy-Item $new $exe
+            # The new program is complete beside the old one before that is touched.
+            $next = Join-Path $To "rowcomb.new-$([guid]::NewGuid())"
+            try { Copy-Item $new $next; if ((Get-Sum $next) -ne (Get-Sum $new)) { throw "$To can't be written to in full." } }
+            catch { Remove-Item $next -ErrorAction SilentlyContinue; throw }
+            Get-ChildItem $To -Filter 'rowcomb.old-*' | Remove-Item -ErrorAction SilentlyContinue
+            # Windows can't replace a program that is running, but it can move it aside. If the last step fails, everything goes back.
+            $aside = @()
+            try {
+                foreach ($f in @($short | Where-Object { $ours }) + @($exe)) {
+                    if (Test-Path $f) {
+                        $old = Join-Path $To "rowcomb.old-$([guid]::NewGuid())"
+                        Move-Item $f $old
+                        $aside += , @($old, $f)
+                    }
+                }
+                Move-Item $next $exe
+            }
+            catch {
+                foreach ($a in $aside) { if (-not (Test-Path $a[1])) { Move-Item $a[0] $a[1] -ErrorAction SilentlyContinue } }
+                Remove-Item $next -ErrorAction SilentlyContinue
+                throw
+            }
+            $state.Changed = $true
             Get-ChildItem $To -Filter 'rowcomb.old-*' | Remove-Item -ErrorAction SilentlyContinue
             $number = ($is -split ' ')[1]
             if (-not $was) { Write-Done "Installed in $To" '' "Installed $is in $To" }
@@ -249,8 +300,12 @@ function Install-Rowcomb {
         $added = $folders -notcontains $To
         if ($added) {
             Save-Path $(if ($path -eq '') { $To } elseif ($path.EndsWith(';')) { "$path$To;" } else { "$path;$To" })
+            $did += 'path'
             Write-Done 'New windows will find it' 'added to your PATH' 'Added it to your PATH'
         }
+        # In the usual folder nothing else can be, so an earlier version needs no note about it.
+        if (-not (Test-Path $memo) -and $To -eq (Join-Path $env:LOCALAPPDATA 'Programs\Rowcomb')) { $did += 'folder', 'path' }
+        if ($did) { Set-Content $memo ($did | Select-Object -Unique) }
         if (($env:Path -split ';') -notcontains $To) { $env:Path = "$env:Path;$To" }
 
         $first = Get-Command rowcomb -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -285,9 +340,9 @@ function Install-Rowcomb {
     try { Invoke-Install }
     catch {
         $why = "$_"
-        if (-not $rich -or $forced) { throw "Rowcomb was not installed: $why" }
+        if (-not $rich -or $forced) { throw "Rowcomb was not $($state.Doing): $why" }
         Clear-Line
-        Write-Host "  $($sign.Bad) Rowcomb was not installed" -ForegroundColor Red
+        Write-Host "  $($sign.Bad) Rowcomb was not $($state.Doing)" -ForegroundColor Red
         Write-Host "    $($why.Substring(0, 1).ToUpper())$($why.Substring(1))"
         if (-not $state.Changed) { Write-Host '    Nothing on your computer was changed.' -ForegroundColor DarkGray }
         Write-Host

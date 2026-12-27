@@ -45,7 +45,7 @@ fn list(all: &[(String, Result<()>)], good: bool) -> Vec<&str> {
 
 /// Adds the plugin wherever it is missing, or to one agent.
 pub fn add(app: &App, only: Option<&str>) -> Result<Answer> {
-    let c = Computer::new(&app.shell)?;
+    let c = Computer::new(app)?;
     let all = chosen(&c, only)?;
     if all.is_empty() {
         return Err(format!("There is no coding agent on this computer that Rowcomb has a plugin for. By hand: {GUIDE}"));
@@ -54,8 +54,8 @@ pub fn add(app: &App, only: Option<&str>) -> Result<Answer> {
     if !there.is_empty() {
         say(&format!("  Rowcomb is in {} already.", beside::names(&there)));
     }
-    for f in there.iter().filter(|f| !f.allowed) {
-        say(&format!("\n  {}", f.agent.next.replace('\n', "\n  ")));
+    for text in there.iter().filter_map(Found::missing) {
+        say(&format!("\n  {}", text.replace('\n', "\n  ")));
     }
     let done = add_to(&c, &new);
     if !list(&done, false).is_empty() {
@@ -81,7 +81,7 @@ fn add_to(c: &Computer, all: &[Found]) -> Vec<(String, Result<()>)> {
 
 /// Takes the plugin out again. Nothing to take out is fine.
 pub fn remove(app: &App, only: Option<&str>) -> Result<Answer> {
-    let c = Computer::new(&app.shell)?;
+    let c = Computer::new(app)?;
     let l = look();
     let one = |f: &Found| {
         let done = c.remove(f);
@@ -104,7 +104,7 @@ pub fn remove(app: &App, only: Option<&str>) -> Result<Answer> {
 /// Asks once whether to add the plugin, if there is anything to ask and somebody to answer.
 pub fn offer(app: &App) {
     // A trial leaves everything outside of its own folder alone.
-    let (Ok(c), true, false) = (Computer::new(&app.shell), std::io::stdout().is_terminal(), app.places.trial) else { return };
+    let (Ok(c), true, false) = (Computer::new(app), std::io::stdout().is_terminal(), app.places.trial) else { return };
     let asked = beside::asked(&app.places);
     let new: Vec<Found> = c.agents().into_iter().filter(|f| !f.added && !asked.contains(&f.agent.name)).collect();
     if new.is_empty() {
@@ -122,7 +122,7 @@ pub fn offer(app: &App) {
         l.off
     );
     println!("  {}", WHY.replace(", and remembers", ",\n  and remembers"));
-    println!("  {}Its plugin comes from Rowcomb's page on GitHub, and you can remove it at any time.{}\n", l.dim, l.off);
+    println!("  {}Its plugin comes from {}, and you can remove it at any time.{}\n", l.dim, c.source(), l.off);
     let Some(keys) = keys() else { return };
     let mut no = false;
     for f in &new {
