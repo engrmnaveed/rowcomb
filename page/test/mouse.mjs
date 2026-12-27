@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-mouse-"));
@@ -29,7 +30,7 @@ async function use(browser, width) {
   const server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
   servers.push(server);
 
-  const context = await browser.newContext({ viewport: { width, height: 800 }, acceptDownloads: true, permissions: ["clipboard-read", "clipboard-write"] });
+  const context = await browser.newContext({ viewport: { width, height: 800 }, acceptDownloads: true });
   const page = await context.newPage(), faults = [];
   page.setDefaultTimeout(15_000);
   page.on("pageerror", (e) => faults.push(String(e)));
@@ -144,7 +145,12 @@ async function use(browser, width) {
   await is("the first row", () => cell(0, 0).innerText(), "1");
   await drag(await middle(cell(1, 3)), await middle(cell(3, 1)));
   await is("the sum", standing, "3 rows × 2 columns · sum 16.5 · average 2.75");
-  const board = () => page.evaluate(() => navigator.clipboard.readText());
+  // Pasted like by hand, because only some browsers let a page read the clipboard.
+  const board = async () => {
+    await page.evaluate(() => { const t = document.createElement("textarea"); t.id = "board"; document.body.append(t); t.focus(); });
+    await page.keyboard.press("ControlOrMeta+v");
+    return page.evaluate(() => { const t = document.getElementById("board"), v = t.value; t.remove(); return v; });
+  };
   await page.keyboard.press("ControlOrMeta+c");
   await is("copied", board, "1.0\t3\n1.5\t4\n2.0\t5");
   await cell(2, 1).click({ button: "right" });
@@ -246,7 +252,7 @@ async function use(browser, width) {
 
 let browser;
 try {
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const done = await Promise.allSettled([600, 1440].map((w) => use(browser, w)));
   const failed = done.filter((d) => d.status === "rejected");
   for (const f of failed) console.error(f.reason);

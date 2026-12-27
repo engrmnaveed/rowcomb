@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-hands-")), at = join(dir, "orchard"), env = { ...process.env, ROWCOMB_HOME: join(dir, "home") };
@@ -22,7 +23,7 @@ try {
     with recursive n(i) as (select 1 union all select i + 1 from n where i < 8000) insert into trees (id, kind, field, height) select i * 10, 'Tree ' || i, 'Field ' || (i % 7), i / 2.0 from n;
     create view tall as select kind, height from trees where height > 0`);
   server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const context = await browser.newContext({ viewport: { width: 1300, height: 800 }, acceptDownloads: true });
   const page = await context.newPage(), faults = [];
   page.setDefaultTimeout(15_000);

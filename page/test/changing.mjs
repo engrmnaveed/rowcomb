@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-changing-"));
@@ -242,7 +243,7 @@ async function use(browser, width) {
 
 let browser;
 try {
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const done = await Promise.allSettled([600, 1440].map((w) => use(browser, w)));
   const failed = done.filter((d) => d.status === "rejected");
   for (const f of failed) console.error(f.reason);

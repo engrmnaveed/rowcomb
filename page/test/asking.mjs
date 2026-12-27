@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-asking-"));
@@ -147,7 +148,8 @@ async function use(browser, width) {
   await press("Control+Enter");
   await is("the first statement", answer, [["Apple"]]);
   assert.equal((await page.locator(".paint").innerText()).replaceAll("\u200b", ""), await field(), "the colours show another text");
-  await press("Home");
+  // To the beginning of the line. On a Mac, Home only scrolls in some browsers.
+  await press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
   for (let i = 0; i < 22; i++) await press("Shift+ArrowRight");
   await see("Run what is selected");
   await press("Control+Enter");
@@ -198,7 +200,7 @@ async function use(browser, width) {
 
 let browser;
 try {
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const done = await Promise.allSettled([600, 1440].map((w) => use(browser, w)));
   const failed = done.filter((d) => d.status === "rejected");
   for (const f of failed) console.error(f.reason);

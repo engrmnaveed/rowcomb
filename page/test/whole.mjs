@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const box = `rowcomb-test-page-${process.pid}`;
@@ -81,7 +82,8 @@ async function walk(p, width, height) {
   await see("Last row of about 1,000,");
   // As fast as the rows come. Through every load, the cursor has to stay on its row.
   const loaded = () => page.evaluate(() => { const t = window.rowcomb.state.tabs[window.rowcomb.state.tab]; return !t.grid.busy && (t.grid.row > 60 || !t.grid.before); });
-  for (let i = 0; i < 25; i++) { await press("PageUp"); await until("more rows", loaded); }
+  const inView = () => page.evaluate(() => { const r = document.querySelector(".row.cur")?.getBoundingClientRect(), g = document.querySelector(".grid").getBoundingClientRect(); return !!r && r.top >= g.top && r.bottom <= g.bottom; });
+  for (let i = 0; i < 25; i++) { await press("PageUp"); await until("more rows", loaded); await until("the marked row in view", inView, cursor); }
   await until("rows before", async () => (await cursor()) === "999500", cursor);
   await see("Row 501 from the end");
   // Opening a table and scrolling through it is no reason to compare once more.
@@ -380,7 +382,7 @@ try {
   psql("postgres", "create database orchard; create database orchard_beside template orchard_first; create database orchard_wide template orchard_first");
   psql("orchard", "create table people (id int primary key, name text); insert into people values (1, 'Somebody real')");
   const places = [[project("orchard_beside", port), 600, 900], [project("orchard_wide", port), 1440, 900]];
-  browser = await chromium.launch();
+  browser = await engine.launch();
   // Both at once, because they have nothing in common but the server.
   const done = await Promise.allSettled(places.map((p) => walk(...p)));
   // After everything that was done with a million rows.

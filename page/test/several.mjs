@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-several-")), at = join(dir, "orchard"), env = { ...process.env, ROWCOMB_HOME: join(dir, "home") };
@@ -26,7 +27,7 @@ try {
     sql(n, "update harvests set kilos = 0 where id < 3; update trees set kind = 'Gone' where id = 1");
   }
   server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const page = await (await browser.newContext({ viewport: { width: 1300, height: 800 } })).newPage(), faults = [];
   page.on("pageerror", (e) => faults.push(String(e)));
   const press = async (...keys) => { for (const k of keys) await page.keyboard.press(k); };

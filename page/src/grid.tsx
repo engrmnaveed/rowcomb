@@ -106,8 +106,9 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
     had.current = g.front;
     if (by && box.current) { box.current.scrollTop += by * HIGH; setTop(box.current.scrollTop); }
   }, [g.front]);
-  // The grid follows the cursor when it was moved, and not when the user scrolls away from it.
-  useEffect(() => {
+  // The grid follows the cursor when it was moved, and not when the user scrolls away from it. In the same step in which the rows are drawn:
+  // later, rows could have come in front, and the cursor would be looked for at a place that is right for other rows.
+  useLayoutEffect(() => {
     const b = box.current;
     if (!b || !g.rows.length) return;
     const y = (g.row + front) * HIGH, n = all.indexOf(g.column);
