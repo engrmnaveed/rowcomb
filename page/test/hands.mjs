@@ -119,6 +119,8 @@ try {
   await page.keyboard.down("Enter");
   await page.keyboard.up("Enter");
   await until("written", () => sql("select kind = '' from trees where id = 80") === "1");
+  // The database knows it a moment before the page does.
+  await until("the page knows it", async () => (await page.locator(".toast").getByRole("button", { name: "Take back" }).count()) === 1);
   await press("Control+Alt+Backspace");
   await see("Take back your last change");
   await page.evaluate(async () => { for (let i = 0; i < 12; i++) { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", repeat: true, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 50)); } });
