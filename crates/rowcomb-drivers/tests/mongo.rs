@@ -102,6 +102,26 @@ fn with_docker_mongodb_tells_what_there_is() {
         for name in [0, 4, 1] {
             db.rows(&all[name].clone(), &Window { limit: 5, ..Window::default() }).unwrap();
         }
+        // A view needs no ids. It is counted from the start, and every row says its place.
+        c.mongo_ask("orchard_dev", "db.createView('bare', 'trees', [{$sort: {_id: 1}}, {$project: {_id: 0, kind: 1}}])");
+        let bare = db.tables().unwrap().into_iter().find(|t| t.name == "bare").unwrap();
+        assert!(bare.key.is_empty());
+        for back in [false, true] {
+            let (mut places, mut after) = (vec![], vec![]);
+            loop {
+                let r = db.rows(&bare, &Window { after, back, limit: 70, ..Window::default() }).unwrap();
+                assert_eq!(r.columns, ["kind"]);
+                let some: Vec<usize> = r.rows.iter().map(|r| r[1].as_ref().unwrap().parse().unwrap()).collect();
+                after = vec![if back { some[0] } else { some[some.len() - 1] }.to_string()];
+                places.extend(some);
+                if !r.more {
+                    break;
+                }
+            }
+            places.sort_unstable();
+            assert_eq!(places, (1..=500).collect::<Vec<_>>(), "{back}");
+        }
+        c.mongo_ask("orchard_dev", "db.bare.drop()");
         db.describe(&mut all).unwrap();
         let fields: Vec<_> = all[2].columns.iter().map(|c| (c.name.as_str(), c.kind.as_str(), c.nullable)).collect();
         assert_eq!(
@@ -202,6 +222,25 @@ fn with_docker_questions_to_mongodb_can_only_read() {
         }
         assert_eq!(db.ask("db.trees.countDocuments({kind: 'Pear'})", 1).unwrap().rows[0][0].as_deref(), Some("167"));
         assert!(db.ask("db.trees.find()", 10).unwrap().more && !db.ask("db.trees.find().limit(5)", 10).unwrap().more);
+        // An option is kept to, or refused, but never left out without a word.
+        let first = |r: rowcomb_drivers::Rows| r.rows[0][0].clone().unwrap();
+        let loose = "{collation: {locale: 'en', strength: 2}}";
+        for (q, is) in [
+            (format!("db.trees.countDocuments({{kind: 'APPLE'}}, {loose})"), "167"),
+            (format!("db.trees.find({{kind: 'APPLE'}}, {{}}, {loose}).count()"), "167"),
+            (format!("db.trees.aggregate([{{$match: {{kind: 'APPLE'}}}}, {{$count: 'n'}}], {loose})"), "167"),
+            ("db.trees.countDocuments({}, {limit: 2})".into(), "2"),
+            ("db.trees.findOne({}, {}, {sort: {_id: -1}})".into(), "500"),
+        ] {
+            assert_eq!(first(db.ask(&q, 5).unwrap_or_else(|e| panic!("{q}: {e}"))), is, "{q}");
+        }
+        for q in [
+            "db.trees.find({}, {}, {tailable: true})",
+            "db.trees.countDocuments({}, {odd: 1})",
+            "db.trees.aggregate([], {bypassDocumentValidation: true})",
+        ] {
+            assert!(db.ask(q, 5).unwrap_err().contains("doesn't know the option"), "{q}");
+        }
         // A question that never ends is stopped, and the connection is as good as before.
         db.patience = std::time::Duration::from_millis(500);
         let why = db.ask("db.trees.find({$where: 'while (true) {}'})", 10).unwrap_err();
@@ -293,7 +332,7 @@ fn with_docker_mongodb_is_changed_by_hand_all_or_nothing() {
             (edit(Do::Set, "2", &[], &[("kind", Some("x"))]), "Somebody has changed"),
             (edit(Do::Add, "", &[], &[("_id", Some("3"))]), "already"),
             (edit(Do::Set, "3", &[], &[("_id", Some("4"))]), "can't be changed"),
-            (edit(Do::Set, "3", &[], &[("kind", Some("{\"a\":"))]), "ends too early"),
+            (edit(Do::Set, "3", &[], &[("row", Some("{\"a\":"))]), "ends too early"),
         ] {
             // The good one in front of it must not stay either.
             let said = db.change(
@@ -314,6 +353,11 @@ fn with_docker_mongodb_is_changed_by_hand_all_or_nothing() {
             ("db.trees.updateMany({kind: 'Plum'}, {$set: {kind: 'Mirabelle'}})", Some(166)),
             ("db.trees.updateOne({kind: 'Mirabelle'}, {$inc: {row: 1}})", Some(1)),
             ("db.trees.deleteMany({row: {$gt: 100}})", Some(0)),
+            (
+                "db.trees.updateMany({kind: 'PEAR'}, {$set: {kind: 'Pear', sweet: true}}, {collation: {locale: 'en', strength: 2}})",
+                Some(166),
+            ),
+            ("db.trees.updateOne({}, {$set: {last: true}}, {sort: {_id: -1}})", Some(1)),
             ("db.trees.updateOne({_id: 'x'}, {$set: {a: 1}}, {upsert: true})", Some(1)),
             ("db.trees.replaceOne({_id: 'x'}, {b: 2})", Some(1)),
             ("db.trees.deleteOne({_id: 'x'})", Some(1)),
@@ -336,8 +380,16 @@ fn with_docker_mongodb_is_changed_by_hand_all_or_nothing() {
         assert!(db.run_one("db.trees.deleteMany({kind: 'Mirabelle'})", Run::Write(Some(3))).unwrap_err().contains("you saw 3"));
         assert!(db.run_one("db.trees.deleteMany()", Run::Try).unwrap_err().contains("which documents"));
         assert!(db.run_one("db.trees.insertMany([{_id: 'v'}, {_id: 'y'}])", Run::Write(None)).is_err());
+        let why = db.run_one("db.trees.insertMany([{_id: 'v'}, {_id: 'y'}])", Run::Write(None)).unwrap_err();
         if set {
             assert_eq!(truth(), before);
+        } else {
+            assert!(why.contains("may be written"), "{why}");
         }
+        assert!(
+            db.run_one("db.trees.updateMany({}, {$set: {a: 1}}, {multi: false})", Run::Try)
+                .unwrap_err()
+                .contains("doesn't know the option")
+        );
     });
 }

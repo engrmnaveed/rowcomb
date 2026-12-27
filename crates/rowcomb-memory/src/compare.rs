@@ -315,7 +315,8 @@ impl Store {
             let structure = !found.others.is_empty() || found.tables.iter().any(|t| t.made || t.dropped || !t.structure.is_empty());
             let tables: Vec<String> = found.tables.iter().map(|t| t.table.clone()).collect();
             if !tables.is_empty() || structure {
-                found.careful = db.caveat(structure, &tables)?;
+                let rows = found.tables.iter().map(|t| t.new + t.changed + t.gone).sum();
+                found.careful = db.caveat(structure, &tables, rows)?;
             }
             Ok(found)
         });

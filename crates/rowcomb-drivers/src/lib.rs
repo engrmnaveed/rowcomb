@@ -216,8 +216,8 @@ pub trait Keep {
         false
     }
     /// What a person has to know before a roll back begins, if it can't be done in one step. `structure` means that more than rows differ,
-    /// and `tables` are those that differ.
-    fn caveat(&mut self, _structure: bool, _tables: &[String]) -> Result<Option<String>> {
+    /// `tables` are those that differ, and `rows` is how many rows do.
+    fn caveat(&mut self, _structure: bool, _tables: &[String], _rows: u64) -> Result<Option<String>> {
         Ok(None)
     }
     /// Whether something is final already, although `finish` hasn't come yet. Then nobody may say that nothing was done.

@@ -91,11 +91,18 @@ impl App {
         let start = Instant::now();
         let c = self.take(&d, Kind::Start, "By hand", large, news)?;
         let skipped = c.left_out();
+        let unkept = c.not_kept();
         let mut text = format!("Checkpoint of {}: {}, {:.1} s", d.name, summary(&c), start.elapsed().as_secs_f64());
         if !skipped.is_empty() {
             text += &format!("\nToo large to copy: {}. To copy them as well: rowcomb checkpoint {} --large", skipped.join(", "), d.name);
         }
-        Ok(Answer { json: json!({"version": VERSION, "database": d.name, "checkpoint": about(&c), "too_large": skipped}), text })
+        if !unkept.is_empty() {
+            text += &format!("\nNot in it, because Rowcomb doesn't keep time series: {}", unkept.join(", "));
+        }
+        Ok(Answer {
+            json: json!({"version": VERSION, "database": d.name, "checkpoint": about(&c), "too_large": skipped, "not_kept": unkept}),
+            text,
+        })
     }
 
     /// Takes a checkpoint of every database that may have one and can be reached. For the start of an agent's session.
@@ -123,6 +130,9 @@ impl App {
     pub fn changes_of(&self, d: &Database, table: Option<&str>, since: Option<&str>, most: usize) -> Result<(Checkpoint, Changes)> {
         self.remembers(d)?;
         let c = self.pick(d, since)?;
+        if let Some(t) = table.filter(|t| c.not_kept().iter().any(|n| n == t)) {
+            return Err(format!("{t} is a time series, and Rowcomb doesn't keep those. So it can't say what changed in it"));
+        }
         let changes = self.store(d).changes(&mut *self.open(d)?, &c, table, most)?;
         Ok((c, changes))
     }
@@ -272,6 +282,15 @@ impl App {
         Some(match self.take(d, kind, &why, false, &mut |_: &Table, _, _| {}) {
             Ok(c) => {
                 let out = c.left_out();
+                let unkept = c.not_kept();
+                let series = if unkept.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " But it doesn't hold what is in time series, so nothing that happens there can be rolled back: {}.",
+                        unkept.join(", ")
+                    )
+                };
                 let but = if out.is_empty() {
                     String::new()
                 } else {
@@ -282,7 +301,7 @@ impl App {
                     )
                 };
                 format!(
-                    "Rowcomb took a checkpoint of \"{}\" first ({}, {:.1} s). The user can see what this command changes, and roll it back.{but}",
+                    "Rowcomb took a checkpoint of \"{}\" first ({}, {:.1} s). The user can see what this command changes, and roll it back.{but}{series}",
                     d.name,
                     summary(&c),
                     start.elapsed().as_secs_f64()
@@ -311,8 +330,10 @@ fn fields(d: &Database, t: &TableChanges) -> TableChanges {
     if d.address.kind != address::Kind::Mongo || t.columns != ["_id", "document"] {
         return t;
     }
+    use rowcomb_drivers::mongo::{ORDER, order_in, unfold};
+    let raw = t.rows.clone();
     let all: Vec<_> = t.rows.iter().flat_map(|r| [&r.before, &r.now]).flatten().collect();
-    let (columns, rows) = rowcomb_drivers::mongo::unfold(&all);
+    let (columns, rows) = unfold(&all);
     let mut rows = rows.into_iter();
     for r in &mut t.rows {
         r.before = r.before.is_some().then(|| rows.next()).flatten();
@@ -320,6 +341,17 @@ fn fields(d: &Database, t: &TableChanges) -> TableChanges {
     }
     if !columns.is_empty() {
         t.columns = columns;
+    }
+    // Two documents with the same fields in another order are different ones, and that would show nowhere.
+    let orders = |r: &rowcomb_memory::Row| Some((order_in(r.before.as_ref()?), order_in(r.now.as_ref()?)));
+    let moved: Vec<_> = raw.iter().zip(&t.rows).map(|(raw, r)| orders(raw).filter(|_| r.before == r.now)).collect();
+    if moved.iter().any(Option::is_some) {
+        t.columns.push(ORDER.into());
+        for (r, m) in t.rows.iter_mut().zip(moved) {
+            let (before, now) = m.unzip();
+            r.before.iter_mut().for_each(|b| b.push(before.clone()));
+            r.now.iter_mut().for_each(|n| n.push(now.clone()));
+        }
     }
     t
 }

@@ -218,7 +218,7 @@ impl Store {
             }
             if !fits {
                 return Err(format!(
-                    "{} didn't come back as it was, so nothing was rolled back. A trigger may have changed what was written",
+                    "{} didn't come back as it was, maybe because a trigger has changed what was written, so nothing was rolled back",
                     b.table.shown()
                 ));
             }

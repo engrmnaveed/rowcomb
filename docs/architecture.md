@@ -163,12 +163,15 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Every value comes back exactly,** also the difference between `5`, `5.0` and a long 5, the order of fields, and bytes that no program should have written. The text is MongoDB's own Extended JSON. What has no form there is kept as its bytes, under `$bson`
 - **Reading only:** Rowcomb reads a question as `mongosh` would, and builds the command itself: `find`, `count`, `distinct` or `aggregate`. The first three can't write. In a pipeline only the last stage can write, and Rowcomb always puts one of its own behind it, so the server refuses the others. [A test](../crates/rowcomb-drivers/tests/mongo.rs) tries 38 ways past it. Code of a question, as in `$where`, runs on the server, where it can't reach the database, and for 30 seconds at most
 - **A replica set, also one of a single server,** can show everything as it was at one moment and take back several documents in one step. **A server that runs alone can do neither.** There a document is only written over if it is still what was compared, and Rowcomb says before it starts that a failure on the way leaves the roll back half done
-- **A collection is never emptied.** If all of it has to come back, it is built beside the old one and takes its place in one step. So for that moment there is twice as much of it. Right before that step it is compared once more. What somebody writes in the few milliseconds between is lost, because MongoDB has no lock for this
+- **A collection is never emptied.** If all of it has to come back, it is built beside the old one, compared with the checkpoint, and only then takes the place of the old one in one step. So for that moment there is twice as much of it
+- **Nobody's write is lost.** Before that last step the old collection is compared once more, and meanwhile it refuses what others write, with a rule that no document can keep. MongoDB has no lock for this. A user who may only read and write can't make rules, and then a write in the few milliseconds between is lost
+- **More than 10,000 documents of one collection,** or more than a server takes in one step, come back in this way as well
 - **Structure:** options, rules for documents, indexes and views come back. Their change is final at once, as in MySQL
 - **What changed** is found by reading everything, because the server doesn't tell which documents are new
 - **What a person sees** is what they typed into `mongosh`, but numbers keep their kind when a cell is changed: a double that becomes 6 stays a double
 - **Without encryption** nothing goes to another computer. MongoDB speaks either way on a port and doesn't say which, so Rowcomb begins with encryption there, whatever the address says
-- **Not covered:** time series, which can be looked at and aren't remembered. Users and rights. Addresses that begin with `mongodb+srv` or name several servers. Documents that an index removes after some time show up as gone, and are removed again after a roll back
+- **Documents that an index removes after some time** aren't missing. One that ends within ten seconds counts as gone, before and afterwards
+- **Not covered:** time series, which can be looked at and aren't kept. A checkpoint says so, and so does a roll back if one is gone. Users, rights and stored functions. Addresses that begin with `mongodb+srv` or name several servers
 - **Tried with** 4.4, 6.0 and 8.0, alone and as a replica set of one server. Before 4.2 it can't be opened
 
 ### Redis and Valkey

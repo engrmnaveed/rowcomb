@@ -182,7 +182,7 @@ impl Keep for Mysql {
         Ok(())
     }
 
-    fn caveat(&mut self, structure: bool, tables: &[String]) -> Result<Option<String>> {
+    fn caveat(&mut self, structure: bool, tables: &[String], _: u64) -> Result<Option<String>> {
         let has_trigger = Mysql::objects(self)?
             .iter()
             .any(|o| o.kind == "trigger" && o.of.as_ref().is_some_and(|t| tables.iter().any(|x| name(x) == *t)));

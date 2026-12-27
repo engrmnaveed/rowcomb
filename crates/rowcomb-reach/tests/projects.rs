@@ -371,6 +371,12 @@ fn the_name_of_a_mongodb_can_stand_apart_from_its_address() {
     ] {
         assert_eq!(find(env), [("orchard_dev".into(), "mongodb://localhost:27017/orchard_dev".into(), Some(Label::Local))], "{env}");
     }
+    // One that belongs to another database isn't taken.
+    let both = find("MONGODB_URI=mongodb://localhost:27017\nDB_CONNECTION=pgsql\nDB_HOST=localhost\nDB_NAME=orchard");
+    assert!(
+        both.iter().any(|d| d.1 == "mongodb://localhost:27017") && both.iter().any(|d| d.1 == "postgresql://localhost:5432/orchard"),
+        "{both:?}"
+    );
     // Two names, or one that is filled in later, say nothing.
     for env in
         ["MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=a\nDB_NAME=b", "MONGODB_URI=mongodb://localhost:27017\nMONGODB_DB=${NAME}"]

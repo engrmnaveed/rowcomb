@@ -45,7 +45,7 @@ impl Orchard<'_> {
     /// Every document, index and option, as MongoDB's own tools write them for a backup.
     fn truth(&self) -> BTreeMap<String, String> {
         let script = r#"d=$(mktemp -d); mongodump --quiet --db "$1" --out "$d" && cd "$d/$1" && for f in *.bson; do [ -s "$f" ] && bsondump --quiet "$f" | sed "s/^/$f /"; done
-            mongosh --quiet --norc "$1" --eval 'for (const c of db.getCollectionInfos()) print("made " + c.name + "=" + EJSON.stringify([c.type, c.options, c.type == "view" ? [] : db.getCollection(c.name).getIndexes().sort((a, b) => a.name < b.name ? -1 : 1)], {relaxed: false}))'; rm -r "$d""#;
+            mongosh --quiet --norc "$1" --eval 'for (const c of db.getCollectionInfos()) { const o = c.options, none = !Object.keys(o.validator || {}).length; if (none) delete o.validator; if (none || o.validationLevel == "strict") delete o.validationLevel; if (none || o.validationAction == "error") delete o.validationAction; print("made " + c.name + "=" + EJSON.stringify([c.type, c.options, c.type == "view" ? [] : db.getCollection(c.name).getIndexes().sort((a, b) => a.name < b.name ? -1 : 1)], {relaxed: false})) }'; rm -r "$d""#;
         let text = self.c.run(&["bash", "-c", script, "bash", &self.db]);
         let mut all = BTreeMap::new();
         for l in text.lines() {
@@ -409,4 +409,165 @@ fn with_docker_a_line_to_mongodb_that_breaks_is_no_false_answer() {
             assert_eq!(o.truth(), before, "{set} {arrives}");
         }
     });
+}
+
+/// Stands in the middle like `cutting`, but lets something else happen as soon as a command with this word comes by for the first time.
+fn meanwhile(port: u16, word: &'static str, mut then: impl FnMut() + Send + 'static) -> u16 {
+    use std::net::{TcpListener, TcpStream};
+    let here = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = here.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut client, _) = here.accept().unwrap();
+        let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut answers, mut back) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut answers, &mut back));
+        let (mut some, mut open) = (vec![0; 1 << 20], true);
+        while let Ok(n @ 1..) = client.read(&mut some) {
+            if open && some[..n].windows(word.len()).any(|w| w == word.as_bytes()) {
+                open = false;
+                then();
+            }
+            server.write_all(&some[..n]).unwrap();
+        }
+    });
+    at
+}
+
+/// A write that somebody has got a yes for must never be lost, at whatever moment it comes.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_no_write_to_mongodb_is_lost_without_a_word() {
+    on_both(|c, set| {
+        let o = Orchard::new(c, 0);
+        o.take();
+        let before = o.truth();
+        for (damage, word, write, what) in [
+            (
+                "db.trees.drop()",
+                "documents",
+                "db.trees.insertOne({_id: 'mine', kind: 'Fig', tag: 'mine'})",
+                "into a collection that was dropped",
+            ),
+            (
+                "db.runCommand({collMod: 'trees', validator: {}})",
+                "documents",
+                "db.trees.insertOne({_id: 'mine', kind: 'Fig', tag: 'mine'})",
+                "while the new one is built",
+            ),
+            (
+                "db.runCommand({collMod: 'trees', validator: {}})",
+                "renameCollection",
+                "db.trees.insertOne({_id: 'mine', kind: 'Fig', tag: 'mine'})",
+                "right before the last step",
+            ),
+            (
+                "db.runCommand({collMod: 'trees', validator: {}})",
+                "renameCollection",
+                "db.trees.updateOne({_id: 9}, {$set: {n: 777}})",
+                "to a document, right before the last step",
+            ),
+            (
+                "db.fresh.insertOne({_id: 1}); db.runCommand({collMod: 'trees', validator: {}})",
+                "documents",
+                "db.fresh.insertOne({_id: 'mine'})",
+                "into a collection that is to go",
+            ),
+            ("db.fresh.insertOne({_id: 1})", "\u{2}drop\0", "db.fresh.insertOne({_id: 'mine'})", "into a collection that goes right now"),
+            (
+                "db.runCommand({collMod: 'trees', validator: {}})",
+                "documents",
+                "db.later.insertOne({_id: 'mine'})",
+                "into a collection that nobody has seen",
+            ),
+        ] {
+            o.run(damage);
+            let (name, db) = (c.name.clone(), o.db.clone());
+            let said = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let heard = said.clone();
+            let port = meanwhile(c.port, word, move || {
+                let out = std::process::Command::new("docker")
+                    .args(["exec", &name, "mongosh", "--quiet", "--norc", &db, "--eval", write])
+                    .output()
+                    .unwrap();
+                *heard.lock().unwrap() = Some(out.status.success());
+            });
+            let mut m = Mongo::connect(&Address::read(&format!("mongodb://localhost:{port}/{}", o.db)).unwrap(), &Way::default()).unwrap();
+            let done = o.store.roll_back(&mut m, &o.store.start().unwrap(), &What::Everything, None).map(|_| ());
+            let accepted = said.lock().unwrap().unwrap_or_else(|| panic!("replica set {set}, the moment never came: {what}: {done:?}"));
+            let now = o.truth();
+            let there = now.keys().any(|k| k.contains("\"mine\"") || k.contains("\"n\":{\"$numberInt\":\"777\"}"));
+            assert!(!accepted || there, "replica set {set}, a write {what} was accepted and is gone. The roll back said {done:?}");
+            if let Err(why) = &done {
+                assert!(why.contains("Somebody changed") && !why.contains("half"), "{what}: {why}");
+            }
+            // Nobody is kept out for longer than that moment.
+            o.run("db.trees.insertOne({_id: 'after', kind: 'Fig', tag: 'after'})");
+            assert!(!o.truth().keys().any(|k| k.contains("rowcomb_back")), "{what}");
+            o.back(&What::Everything).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(o.truth(), before, "{what}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_mongodb_cannot_take_back_is_refused_before_anything_is_touched() {
+    on_both(|c, set| {
+        let o = Orchard::new(c, 0);
+        o.run("db.dropDatabase(); db.full.drop(); db.createCollection('full', {capped: true, size: 8192}); for (let i = 0; i < 40; i++) db.full.insertOne({_id: i, a: 'z'}); db.full.updateMany({}, {$set: {a: 'y'.repeat(300)}}); db.createCollection('weather', {timeseries: {timeField: 'at'}}); db.weather.insertOne({at: new Date(), rain: 1}); db.trees.insertOne({_id: 1})");
+        o.take();
+        assert_eq!(o.store.start().unwrap().not_kept(), ["weather"]);
+        // The documents have grown where they were. New ones of that size don't all fit.
+        o.run("db.full.updateOne({_id: 39}, {$set: {a: 'z'}})");
+        let damaged = o.truth();
+        let why = o.back(&What::Table("full".into())).unwrap_err();
+        assert!(why.contains("fixed size") && why.contains("nothing was rolled back") && !why.contains("half"), "{set}: {why}");
+        assert_eq!(o.truth(), damaged, "{set}");
+        // A time series that is gone is told, and everything together can't come back. The others can.
+        o.run("db.weather.drop(); db.trees.deleteOne({_id: 1})");
+        assert!(o.changes().others.contains(&"The time series weather is gone".to_string()));
+        let why = o.back(&What::Everything).unwrap_err();
+        assert!(why.contains("weather") && why.contains("one by one"), "{set}: {why}");
+        o.back(&What::Table("trees".into())).unwrap();
+        assert!(o.truth().keys().any(|k| k.starts_with("trees.bson")));
+    });
+}
+
+/// A user who may only read and write can't make rules or step over them.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_a_user_with_few_rights_rolls_back_mongodb_or_touches_nothing() {
+    let c = Container::mongo(SERVER, false, &["-e", "MONGO_INITDB_ROOT_USERNAME=root", "-e", "MONGO_INITDB_ROOT_PASSWORD=s3cret"], &[]);
+    let open = |who: &str| {
+        Mongo::connect(
+            &Address::read(&format!("mongodb://{who}:s3cret@localhost:{}/orchard?authSource=admin", c.port)).unwrap(),
+            &Way::default(),
+        )
+    };
+    rowcomb_testing::wait_for("the login", || open("root").is_ok());
+    let run = |script: &str| c.mongo_ask("orchard", &format!("db.getSiblingDB('admin').auth('root', 's3cret'); {script}"));
+    run(
+        "db.getSiblingDB('admin').createUser({user: 'ann', pwd: 's3cret', roles: [{role: 'readWrite', db: 'orchard'}]}); db.trees.insertMany([{_id: 1, n: 1}, {_id: 2, n: 1}]); db.createCollection('strict', {validator: {n: 1}}); db.strict.insertMany([{_id: 1, n: 1}, {_id: 2, n: 1}])",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), "orchard");
+    store.take(&mut open("ann").unwrap(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
+    let truth = |name: &str| run(&format!("JSON.stringify(db.{name}.find().sort({{_id: 1}}).toArray())"));
+    let before = truth("trees");
+    let back = |what: &What| store.roll_back(&mut open("ann").unwrap(), &store.start().unwrap(), what, None).map(|_| ());
+    for damage in [
+        "db.trees.updateOne({_id: 1}, {$set: {n: 2}}); db.trees.deleteOne({_id: 2}); db.trees.insertOne({_id: 3})",
+        "db.trees.drop()",
+        "db.trees.createIndex({n: 1})",
+    ] {
+        run(damage);
+        back(&What::Table("trees".into())).unwrap_or_else(|e| panic!("{damage}: {e}"));
+        assert_eq!(truth("trees"), before, "{damage}");
+    }
+    // Where there are rules, this user can't write what was there before them. So nothing is removed first.
+    run("db.strict.updateOne({_id: 1}, {$set: {m: 1}}); db.strict.insertOne({_id: 3, n: 1})");
+    let damaged = truth("strict");
+    let why = back(&What::Table("strict".into())).unwrap_err();
+    assert!(why.contains("not authorized") && !why.contains("half"), "{why}");
+    assert_eq!(truth("strict"), damaged);
 }

@@ -309,6 +309,11 @@ fn with_docker_what_an_agent_does_to_mongodb_is_seen_by_field_and_comes_back() {
     app.take_back("orchard_dev", "trees", since, vec![vec![Some("3".into())]], &done["written"]).unwrap();
     assert_eq!(c.mongo_ask("orchard_dev", "JSON.stringify(db.trees.findOne({_id: 3}))"), r#"{"_id":3,"kind":"Plum"}"#);
 
+    // Only the order of the fields is different, and that has to be visible.
+    c.mongo_ask("orchard_dev", "db.trees.updateOne({_id: 1}, [{$replaceWith: {_id: 1, size: {height: 2.5}, kind: 'Apple'}}])");
+    let changes = app.changes(Some("orchard_dev"), Some("trees"), None).unwrap();
+    assert!(changes.text.contains("~ 1  order of the fields: kind, size → size, kind"), "{}", changes.text);
+
     let mut person = Types("orchard_dev", String::new());
     app.rollback("orchard_dev", None, None, &mut person).unwrap();
     assert!(person.1.contains("runs alone and not as a replica set"), "{}", person.1);
@@ -316,4 +321,20 @@ fn with_docker_what_an_agent_does_to_mongodb_is_seen_by_field_and_comes_back() {
         c.mongo_ask("orchard_dev", "JSON.stringify(db.trees.find().sort({_id: 1}).toArray())"),
         r#"[{"_id":1,"kind":"Apple","size":{"height":2.5}},{"_id":2,"kind":"Pear","notes":null},{"_id":3,"kind":"Plum"}]"#
     );
+
+    // What isn't kept is said, to the user, to the agent, and when it is gone.
+    c.mongo_ask(
+        "orchard_dev",
+        "db.createCollection('weather', {timeseries: {timeField: 'at'}}); db.weather.insertOne({at: new Date(), rain: 1})",
+    );
+    assert!(
+        app.checkpoint("orchard_dev", false, &mut Nobody, &mut |_, _, _| {}).unwrap().text.contains("doesn't keep time series: weather")
+    );
+    let command = format!("mongosh mongodb://localhost:{}/orchard_dev --eval 'db.weather.drop()'", c.port);
+    let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": project, "tool_input": {"command": command}});
+    let said = app.guard_event(&event.to_string(), true).unwrap().unwrap().to_string();
+    assert!(said.contains("doesn't hold what is in time series") && said.contains("weather"), "{said}");
+    assert!(app.changes(Some("orchard_dev"), Some("weather"), None).unwrap_err().contains("can't say what changed"));
+    c.mongo_ask("orchard_dev", "db.weather.drop()");
+    assert!(app.changes(Some("orchard_dev"), None, None).unwrap().text.contains("The time series weather is gone"));
 }

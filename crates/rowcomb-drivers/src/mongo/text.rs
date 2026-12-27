@@ -260,10 +260,15 @@ pub fn uncell(t: &str) -> Result<Bson> {
         Err(_) => Ok(Text(t.to_string())),
     }
 }
-/// What somebody has typed into a cell. A number stays of the kind that it had, if it fits.
+/// What somebody has typed into a cell. It stays of the kind that it had, if it fits.
 pub fn typed(t: &str, old: Option<&Bson>) -> Result<Bson> {
+    if let Some(Text(_)) = old {
+        // Text stays text, whatever it looks like. In quotes it stood there if it could be mistaken for something else.
+        return Ok(uncell(t).ok().filter(|v| t.starts_with('"') && v.str().is_some()).unwrap_or_else(|| Text(t.to_string())));
+    }
     let new = uncell(t)?;
     Ok(match (old, &new) {
+        (Some(Date(_)), Text(_)) => moment(t, true).map_or(new, Date),
         (Some(Double(_)), Int(n)) => Double(f64::from(*n)),
         (Some(Long(_)), Int(n)) => Long(i64::from(*n)),
         (Some(Decimal(_)), Int(_) | Long(_) | Double(_)) => decimal::read(t).map_or(new, Decimal),
@@ -864,6 +869,11 @@ mod tests {
         assert_eq!(typed("6", Some(&Long(5))).unwrap(), Long(6));
         assert_eq!(typed("6.10", Some(&Decimal(decimal::read("5").unwrap()))).unwrap(), Decimal(decimal::read("6.10").unwrap()));
         assert_eq!(typed("six", Some(&Int(5))).unwrap(), Bson::text("six"));
+        // A day alone is enough where a time was, and text that looks like a number stays text.
+        assert_eq!(typed("2026-12-22", Some(&Date(0))).unwrap(), Date(1_797_897_600_000));
+        for (t, v) in [("12346", "12346"), ("\"12346\"", "12346"), ("true", "true"), ("[draft]", "[draft]"), ("\"open", "\"open")] {
+            assert_eq!(typed(t, Some(&Bson::text("12345"))).unwrap(), Bson::text(v), "{t}");
+        }
         assert!(
             typed("{\"a\": 1", None).is_err()
                 && typed("99999999999999999999", None).is_err()

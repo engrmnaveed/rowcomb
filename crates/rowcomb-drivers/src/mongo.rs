@@ -46,6 +46,19 @@ pub struct Mongo {
     half: bool,
     /// Collections of a fixed size. Before version 8, a server can't read them as they were at one moment, and never inside of a step.
     capped: HashSet<String>,
+    /// Collections with rules for their documents, and those that compare text in a way of their own.
+    ruled: HashSet<String>,
+    collated: HashSet<String>,
+    /// Which documents remove themselves: the field with a time, and how many milliseconds later. For each collection, and for the one that
+    /// was read last.
+    ends: HashMap<String, Vec<(String, i64)>>,
+    reading: Vec<(String, i64)>,
+    /// What time it is on the server.
+    clock: i64,
+    /// Everything that was written up to here has to be seen, also what only one server of the group knows yet.
+    after: Option<Bson>,
+    /// How many documents the comparison has found in collections that it didn't read.
+    counted: HashMap<String, u64>,
     /// While something is rolled back that isn't one step: a short name of each document, as it was compared.
     seen: Option<HashMap<String, HashMap<u64, u64>>>,
     /// How long a question may take.
@@ -151,6 +164,13 @@ impl Mongo {
             steps: 0,
             half: false,
             capped: HashSet::new(),
+            ruled: HashSet::new(),
+            collated: HashSet::new(),
+            ends: HashMap::new(),
+            reading: vec![],
+            clock: 0,
+            after: None,
+            counted: HashMap::new(),
             seen: None,
             patience: Duration::from_secs(30),
         };
@@ -232,6 +252,7 @@ impl Mongo {
                 "The server doesn't answer any more, and it may still be at work on this. Look at what is there before you go on"
                     .to_string()
             }
+            std::io::ErrorKind::UnexpectedEof => "The connection to the server broke".into(),
             _ => format!("The connection to the server broke: {e}"),
         };
         let to = self.wire.get_mut();
@@ -300,6 +321,7 @@ impl Mongo {
             command.push(("$readPreference".into(), fields!("mode" => "primaryPreferred").into()));
         }
         let db = self.db.clone();
+        let mut empty = 0;
         loop {
             let body = self.send_bytes(vec![(&db, command)])?.pop().unwrap_or_default();
             let all = bson::parts(&body).map_err(|_| STRANGE)?;
@@ -318,6 +340,10 @@ impl Mongo {
                     }
                     _ => {}
                 }
+            }
+            empty = if some.is_empty() { empty + 1 } else { 0 };
+            if empty > 1000 {
+                return Err(STRANGE.into());
             }
             let mut enough = Ok(false);
             for d in some.iter().filter(|p| p.kind == 3) {
@@ -365,10 +391,22 @@ impl Mongo {
         command.push(("txnNumber".into(), Bson::Long(*number)));
         if !*known {
             command.push(("startTransaction".into(), true.into()));
-            command.push(("readConcern".into(), fields!("level" => "snapshot").into()));
+            let mut level = fields!("level" => "snapshot");
+            if let Some(t) = &self.after {
+                level.push(("afterClusterTime".into(), t.clone()));
+            }
+            command.push(("readConcern".into(), level.into()));
         }
         command.push(("autocommit".into(), false.into()));
         *known = true;
+    }
+    /// The time of the server, and the last thing that was written there. What is read later has to hold it.
+    fn look_at_the_clock(&mut self) -> Result<()> {
+        let said = self.send("admin", fields!("hello" => 1)).map_err(told)?;
+        self.clock = if let Some(Bson::Date(ms)) = at(&said, "localTime") { *ms } else { 0 };
+        let last = at(&said, "lastWrite").and_then(|w| of(&of(w, "opTime")?, "ts"));
+        self.after = last.or_else(|| at(&said, "operationTime").cloned()).filter(|_| self.set);
+        Ok(())
     }
     fn begin_step(&mut self) -> Result<()> {
         let mut session = [0; 16];
@@ -407,23 +445,40 @@ impl Mongo {
         let which = fields!("_id" => fields!("$eq" => id.clone()));
         Ok(self.all_documents(fields!("find" => name, "filter" => which, "limit" => 1))?.pop())
     }
-    /// Puts a document in the place of another one, or removes it, if it is still what it was. Says whether it was.
-    fn swap(&mut self, name: &str, was: &Bson, now: Option<&Bson>) -> Result<bool> {
-        let id = of(was, "_id").unwrap_or(Bson::Null);
-        let mut which = fields!("_id" => fields!("$eq" => id));
+    /// The write that puts a document in the place of another one, or removes it, but only if that one is still what it was.
+    fn exchange(&self, name: &str, was: &Bson, now: Option<&Bson>, compare: bool) -> Doc {
+        let mut which = fields!("_id" => fields!("$eq" => of(was, "_id").unwrap_or(Bson::Null)));
+        if compare && can_be_said(was) {
+            which.push(("$expr".into(), is(was, self.level)));
+        }
+        let mut c = match now {
+            Some(now) if can_be_said(now) => {
+                fields!("q" => which, "u" => list([fields!("$replaceWith" => fields!("$literal" => now.clone()))]))
+            }
+            Some(now) => fields!("q" => which, "u" => now.clone()),
+            None => fields!("q" => which, "limit" => 1),
+        };
+        // Otherwise a collection that doesn't tell Pear from PEAR would take one for the other.
+        if self.collated.contains(name) {
+            c.push(("collation".into(), fields!("locale" => "simple").into()));
+        }
+        c
+    }
+    /// Does that for one document, and says whether it still was what it was. `back` puts one back that broke a rule already.
+    fn swap(&mut self, name: &str, was: &Bson, now: Option<&Bson>, back: bool) -> Result<bool> {
         let mut size = vec![];
         bson::element("", was, &mut size);
         // Both together have to fit into one command.
-        if size.len() < 5 << 20 {
-            which.push(("$expr".into(), is(was)));
+        let one = self.exchange(name, was, now, size.len() < 5 << 20);
+        let mut c = if now.is_some() {
+            fields!("update" => name, "updates" => list([one]))
+        } else {
+            fields!("delete" => name, "deletes" => list([one]))
+        };
+        if now.is_some() {
+            self.exactly(&mut c, back && self.ruled.contains(name));
         }
-        Ok(1 == match now {
-            Some(now) => {
-                let to = list([fields!("$replaceWith" => fields!("$literal" => now.clone()))]);
-                self.write(fields!("update" => name, "updates" => list([fields!("q" => which, "u" => to)])))?
-            }
-            None => self.write(fields!("delete" => name, "deletes" => list([fields!("q" => which, "limit" => 1)])))?,
-        })
+        Ok(self.write(c)? == 1)
     }
 
     /// Commands that change something, for a person who has seen what they are about.
@@ -459,13 +514,19 @@ impl Mongo {
         };
         if let Some(filter) = filter {
             let many = step.ends_with("Many");
+            let removes = step.starts_with("delete");
+            let own =
+                if removes { &["collation", "hint", "let"][..] } else { &["upsert", "arrayFilters", "collation", "hint", "sort", "let"] };
+            let options = options(step, doc(if removes { 1 } else { 2 })?, own)?;
+            let (all, each): (Doc, Doc) = options.into_iter().partition(|o| o.0 == "let");
             let mut count = fields!("aggregate" => name.as_str(), "pipeline" => list([fields!("$match" => filter.clone()), fields!("$count" => "n")]), "cursor" => fields!());
             if !many {
                 let Bson::List(p) = &mut count[1].1 else { unreachable!() };
                 p.insert(1, fields!("$limit" => 1).into());
             }
-            let command = if step.starts_with("delete") {
-                fields!("delete" => name.as_str(), "deletes" => list([which(filter.clone(), i32::from(!many))]))
+            count.extend(each.iter().filter(|o| ["collation", "hint"].contains(&o.0.as_str())).chain(&all).cloned());
+            let command = if removes {
+                fields!("delete" => name.as_str(), "deletes" => list([more(which(filter.clone(), i32::from(!many)), each.clone())]))
             } else {
                 let u = needs(1)?;
                 let is_change = matches!(&u, Bson::List(_)) || u.doc().and_then(|d| d.first()).is_some_and(|f| f.0.starts_with('$'));
@@ -477,11 +538,10 @@ impl Mongo {
                     }
                     .into());
                 }
-                let mut options = doc(2)?;
-                options.retain(|o| ["upsert", "arrayFilters", "collation", "hint"].contains(&o.0.as_str()));
-                fields!("update" => name.as_str(), "updates" => list([more(fields!("q" => filter.clone(), "u" => u, "multi" => many), options.clone())]))
+                fields!("update" => name.as_str(), "updates" => list([more(fields!("q" => filter.clone(), "u" => u, "multi" => many), each.clone())]))
             };
-            let makes = doc(2).is_ok_and(|o| at(&o, "upsert") == Some(&Bson::Bool(true)));
+            let command = more(command, all);
+            let makes = at(&each, "upsert") == Some(&Bson::Bool(true));
             let n = |m: &mut Mongo| -> Result<u64> {
                 let n = m.all_documents(count.clone())?.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as u64;
                 Ok(if makes { n.max(1) } else { n })
@@ -503,16 +563,21 @@ impl Mongo {
                 self.write(command)
             })();
             let end = self.end_step(done.is_ok());
-            return done.and_then(|n| end.map(|()| Some(n)));
+            let done = done.and_then(|n| end.map(|()| Some(n)));
+            return done.map_err(|e| if many && !self.set && !e.contains("you saw") { half(e) } else { e });
         }
         let command = match (step, c.of.is_some()) {
-            ("insertOne", true) => fields!("insert" => name.as_str(), "documents" => vec![with_id(needs(0)?)]),
+            ("insertOne", true) => {
+                let own = options(step, doc(1)?, &["bypassDocumentValidation"])?;
+                more(fields!("insert" => name.as_str(), "documents" => vec![with_id(needs(0)?)]), own)
+            }
             ("insertMany" | "insert", true) => {
                 let all = match needs(0)? {
                     Bson::List(all) => all,
                     d => vec![d],
                 };
-                fields!("insert" => name.as_str(), "documents" => all.into_iter().map(with_id).collect::<Vec<_>>())
+                let own = options(step, doc(1)?, &["bypassDocumentValidation"])?;
+                more(fields!("insert" => name.as_str(), "documents" => all.into_iter().map(with_id).collect::<Vec<_>>()), own)
             }
             ("aggregate", _) => {
                 let to: Bson = if c.of.is_some() { name.as_str().into() } else { 1.into() };
@@ -559,12 +624,16 @@ impl Mongo {
             }
             let done = self.write(command);
             let end = self.end_step(done.is_ok());
-            done.and(end).map_err(told)?;
+            done.and(end).map_err(|e| if known.is_some_and(|n| n > 1) && !self.set { half(e) } else { e }).map_err(told)?;
         }
         Ok(known)
     }
 }
 
+/// What has to be known about an error of a server that writes one document after the other.
+fn half(e: String) -> String {
+    format!("{}. A part of it may be written, because this server can't write several documents in one step", told(e).trim_end_matches('.'))
+}
 /// An answer that says that something went wrong is an error, wherever it says so.
 fn good(d: Doc) -> Result<Doc> {
     let error = |d: &Doc| {
@@ -586,10 +655,36 @@ fn good(d: Doc) -> Result<Doc> {
 }
 
 /// The condition that a document is still this one, with its fields in the same order. Written as a comparison, because version 4.4 can't
-/// take the shorter way.
-fn is(was: &Bson) -> Bson {
+/// take the shorter way. For the server 5 and a long 5 are equal, and only the size tells them apart.
+fn is(was: &Bson, level: i64) -> Bson {
     let both = vec![Bson::text("$$ROOT"), fields!("$literal" => was.clone()).into()];
-    fields!("$eq" => vec![Bson::Int(0), fields!("$cmp" => both).into()]).into()
+    let same = fields!("$eq" => vec![Bson::Int(0), fields!("$cmp" => both).into()]);
+    if level < 9 {
+        return same.into();
+    }
+    let mut size = vec![];
+    bson::element("", was, &mut size);
+    let size = vec![fields!("$bsonSize" => "$$ROOT").into(), Bson::Int(size.len() as i32 - 2)];
+    fields!("$and" => list([same, fields!("$eq" => size)])).into()
+}
+/// Whether the server takes this inside of an expression. There it refuses bytes that call themselves an id or a checksum and have another
+/// length.
+fn can_be_said(v: &Bson) -> bool {
+    match v {
+        Bson::Binary(3..=5, b) => b.len() == 16,
+        Bson::Doc(d) | Bson::Scoped(_, d) => d.iter().all(|p| can_be_said(&p.1)),
+        Bson::List(l) => l.iter().all(can_be_said),
+        _ => true,
+    }
+}
+/// The options of a command that Rowcomb knows. One that it would have to leave out is refused, because then it would do something else.
+fn options(step: &str, given: Doc, known: &[&str]) -> Result<Doc> {
+    // These only say how to do it, and not what.
+    let harmless = ["maxTimeMS", "batchSize", "cursor", "comment", "readPreference", "ordered", "writeConcern"];
+    match given.iter().find(|o| !known.contains(&o.0.as_str()) && !harmless.contains(&o.0.as_str())) {
+        Some(o) => Err(format!("Rowcomb doesn't know the option {} of {step} here", o.0)),
+        None => Ok(given.into_iter().filter(|o| known.contains(&o.0.as_str())).collect()),
+    }
 }
 
 /// A field of a document, also of one that is kept as bytes.
@@ -664,6 +759,15 @@ fn spread(all: &[Bson], long: usize) -> (Vec<String>, Vec<String>, Vec<Vec<Optio
 }
 
 /// The same for rows of the memory, which hold the id and the rest as text. Each row is before and now, and either can be missing.
+/// A name that no field has, for what only the order of the fields tells.
+pub const ORDER: &str = "order of the fields";
+/// The names of the fields of such a row, in their order.
+pub fn order_in(row: &[Option<String>]) -> String {
+    match row.get(1).and_then(|r| r.as_ref()).and_then(|r| text::read(r).ok()) {
+        Some(Bson::Doc(d)) => d.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
 #[allow(clippy::type_complexity)]
 pub fn unfold(rows: &[&Vec<Option<String>>]) -> (Vec<String>, Vec<Vec<Option<String>>>) {
     let one = |r: &&Vec<Option<String>>| -> Bson {
@@ -684,15 +788,34 @@ impl Driver for Mongo {
         let sorted = w.sort.as_ref().filter(|s| s.0 != "_id" || s.1);
         let order = |falling: bool| if falling { -1 } else { 1 };
         let mut c = fields!("find" => t.name.as_str(), "maxTimeMS" => self.patience);
-        let mut skip = 0;
-        if let Some((by, _)) = sorted {
+        let (mut skip, mut limit) = (0, w.limit);
+        let after = || w.after.first().and_then(|n| n.parse::<usize>().ok());
+        // What has no ids of its own, such as a view, is counted from the start.
+        let by_place = t.key.is_empty();
+        let find = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase());
+        if by_place && w.back && sorted.is_none() {
+            if find.is_some() {
+                return Err("In a view, what is looked for can only be read from the start".into());
+            }
+            let end = match after() {
+                Some(n) => n.saturating_sub(1),
+                None => {
+                    let c = fields!("aggregate" => t.name.as_str(), "pipeline" => list([fields!("$count" => "n")]), "cursor" => fields!(), "maxTimeMS" => self.patience);
+                    self.all_documents(c).map_err(told)?.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as usize
+                }
+            };
+            skip = end.saturating_sub(w.limit);
+            limit = end - skip;
+        } else if let Some((by, _)) = sorted {
             let mut sort = fields!(by.as_str() => order(falling));
             if by != "_id" {
                 sort.push(("_id".into(), 1.into()));
             }
             c.push(("sort".into(), sort.into()));
             c.push(("allowDiskUse".into(), true.into()));
-            skip = w.after.first().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+            skip = after().unwrap_or(0);
+        } else if by_place {
+            skip = after().unwrap_or(0);
         } else {
             c.push(("sort".into(), fields!("_id" => order(w.back)).into()));
             if let Some(after) = w.after.first() {
@@ -702,10 +825,13 @@ impl Driver for Mongo {
                 c.push(("filter".into(), fields!("$expr" => fields!(than => vec![Bson::text("$_id"), id.into()])).into()));
             }
         }
-        let find = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase());
+        let first = skip;
+        if limit == 0 {
+            return Ok(Rows { columns: vec!["_id".into()], kinds: vec!["objectId".into()], rows: vec![], more: false });
+        }
         if find.is_none() {
             c.push(("skip".into(), Bson::Long(skip as i64)));
-            c.push(("limit".into(), Bson::Long(w.limit as i64 + 1)));
+            c.push(("limit".into(), Bson::Long(limit as i64 + 1)));
         }
         let (start, most, mut all) = (Instant::now(), self.patience, vec![]);
         let done = self.documents(c, &mut |d| {
@@ -730,15 +856,20 @@ impl Driver for Mongo {
                 }
             }
             all.push(d);
-            Ok(all.len() > w.limit)
+            Ok(all.len() > limit)
         });
         done.map_err(told)?;
-        let more = all.len() > w.limit;
-        all.truncate(w.limit);
-        if w.back && sorted.is_none() {
+        let backwards = by_place && w.back && sorted.is_none();
+        let more = if backwards { first > 0 } else { all.len() > limit };
+        all.truncate(limit);
+        if w.back && sorted.is_none() && !by_place {
             all.reverse();
         }
-        let (mut columns, mut kinds, rows) = spread(&all, LONG);
+        let (mut columns, mut kinds, mut rows) = spread(&all, LONG);
+        if by_place {
+            // The place of each row stands behind its values, as the name to go on from.
+            rows.iter_mut().enumerate().for_each(|(i, r)| r.push(Some((first + i + 1).to_string())));
+        }
         if columns.is_empty() {
             (columns, kinds) = (vec!["_id".into()], vec!["objectId".into()]);
         }
@@ -776,7 +907,7 @@ impl Driver for Mongo {
                         if code(&e) == Some(11000) && e.contains("_id_") { "There is a document with this _id already".into() } else { e }
                     })?
                 }
-                (Some(was), now) => self.swap(&t.name, was, now.as_ref())?,
+                (Some(was), now) => self.swap(&t.name, was, now.as_ref(), false)?,
                 (None, None) => true,
             };
             if !fits {
@@ -791,20 +922,26 @@ impl Driver for Mongo {
         }
         let Err(why) = result else { return Ok(()) };
         let why = told(why);
+        // Each one is taken back that can be, also if another one can't.
+        let mut left = 0;
         for (was, now) in done.iter().rev() {
             let back = match (was, now) {
-                (Some(was), Some(now)) => self.swap(&t.name, now, Some(was)),
-                (Some(was), None) => self.write(fields!("insert" => t.name.as_str(), "documents" => vec![was.clone()])).map(|n| n == 1),
-                (None, Some(now)) => self.swap(&t.name, now, None),
+                (Some(was), Some(now)) => self.swap(&t.name, now, Some(was), true),
+                (Some(was), None) => {
+                    let mut c = fields!("insert" => t.name.as_str(), "documents" => vec![was.clone()]);
+                    self.exactly(&mut c, self.ruled.contains(&t.name));
+                    self.write(c).map(|n| n == 1)
+                }
+                (None, Some(now)) => self.swap(&t.name, now, None, true),
                 (None, None) => Ok(true),
             };
-            if back != Ok(true) {
-                return Err(format!(
-                    "{why}. {} of {} changes are written, because this server can't write several documents in one step",
-                    done.len(),
-                    edits.len()
-                ));
-            }
+            left += usize::from(back != Ok(true));
+        }
+        if left > 0 {
+            return Err(format!(
+                "{why}. {left} of {} changes are written and couldn't be taken back, because this server can't write several documents in one step",
+                edits.len()
+            ));
         }
         Err(why)
     }
@@ -918,7 +1055,7 @@ impl Mongo {
                     let v = self.run(fields!("buildInfo" => 1)).map_err(told)?;
                     alone(one("version", "string", at(&v, "version").and_then(Bson::str).unwrap_or("").into()))
                 }
-                ("aggregate", [Bson::List(p), ..]) => self.pipeline(1.into(), p, &c.steps[1..], limit),
+                ("aggregate", [Bson::List(p), ..]) => self.pipeline(1.into(), p, doc(1)?, &c.steps[1..], limit),
                 _ => Err("Only questions that read are answered here, for example: db.trees.find({kind: \"Apple\"}).limit(5)".into()),
             };
         };
@@ -931,6 +1068,13 @@ impl Mongo {
                     find.push(("projection".into(), shown.into()));
                 }
                 let (mut asked, mut count, mut explain) = (if first == "findOne" { Some(1) } else { None }, false, None);
+                let known = ["sort", "skip", "limit", "hint", "collation", "projection", "min", "max", "let"];
+                for (name, v) in options(first, doc(2)?, &known)? {
+                    match name.as_str() {
+                        "limit" => asked = v.number().map(|n| n.unsigned_abs() as usize).filter(|n| *n > 0).or(asked),
+                        _ => find.push((name, v)),
+                    }
+                }
                 for (step, given) in &c.steps[1..] {
                     match (step.as_str(), &given[..]) {
                         ("sort" | "hint" | "collation", [v]) => find.push((step.clone(), v.clone())),
@@ -963,11 +1107,14 @@ impl Mongo {
                 self.table_of(find, limit)
             }
             "aggregate" => match &given[..] {
-                [Bson::List(p), ..] => self.pipeline(name.into(), p, &c.steps[1..], limit),
+                [Bson::List(p), ..] => self.pipeline(name.into(), p, doc(1)?, &c.steps[1..], limit),
                 _ => Err("aggregate needs a list of stages: db.trees.aggregate([{$match: {kind: \"Apple\"}}])".into()),
             },
             "countDocuments" | "count" | "estimatedDocumentCount" => {
-                let mut c = fields!("count" => name, "query" => if first == "estimatedDocumentCount" { vec![] } else { doc(0)? });
+                let all = first == "estimatedDocumentCount";
+                let own = options(first, doc(if all { 0 } else { 1 })?, if all { &[] } else { &["limit", "skip", "hint", "collation"] })?;
+                let mut c = fields!("count" => name, "query" => if all { vec![] } else { doc(0)? });
+                c.extend(own);
                 time(&mut c, most);
                 let n = self.run(c).map_err(told)?;
                 alone(one("count", "int", at(&n, "n").and_then(Bson::number).unwrap_or(0).to_string()))
@@ -975,6 +1122,7 @@ impl Mongo {
             "distinct" => {
                 let Some(Bson::Text(by)) = given.first() else { return Err("distinct needs the name of a field in quotes".into()) };
                 let mut c = fields!("distinct" => name, "key" => by.as_str(), "query" => doc(1)?);
+                c.extend(options(first, doc(2)?, &["collation", "hint"])?);
                 time(&mut c, most);
                 let said = self.run(c).map_err(told)?;
                 let Some(Bson::List(all)) = at(&said, "values") else { return Err("The server sends no values".into()) };
@@ -1005,8 +1153,10 @@ impl Mongo {
         Ok(Rows { columns, kinds, rows, more })
     }
     /// A pipeline with a stage of ours at its end. What writes has to be the last stage, so the server refuses it.
-    fn pipeline(&mut self, on: Bson, stages: &[Bson], after: &[(String, Vec<Bson>)], limit: usize) -> Result<Rows> {
-        let mut explain = None;
+    fn pipeline(&mut self, on: Bson, stages: &[Bson], own: Doc, after: &[(String, Vec<Bson>)], limit: usize) -> Result<Rows> {
+        let mut own = options("aggregate", own, &["allowDiskUse", "collation", "hint", "let", "explain"])?;
+        let explained = own.iter().position(|o| o.0 == "explain").map(|i| own.remove(i).1);
+        let mut explain = explained.filter(|v| *v != Bson::Bool(false)).map(|v| if v.str().is_some() { v } else { "queryPlanner".into() });
         for (step, given) in after {
             match (step.as_str(), &given[..]) {
                 ("toArray" | "pretty", []) => {}
@@ -1017,6 +1167,7 @@ impl Mongo {
         let mut all = stages.to_vec();
         all.push(fields!("$limit" => Bson::Long(limit as i64 + 1)).into());
         let mut c = fields!("aggregate" => on, "pipeline" => all, "cursor" => fields!());
+        c.extend(own);
         if let Some(how) = explain {
             return self.explain(c, how);
         }
