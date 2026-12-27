@@ -284,6 +284,19 @@ pub fn read(t: &str) -> Result<Bson> {
     Ok(v)
 }
 
+/// A filter as `mongosh` has it in `find`. The outer brackets can be left out: `kind: "Apple"`.
+pub fn filter(t: &str) -> Result<super::bson::Doc> {
+    let t = t.trim();
+    let whole = if t.starts_with('{') { t.to_string() } else { format!("{{{t}\n}}") };
+    let mut r = Reader { all: &whole, at: 0, shell: true };
+    let v = r.value(0)?;
+    r.end()?;
+    match v {
+        Bson::Doc(d) => Ok(d),
+        _ => Err("A filter looks like this: {kind: \"Apple\", kilos: {$gt: 5}}".into()),
+    }
+}
+
 /// `db.trees.find({kind: "Apple"}).limit(5)`, taken apart.
 #[derive(Debug, PartialEq)]
 pub struct Call {

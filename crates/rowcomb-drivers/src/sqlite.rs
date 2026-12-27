@@ -258,17 +258,46 @@ impl Sqlite {
         s.query_map([], one).map_err(said)?.collect::<rusqlite::Result<_>>().map_err(said)
     }
 
-    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
-        let is_table = t.kind == "table";
-        let by_place = t.key.is_empty() && is_table;
-        let key: Vec<String> = if by_place { vec!["rowid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
-        let affinity = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::Integer, |x| Affinity::of(&x.kind));
-        let (mut wanted, mut given): (Vec<String>, Vec<Value>) = (vec![], vec![]);
+    /// What a row has to fulfil, and the values for it. A condition can end with a comment, so its bracket stands on a line of its own.
+    fn wanted(t: &Table, w: &Window) -> (Vec<String>, Vec<Value>) {
+        let (mut wanted, mut given) = (vec![], vec![]);
         if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
             given.push(Value::Text(format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
             let any: Vec<_> = t.columns.iter().map(|c| format!("{} like ?1 escape '\\'", name(&c.name))).collect();
             wanted.push(format!("({})", any.join(" or ")));
         }
+        wanted.extend(w.condition().map(|c| format!("(\n{c}\n)")));
+        (wanted, given)
+    }
+    /// Like `timed`, and with everything refused but reading if somebody else has written a part of it.
+    fn carefully<T>(&mut self, foreign: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        self.timed(|c| {
+            if foreign {
+                c.authorizer(Some(only_reading)).map_err(said)?;
+            }
+            let done = f(c);
+            if foreign {
+                c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).map_err(said)?;
+            }
+            done
+        })
+    }
+    /// How many rows there are for which that holds.
+    pub fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        let (wanted, given) = Self::wanted(t, w);
+        let condition = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
+        let sql = format!("select count(*) from {}{condition}", name(&t.name));
+        self.carefully(w.condition().is_some(), |c| {
+            c.query_row(&sql, rusqlite::params_from_iter(given), |r| r.get::<_, i64>(0)).map(|n| n as u64).map_err(refused)
+        })
+    }
+
+    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let is_table = t.kind == "table";
+        let by_place = t.key.is_empty() && is_table;
+        let key: Vec<String> = if by_place { vec!["rowid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
+        let affinity = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::Integer, |x| Affinity::of(&x.kind));
+        let (mut wanted, mut given) = Self::wanted(t, w);
         let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
         let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
         let mut skip = String::new();
@@ -302,8 +331,8 @@ impl Sqlite {
         }
         sql += &format!(" limit {}{skip}", w.limit + 1);
         let kinds: Vec<Affinity> = t.columns.iter().map(|c| Affinity::of(&c.kind)).chain([Affinity::Integer]).collect();
-        self.timed(|c| {
-            let mut s = c.prepare(&sql).map_err(said)?;
+        self.carefully(w.condition().is_some(), |c| {
+            let mut s = c.prepare(&sql).map_err(refused)?;
             let mut from = s.query(rusqlite::params_from_iter(given)).map_err(said)?;
             let mut rows: Vec<Vec<Option<String>>> = vec![];
             while let Some(r) = from.next().map_err(said)? {
@@ -334,44 +363,9 @@ impl Sqlite {
     /// reading is refused. The connection can't write either, and can't reach another file.
     pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         self.timed(|c| {
-            c.authorizer(Some(|a: AuthContext<'_>| match a.action {
-                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => Authorization::Allow,
-                AuthAction::Function { function_name } if !["load_extension", "fts3_tokenizer"].contains(&function_name) => {
-                    Authorization::Allow
-                }
-                AuthAction::Pragma { pragma_name, pragma_value } => {
-                    // With a value, these name a table. The others would set something.
-                    let about_one =
-                        ["table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list", "table_list"];
-                    let plain = [
-                        "user_version",
-                        "data_version",
-                        "application_id",
-                        "page_count",
-                        "page_size",
-                        "encoding",
-                        "journal_mode",
-                        "database_list",
-                        "collation_list",
-                        "function_list",
-                        "compile_options",
-                    ];
-                    if about_one.contains(&pragma_name) || plain.contains(&pragma_name) && pragma_value.is_none() {
-                        Authorization::Allow
-                    } else {
-                        Authorization::Deny
-                    }
-                }
-                _ => Authorization::Deny,
-            }))
-            .map_err(said)?;
+            c.authorizer(Some(only_reading)).map_err(said)?;
             let done = (|| {
-                let mut s = c.prepare(question.trim().trim_end_matches(';')).map_err(|e| match e {
-                    rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::AuthorizationForStatementDenied => {
-                        "Only questions that read are answered here".into()
-                    }
-                    e => said(e),
-                })?;
+                let mut s = c.prepare(question.trim().trim_end_matches(';')).map_err(refused)?;
                 if s.column_count() == 0 {
                     return Err("There is no question".into());
                 }
@@ -393,9 +387,51 @@ impl Sqlite {
     }
 }
 
+fn refused(e: rusqlite::Error) -> String {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::AuthorizationForStatementDenied => {
+            "Only questions that read are answered here".into()
+        }
+        e => said(e),
+    }
+}
+/// What a question by somebody else may do. SQLite asks this about everything that a statement would do, before it runs.
+fn only_reading(a: AuthContext<'_>) -> Authorization {
+    match a.action {
+        AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => Authorization::Allow,
+        AuthAction::Function { function_name } if !["load_extension", "fts3_tokenizer"].contains(&function_name) => Authorization::Allow,
+        AuthAction::Pragma { pragma_name, pragma_value } => {
+            // With a value, these name a table. The others would set something.
+            let about_one = ["table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list", "table_list"];
+            let plain = [
+                "user_version",
+                "data_version",
+                "application_id",
+                "page_count",
+                "page_size",
+                "encoding",
+                "journal_mode",
+                "database_list",
+                "collation_list",
+                "function_list",
+                "compile_options",
+            ];
+            if about_one.contains(&pragma_name) || plain.contains(&pragma_name) && pragma_value.is_none() {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        _ => Authorization::Deny,
+    }
+}
+
 impl Driver for Sqlite {
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Sqlite::rows(self, t, w)
+    }
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        Sqlite::matching(self, t, w)
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Sqlite::ask(self, question, limit)

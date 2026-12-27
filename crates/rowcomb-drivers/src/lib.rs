@@ -110,6 +110,15 @@ pub struct Window {
     pub sort: Option<(String, bool)>,
     /// Only rows in which some value contains this text.
     pub find: Option<String>,
+    /// Only rows for which this holds, in the database's own language: what stands behind `where` in SQL, a filter such as
+    /// `{kind: "Apple"}` for MongoDB, a pattern such as `cache:*` for Redis. Somebody else has written it, so it is run like a question.
+    pub filter: Option<String>,
+}
+impl Window {
+    /// The condition, if there is one.
+    pub(crate) fn condition(&self) -> Option<&str> {
+        self.filter.as_deref().map(|f| f.trim().trim_end_matches(';').trim_end()).filter(|f| !f.is_empty())
+    }
 }
 
 impl Table {
@@ -246,6 +255,8 @@ pub trait Keep {
 pub trait Driver: Keep + Send {
     /// One window of a table's rows.
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows>;
+    /// How many rows a window without a limit would have. That can take long in a large table.
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64>;
     /// One question by somebody else. The database itself has to keep it from writing.
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows>;
     /// Writes what a person has changed by hand, all of it or nothing. Links and triggers work as they do for everybody.

@@ -184,6 +184,15 @@ impl App {
         Ok(answer(&d, r, json!({"table": t.shown(), "key": t.key})))
     }
 
+    /// How many rows there are that a window would show if it had no end.
+    pub fn count(&self, name: &str, table: &str, w: &Window, who: Who) -> Result<u64> {
+        let d = self.database(name)?;
+        self.may_see(&d, who)?;
+        let mut db = self.open(&d)?;
+        let t = self.find_table(&db.tables()?, table)?;
+        db.matching(&t, w)
+    }
+
     pub fn ask(&self, name: &str, question: &str, limit: usize, who: Who) -> Result<Answer> {
         let d = self.database(name)?;
         self.may_see(&d, who)?;

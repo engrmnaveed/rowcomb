@@ -14,6 +14,18 @@ fn texts(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()
 }
 
+fn window(v: &Value) -> Window {
+    let some = |name: &str| v[name].as_str().map(String::from);
+    Window {
+        after: texts(&v["after"]),
+        back: v["back"] == true,
+        limit: v["limit"].as_u64().unwrap_or(200) as usize,
+        sort: some("sort").map(|s| (s, v["down"] == true)),
+        find: some("find"),
+        filter: some("filter"),
+    }
+}
+
 pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
     let since = v["since"].as_str().filter(|s| !s.is_empty());
     match what {
@@ -37,12 +49,8 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
         }
         "record" => Ok(json!({"record": app.record(300)?})),
         "structure" => app.structure(text(v, "database")?, None).map(|a| a.json),
-        "rows" => {
-            let sort = v["sort"].as_str().map(|s| (s.to_string(), v["down"] == true));
-            let limit = v["limit"].as_u64().unwrap_or(200) as usize;
-            let w = Window { after: texts(&v["after"]), back: v["back"] == true, limit, sort, find: v["find"].as_str().map(String::from) };
-            app.rows(text(v, "database")?, text(v, "table")?, &w, who).map(|a| a.json)
-        }
+        "rows" => app.rows(text(v, "database")?, text(v, "table")?, &window(v), who).map(|a| a.json),
+        "count" => Ok(json!({"rows": app.count(text(v, "database")?, text(v, "table")?, &window(v), who)?})),
         "ask" => {
             let start = std::time::Instant::now();
             let mut a = app.ask(text(v, "database")?, text(v, "question")?, 1000, who)?.json;

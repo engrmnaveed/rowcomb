@@ -181,18 +181,32 @@ impl Postgres {
     }
 
     /// One window of a table's rows.
+    /// What a row has to fulfil. A condition can end with a comment, so its bracket stands on a line of its own.
+    fn wanted(t: &Table, w: &Window) -> Vec<String> {
+        let mut wanted: Vec<String> = w.condition().map(|c| format!("(\n{c}\n)")).into_iter().collect();
+        if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
+            let like = text(&format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+            let any: Vec<_> = t.columns.iter().map(|c| format!("{}::text ilike {like}", name(&c.name))).collect();
+            wanted.push(format!("({})", any.join(" or ")));
+        }
+        wanted
+    }
+
+    /// How many rows there are for which that holds.
+    pub fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        let (from, wanted) = (format!("{}.{}", name(&t.schema), name(&t.name)), Self::wanted(t, w));
+        let condition = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
+        let said = self.ask(&format!("select count(*) from {from}{condition}"), 1)?;
+        said.rows.first().and_then(|r| r[0].as_ref()?.parse().ok()).ok_or("The database didn't count".into())
+    }
+
     pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         let is_table = t.kind == "table";
         // Without a key, the place of a row in the file is the next best thing. It holds until the row changes.
         let by_place = t.key.is_empty() && is_table;
         let key: Vec<String> = if by_place { vec!["ctid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
         let from = format!("{}.{}", name(&t.schema), name(&t.name));
-        let mut wanted: Vec<String> = vec![];
-        if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
-            let like = text(&format!("%{}%", find.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
-            let any: Vec<_> = t.columns.iter().map(|c| format!("{}::text ilike {like}", name(&c.name))).collect();
-            wanted.push(format!("({})", any.join(" or ")));
-        }
+        let mut wanted = Self::wanted(t, w);
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("text".to_string(), |x| x.kind.clone());
         let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
         let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
@@ -226,19 +240,23 @@ impl Postgres {
             sql += &format!(" order by {}", order.join(", "));
         }
         sql += &format!(" limit {}{skip}", w.limit + 1);
-        self.reading(|p| {
-            let (_, mut rows) = p.texts(&sql)?;
-            let more = rows.len() > w.limit;
-            rows.truncate(w.limit);
-            if w.back {
-                rows.reverse();
-            }
-            Ok(Rows {
-                columns: t.columns.iter().map(|c| c.name.clone()).collect(),
-                kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
-                rows,
-                more,
-            })
+        // With a condition that somebody has written, all of it is a question, with every protection that questions have.
+        let mut rows = if w.condition().is_some() {
+            let r = self.ask(&sql, w.limit + 1)?;
+            r.rows
+        } else {
+            self.reading(|p| p.texts(&sql))?.1
+        };
+        let more = rows.len() > w.limit;
+        rows.truncate(w.limit);
+        if w.back {
+            rows.reverse();
+        }
+        Ok(Rows {
+            columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+            kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
+            rows,
+            more,
         })
     }
 
@@ -378,6 +396,9 @@ impl Postgres {
 impl Driver for Postgres {
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Postgres::rows(self, t, w)
+    }
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        Postgres::matching(self, t, w)
     }
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         Postgres::ask(self, question, limit)

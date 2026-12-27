@@ -443,18 +443,87 @@ impl Keep for Redis {
     }
 }
 
+impl Redis {
+    /// The names for which a window is meant, sorted.
+    fn wanted(&mut self, w: &Window) -> Result<Vec<Vec<u8>>> {
+        let mut names = self.names()?;
+        if let Some(f) = w.find.as_ref().filter(|f| !f.is_empty()) {
+            let f = f.to_lowercase();
+            names.retain(|n| plain(n).to_lowercase().contains(&f));
+        }
+        if let Some(pattern) = w.condition() {
+            names.retain(|n| like(pattern.as_bytes(), n));
+        }
+        Ok(names)
+    }
+}
+
+/// Whether a letter is one of those in brackets, and where the brackets end. Without an end, they go on to the end of the pattern.
+fn one_of(set: &[u8], c: u8) -> (bool, usize) {
+    let not = set.first() == Some(&b'^');
+    let (mut i, mut found) = (usize::from(not), false);
+    while i < set.len() && set[i] != b']' {
+        if set[i] == b'\\' && i + 1 < set.len() {
+            found |= set[i + 1] == c;
+            i += 2;
+        } else if i + 2 < set.len() && set[i + 1] == b'-' {
+            found |= set[i].min(set[i + 2]) <= c && c <= set[i].max(set[i + 2]);
+            i += 3;
+        } else {
+            found |= set[i] == c;
+            i += 1;
+        }
+    }
+    (found != not, (i + 1).min(set.len()))
+}
+
+/// Whether a name fits a pattern as `KEYS` and `SCAN` understand it: `*`, `?`, `[ab]`, `[^a]`, `[a-c]`, and a backslash in front of what
+/// is meant as it stands.
+fn like(pattern: &[u8], name: &[u8]) -> bool {
+    // Where the last star stood, and how much of the name it has taken so far. More than the last one is never needed.
+    let (mut p, mut n, mut star) = (0, 0, None);
+    loop {
+        let one = match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p + 1, n));
+                p += 1;
+                continue;
+            }
+            None if n == name.len() => return true,
+            None => None,
+            Some(b'?') => (n < name.len()).then_some(p + 1),
+            Some(b'[') => match name.get(n) {
+                Some(c) => {
+                    let (fits, end) = one_of(&pattern[p + 1..], *c);
+                    fits.then_some(p + 1 + end)
+                }
+                None => None,
+            },
+            Some(b'\\') if p + 1 < pattern.len() => (name.get(n) == Some(&pattern[p + 1])).then_some(p + 2),
+            Some(c) => (name.get(n) == Some(c)).then_some(p + 1),
+        };
+        match (one, star) {
+            (Some(next), _) => (p, n) = (next, n + 1),
+            (None, Some((after, from))) if from < name.len() => {
+                star = Some((after, from + 1));
+                (p, n) = (after, from + 1);
+            }
+            _ => return false,
+        }
+    }
+}
+
 impl Driver for Redis {
+    fn matching(&mut self, _: &Table, w: &Window) -> Result<u64> {
+        Ok(self.wanted(w)?.len() as u64)
+    }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         let falling = match &w.sort {
             Some((c, falling)) if c == "key" => *falling,
             Some(_) => return Err("Keys can only be sorted by their name".into()),
             None => false,
         };
-        let mut names = self.names()?;
-        if let Some(f) = w.find.as_ref().filter(|f| !f.is_empty()) {
-            let f = f.to_lowercase();
-            names.retain(|n| plain(n).to_lowercase().contains(&f));
-        }
+        let mut names = self.wanted(w)?;
         if falling {
             names.reverse();
         }

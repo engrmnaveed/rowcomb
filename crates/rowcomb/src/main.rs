@@ -29,7 +29,8 @@ Without a command, it opens its page in your browser. In the same way:
 
   list                            The databases that this project's settings lead to
   structure <database> [table]    Its tables and columns
-  rows <database> <table>         Some rows. --limit <n>, --after <key>, --sort <column>, --down, --find <text>
+  rows <database> <table>         Some rows. --limit <n>, --after <key>, --sort <column>, --down, --find <text>,
+                                  --where <condition>, such as 'kilos > 5' or, for MongoDB, '{kind: \"Apple\"}'
   ask <database> <question>       Asks in SQL, as in mongosh, or as in redis-cli. It can only read. --limit <n>
 
   checkpoint <database>           Remembers what it holds now. --large copies tables above 1 GB as well
@@ -205,7 +206,7 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             }
         }
         "rows" => {
-            let w = read(&["--limit", "--after", "--sort", "--find"], &["--down", "--back"])?;
+            let w = read(&["--limit", "--after", "--sort", "--find", "--where"], &["--down", "--back"])?;
             let [d, t] = w.words.as_slice() else { return Err("Say which table: rowcomb rows <database> <table>".into()) };
             let window = Window {
                 // A key of several parts comes with a tab between them, or with several --after.
@@ -219,6 +220,7 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
                 limit: w.number("--limit", 50)?,
                 sort: w.get("--sort").map(|s| (s.to_string(), w.has("--down"))),
                 find: w.get("--find").map(String::from),
+                filter: w.get("--where").map(String::from),
             };
             app().and_then(|a| a.rows(d, t, &window, who))
         }

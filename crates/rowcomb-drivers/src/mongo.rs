@@ -782,13 +782,42 @@ pub fn unfold(rows: &[&Vec<Option<String>>]) -> (Vec<String>, Vec<Vec<Option<Str
     (columns, rows)
 }
 
+/// Whether some value of a document contains a text, which has only small letters.
+fn holds(d: &Bson, find: &str) -> bool {
+    match d {
+        Bson::Doc(d) => d.iter().any(|(_, v)| cell(v).to_lowercase().contains(find)),
+        d => text::json(d).to_lowercase().contains(find),
+    }
+}
+
 impl Driver for Mongo {
+    fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
+        let own = w.condition().map(text::filter).transpose()?.unwrap_or_default();
+        let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase()) else {
+            let stages = list([fields!("$match" => own), fields!("$count" => "n")]);
+            let c = fields!("aggregate" => t.name.as_str(), "pipeline" => stages, "cursor" => fields!(), "maxTimeMS" => self.patience);
+            let said = self.all_documents(c).map_err(told)?;
+            return Ok(said.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as u64);
+        };
+        let (start, most, mut n) = (Instant::now(), self.patience, 0);
+        let c = fields!("find" => t.name.as_str(), "filter" => own, "maxTimeMS" => self.patience);
+        self.documents(c, &mut |d| {
+            if start.elapsed() > most {
+                return Err("Looking through all documents takes too long".into());
+            }
+            n += u64::from(holds(&d, &find));
+            Ok(false)
+        })
+        .map_err(told)?;
+        Ok(n)
+    }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         let falling = w.sort.as_ref().is_some_and(|s| s.1);
         let sorted = w.sort.as_ref().filter(|s| s.0 != "_id" || s.1);
         let order = |falling: bool| if falling { -1 } else { 1 };
         let mut c = fields!("find" => t.name.as_str(), "maxTimeMS" => self.patience);
         let (mut skip, mut limit) = (0, w.limit);
+        let mut wanted: Vec<Doc> = w.condition().map(text::filter).transpose()?.into_iter().collect();
         let after = || w.after.first().and_then(|n| n.parse::<usize>().ok());
         // What has no ids of its own, such as a view, is counted from the start.
         let by_place = t.key.is_empty();
@@ -799,10 +828,7 @@ impl Driver for Mongo {
             }
             let end = match after() {
                 Some(n) => n.saturating_sub(1),
-                None => {
-                    let c = fields!("aggregate" => t.name.as_str(), "pipeline" => list([fields!("$count" => "n")]), "cursor" => fields!(), "maxTimeMS" => self.patience);
-                    self.all_documents(c).map_err(told)?.first().and_then(|d| of(d, "n")?.number()).unwrap_or(0) as usize
-                }
+                None => self.matching(t, w)? as usize,
             };
             skip = end.saturating_sub(w.limit);
             limit = end - skip;
@@ -822,8 +848,13 @@ impl Driver for Mongo {
                 // Ids can be of several kinds, and only an expression compares them all.
                 let than = if w.back { "$lt" } else { "$gt" };
                 let id = fields!("$literal" => uncell(after)?);
-                c.push(("filter".into(), fields!("$expr" => fields!(than => vec![Bson::text("$_id"), id.into()])).into()));
+                wanted.push(fields!("$expr" => fields!(than => vec![Bson::text("$_id"), id.into()])));
             }
+        }
+        match wanted.len() {
+            0 => {}
+            1 => c.push(("filter".into(), wanted.remove(0).into())),
+            _ => c.push(("filter".into(), fields!("$and" => Bson::List(wanted.into_iter().map(Bson::Doc).collect())).into())),
         }
         let first = skip;
         if limit == 0 {
@@ -837,15 +868,9 @@ impl Driver for Mongo {
         let done = self.documents(c, &mut |d| {
             if let Some(f) = &find {
                 // The server can't look into every kind of value, so we do.
-                let there = match &d {
-                    Bson::Doc(d) => d.iter().any(|(_, v)| cell(v).to_lowercase().contains(f)),
-                    d => text::json(d).to_lowercase().contains(f),
-                };
+                let there = holds(&d, f);
                 if start.elapsed() > most {
-                    return Err(
-                        "Looking through all documents takes too long. Ask for what you want instead: db.trees.find({kind: \"Apple\"})"
-                            .into(),
-                    );
+                    return Err("Looking through all documents takes too long. Use a filter instead, such as {kind: \"Apple\"}".into());
                 }
                 if !there {
                     return Ok(false);
