@@ -106,6 +106,23 @@ try {
   assert.deepEqual(damage(), [3, 1, 0], "only the marked table of the marked database");
   console.log("  a table is rolled back in the marked database only, whatever tab is open");
 
+  // A button in a tab means its tab, wherever the keys are.
+  await mark("north.db", "harvests");
+  await press("Control+d");
+  await until("the comparison", async () => (await page.evaluate(() => document.querySelectorAll(".half").length)) > 0);
+  sql("river.db", "update harvests set kilos = 0 where id = 3");
+  await press("Alt+0");
+  await until("both changes at the left", async () => (await page.evaluate(() => [...document.querySelectorAll(".tree .grp")].filter((g) => /^(north|river).db since/.test(g.textContent)).length)) === 2);
+  for (let i = 0; i < 12 && !(await page.evaluate(() => { const at = window.rowcomb.state; return at.focus === "left" && document.querySelector(".tree .sel")?.closest(".part")?.textContent.startsWith("river.db"); })); i++) { await press("ArrowDown"); await sleep(30); }
+  assert.ok(await page.evaluate(() => document.querySelector(".tree .sel")?.closest(".part")?.textContent.startsWith("river.db")), "the mark is in the other database");
+  await page.getByRole("button", { name: "Roll back the table…" }).click();
+  await see("Roll back harvests in north.db to");
+  await press("Escape");
+  await gone("Roll back harvests in north.db to");
+  sql("river.db", "update harvests set kilos = 3.5 where id = 3");
+  await press("Alt+1");
+  console.log("  a button in a tab means that tab");
+
   // A question and a checkpoint are for the marked one, too.
   await mark("south.db");
   await press("Control+Alt+q");

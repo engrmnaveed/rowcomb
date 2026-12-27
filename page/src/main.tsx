@@ -185,8 +185,8 @@ function Overlay() {
     return (
       <div class="shade"><div class="box wait dialog" role="alertdialog" aria-label={c.title}>
         <h2>{c.title}</h2>{c.text && <pre class="words">{c.text}</pre>}
-        {c.edits && <div class="edits"><table class="plain"><thead><tr><th>Row</th><th>Column</th><th>Was</th><th>Becomes</th></tr></thead><tbody>
-          {c.edits.slice(0, 200).flatMap((e) => e.remove ? [<tr key={e.row} class="g"><td>{e.row}</td><td colSpan={3}>the row is removed</td></tr>] : e.cells.map((x, i) => <tr key={`${e.row} ${x.column}`}><td>{i ? "" : e.row}</td><td>{x.column}</td><td class={x.was === null ? "null" : ""}>{x.was === undefined ? "" : plain(x.was)}</td><td class={x.now === null ? "null" : ""}><b>{plain(x.now)}</b></td></tr>))}
+        {c.edits && <div class="edits"><table class="plain"><thead><tr><th>Row</th><th>Column</th><th>Now</th><th>Becomes</th></tr></thead><tbody>
+          {c.edits.slice(0, 200).flatMap((e) => e.remove || e.back ? [<tr key={e.row} class={e.remove ? "g" : "n"}><td>{e.row}</td><td colSpan={3}>{e.remove ? "the row is removed" : "the row is put back"}</td></tr>] : e.cells.map((x, i) => <tr key={`${e.row} ${x.column}`}><td>{i ? "" : e.row}</td><td>{x.column}</td><td class={x.was === null ? "null" : ""}>{x.was === undefined ? "" : x.was === "" ? <i class="faint">empty text</i> : plain(x.was)}</td><td class={x.now === null ? "null" : ""}>{x.now === "" ? <i class="faint">empty text</i> : <b>{plain(x.now)}</b>}</td></tr>))}
         </tbody></table>{c.edits.length > 200 && <p class="quiet">And {(c.edits.length - 200).toLocaleString("en")} more rows.</p>}</div>}<ul>{c.points.map((p) => <li key={p}>{p}</li>)}</ul>
         {c.why && <p class="gone">{c.why}</p>}
         <button class="btn go" disabled={c.busy} onClick={() => void confirm()}><Key k="Enter" /> {c.busy ? (c.doing ?? "Rolling back…") : c.yes}</button><button class="btn" onClick={back}><Key k="Esc" /> Cancel</button>
@@ -351,6 +351,8 @@ addEventListener("keydown", (e) => {
   if (state.menu) { e.preventDefault(); e.stopPropagation(); if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) menuKey(e); return; }
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
   const done = () => { e.preventDefault(); e.stopPropagation(); };
+  // A key that is held down says the same again and again. That is no answer to a question that has just come up.
+  if (e.repeat && ["Enter", "Space"].includes(pressed) && (state.confirm || state.overlay || state.form)) return done();
   if (state.confirm || state.overlay === "production") {
     if (pressed === "Enter") { done(); if (state.confirm) void confirm(); else { const [name, table] = state.overlayText.split("\n"); state.overlay = null; void openTable(name!, table!); } }
     if (pressed === "Esc") { done(); back(); }

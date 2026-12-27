@@ -279,7 +279,8 @@ function Typing({ g, s, width, left }: { g: GridState; s: Source; width: number;
         onKeyDown={(e) => {
           if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             e.preventDefault(); e.stopPropagation();
-            setCell(e.currentTarget.value);
+            // Going through a cell changes nothing. NULL and an empty text look the same in this field, and only typing makes one of the other.
+            if (e.currentTarget.value !== (cellOf(g, g.rows[g.row]!, g.column) ?? "")) setCell(e.currentTarget.value); else { g.typing = null; draw(); }
             if (e.key !== "Tab") return;
             // To the next cell as they stand on the screen. What the database works out can't be typed.
             const all = shown(g, s), made = new Set(s.table === null ? [] : tableOf(s.db, s.table)?.columns.filter((c) => c.generated).map((c) => c.name));

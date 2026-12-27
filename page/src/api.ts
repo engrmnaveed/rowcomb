@@ -13,7 +13,7 @@ export interface Table {
 export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; /** Of a very long value, only the beginning is here. */ cut?: boolean; key?: string[]; milliseconds?: number }
 export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
 export interface TableChanges {
-  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean;
+  table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean; /** Tells these changes from all others, also those that aren't listed. */ seen: string;
 }
 export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }

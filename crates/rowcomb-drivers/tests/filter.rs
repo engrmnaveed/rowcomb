@@ -107,6 +107,11 @@ fn a_filter_for_sqlite_reads_and_nothing_else() {
         let w = Window { filter: Some(swallows.into()), limit: 5, ..Window::default() };
         assert!(db.rows(&t, &w).is_err(), "{swallows}");
     }
+    // A place for a value that nobody has given. It must not become the value that we give ourselves.
+    for open in ["id = ?", "id = ?1", "id = :a", "id = @a"] {
+        let w = Window { filter: Some(open.into()), limit: 5, ..Window::default() };
+        assert!(db.rows(&t, &w).is_err() && db.matching(&t, &w).is_err(), "{open}");
+    }
     let sorted = Window { filter: Some("kind = 'Apple'".into()), sort: Some(("kilos".into(), true)), ..Window::default() };
     assert_eq!(walk(&mut db, &t, &sorted).unwrap()[0][0].as_deref(), Some("60"));
     let both = Window { filter: Some("id < 10".into()), find: Some("pear".into()), ..Window::default() };
@@ -217,6 +222,44 @@ fn with_docker_a_filter_for_postgresql_reads_and_nothing_else() {
     assert_eq!(c.run(&["sh", "-c", "ls /tmp/was_here 2>/dev/null | wc -l"]).trim(), "0");
 }
 
+/// A server starts to read a large table where the last reader stopped, and reads it with several processes. A view has nothing by which its
+/// rows could be told apart, so they have to come in the same order each time.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_a_view_of_postgresql_has_every_row_once() {
+    let c = Container::postgres("orchard_dev", &[]);
+    // Larger than a quarter of what the server keeps in its memory, because only then it does so.
+    c.psql(
+        "orchard_dev",
+        "alter database orchard_dev set min_parallel_table_scan_size = 0; alter database orchard_dev set parallel_setup_cost = 0; alter database orchard_dev set parallel_tuple_cost = 0;
+         create table harvests as select i as id, 'some picker ' || i as picker, repeat('x', 220) as note from generate_series(1, 150000) i; analyze harvests;
+         create view seen as select id, picker from harvests where id > 0; create view sums as select id % 9000 as tree, count(*) as n from harvests group by 1;
+         create role ann login; grant select on all tables in schema public to ann",
+    );
+    for user in ["postgres", "ann"] {
+        let a = Address::read(&format!("postgres://{user}@localhost:{}/orchard_dev?schema=public", c.port)).unwrap();
+        let mut db = Postgres::connect(&a, &Way::default()).unwrap();
+        for (view, filter, n) in [("seen", None, 150_000), ("seen", Some("id > 50000"), 100_000), ("sums", None, 9000)] {
+            let t = table(&mut db, view);
+            let (mut seen, mut after) = (std::collections::BTreeSet::new(), vec![]);
+            loop {
+                // Somebody else reads the same table meanwhile, and stops somewhere.
+                c.psql("orchard_dev", "select id from harvests limit 777");
+                let w = Window { after, limit: 5000, filter: filter.map(String::from), ..Window::default() };
+                let r = db.rows(&t, &w).unwrap();
+                for row in &r.rows {
+                    assert!(seen.insert(row[0].clone()), "{user}: {view} shows {:?} twice", row[0]);
+                }
+                if !r.more {
+                    break;
+                }
+                after = vec![r.rows.last().unwrap().last().unwrap().clone().unwrap()];
+            }
+            assert_eq!(seen.len(), n, "{user}: {view} {filter:?}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn with_docker_a_filter_for_mysql_reads_and_nothing_else() {
@@ -303,6 +346,11 @@ fn with_docker_a_filter_for_mongodb_reads_and_nothing_else() {
         ..Window::default()
     };
     assert_eq!((walk(&mut db, &t, &both).unwrap().len(), db.matching(&t, &both).unwrap()), (6, 6));
+    // Whoever saves this has to know that something is missing.
+    assert!(!db.rows(&t, &Window { limit: 100, ..Window::default() }).unwrap().cut);
+    c.mongo_ask("orchard_dev", "db.trees.insertOne({_id: 'long', note: 'x'.repeat(30000)})");
+    assert!(db.rows(&t, &Window { limit: 100, ..Window::default() }).unwrap().cut);
+    c.mongo_ask("orchard_dev", "db.trees.deleteOne({_id: 'long'})");
     for bad in [
         "{kilos: {$gtt: 5}}",
         "[1]",
@@ -353,4 +401,10 @@ fn with_docker_a_filter_for_redis_is_a_pattern() {
         let want = if pattern.is_empty() { 71 } else { c.redis_ask("0", &["KEYS", pattern]).lines().filter(|l| !l.is_empty()).count() };
         shows(&mut db, &t, pattern, want);
     }
+    let cut = |db: &mut Redis, name: &str| db.rows(&t, &Window { limit: 9, filter: Some(name.into()), ..Window::default() }).unwrap().cut;
+    c.redis_ask("0", &["EVAL", "for i = 1, 300 do redis.call('rpush', 'long:list', i); redis.call('sadd', 'long:set', i); redis.call('zadd', 'long:zset', i, i); redis.call('hset', 'long:hash', i, string.rep('x', 100)); redis.call('xadd', 'long:stream', '*', 'a', i) end; redis.call('set', 'long:text', string.rep('x', 30000)); redis.call('rpush', 'short:list', 1)", "0"]);
+    for name in ["long:list", "long:set", "long:zset", "long:hash", "long:stream", "long:text"] {
+        assert!(cut(&mut db, name), "{name}");
+    }
+    assert!(!cut(&mut db, "short:*") && !cut(&mut db, "tree:1*"));
 }

@@ -151,6 +151,56 @@ async function use(browser, width) {
   await is("as at the beginning", async () => [wrong(), sql("select kind from trees where id = 30"), sql("select name from pickers where id = 2")], ["", "Tree 30", "Bo"]);
   did("an older checkpoint");
 
+  // The cursor stays on its row when changes come before it, and the question shows what it is about.
+  sql("update trees set height = 0 where id in (20, 22)");
+  await page.locator("[role=tab] [aria-label^='Close trees: before and now']").click({ force: true });
+  await press("Control+k");
+  await page.keyboard.type("trees");
+  await press("Enter");
+  await until("the table", async () => (await cell(5, 0).innerText()) === "6");
+  await until("both changes", () => page.evaluate(() => window.rowcomb.state.changes["orchard.db"].tables.find((t) => t.table === "trees")?.rows.length === 2));
+  await cell(21, 0).click();
+  await press("Control+d");
+  await is("the comparison begins there", () => page.locator(".half").first().locator(".row.cur .cell").first().innerText(), "22");
+  sql("update trees set height = 0 where id = 2; insert into trees (id, kind) values (70, 'Later')");
+  await is("one before it", async () => (await shown()).sort((a, b) => a - b), [2, 20, 22, 70]);
+  await press("Control+Alt+z");
+  await is("exactly this row", () => page.locator(".edits tbody td").allInnerTexts(), ["22", "height", "0.0", "11.0"]);
+  await yes("Roll back this row of trees in orchard.db to");
+  await is("and no other", async () => wrong(), "2,20,70");
+  did("the cursor stays on its row");
+
+  // More changes than are listed. Whatever changed again since the look, nothing is rolled back over it.
+  sql("with recursive n(i) as (select 1 union all select i + 1 from n where i < 700) insert into pickers select 100 + i, 'Picker ' || i from n");
+  await press("Control+Alt+s");
+  await see("orchard.db is remembered as it is now");
+  sql("update pickers set name = name || '!' where id > 100");
+  await until("many changes", () => page.evaluate(() => { const t = window.rowcomb.state.changes["orchard.db"].tables.find((t) => t.table === "pickers"); return t?.changed === 700 && t.rows.length === 500; }));
+  await press("Control+Alt+o");
+  await page.locator(".card", { hasText: "pickers" }).getByRole("button", { name: "Roll back…" }).click();
+  await see("Changes 700 rows back.");
+  // Without waiting for the page to hear of it.
+  sql("update pickers set name = 'Somebody else' where id = 790");
+  await sleep(300);
+  await press("Enter");
+  await see("Somebody changed something since you looked, so nothing was rolled back");
+  assert.equal(sql("select count(*) from pickers where name like '%!'"), "699");
+  await press("Escape");
+  did("a change that isn't listed counts as well");
+
+  // An older comparison that comes late doesn't replace the one that was chosen.
+  let late = true;
+  await page.route("**/api/changes", async (r) => { if (late) { late = false; await sleep(900); } await r.continue(); });
+  const dots = page.locator(".point"), last = await dots.count();
+  await dots.nth(last - 1).click();
+  await sleep(100);
+  await dots.nth(0).click();
+  await sleep(1500);
+  await is("the chosen one", () => dots.evaluateAll((all) => all.findIndex((p) => p.classList.contains("on"))), 0);
+  await is("and its changes", () => page.evaluate(() => { const s = window.rowcomb.state, c = s.changes["orchard.db"], d = s.start.databases.find((x) => x.name === "orchard.db"); return c.since.id === d.checkpoints[0].id; }), true);
+  await page.unroute("**/api/changes");
+  did("the comparison that was chosen last");
+
   // A new row: fixed values come from a list, and a day has a calendar.
   await page.getByTitle("trees in orchard.db", { exact: true }).click();
   await until("the table again", async () => (await cell(5, 0).innerText()) === "6");

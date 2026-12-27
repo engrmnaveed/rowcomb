@@ -107,10 +107,22 @@ async function use(browser, width) {
   // Taking a text apart. The database never relies on it, but the user does.
   const spans = (t, kind) => page.evaluate(([t, kind]) => window.rowcomb.statements(t, kind).map((s) => t.slice(s.from, s.to)), [t, kind]);
   for (const [kind, t, want] of [
-    ["sqlite", "select ';' ; -- a; b\nselect 2 /* ; */ ;;", ["select ';'", "select 2"]],
+    ["sqlite", "select ';' ; -- a; b\nselect 2 /* ; */ ;;", ["select ';'", "select 2 /* ; */"]],
     ["postgresql", "select $a$ ; $b$ ; $a$; select 'it''s;', E'\\';'; select \"a;b\" /* /* ; */ ; */ from x", ["select $a$ ; $b$ ; $a$", "select 'it''s;', E'\\';'", "select \"a;b\" /* /* ; */ ; */ from x"]],
-    ["mysql", "select 'a\\';' # ; no\n; select `x;`, \"y;\"", ["select 'a\\';'", "select `x;`, \"y;\""]],
-    ["sqlite", "create trigger t after insert on x begin delete from y; update z set a = 1; end; select 1", ["create trigger t after insert on x begin delete from y; update z set a = 1; end", "select 1"]],
+    ["mysql", "select 'a\\';' # ; no\n; select `x;`, \"y;\"", ["select 'a\\';' # ; no\n", "select `x;`, \"y;\""]],
+    // What only looks like a comment stays, or a statement would lose its condition.
+    ["mysql", "update trees set kilos = 9--1 where id = 3; select 1", ["update trees set kilos = 9--1 where id = 3", "select 1"]],
+    ["mysql", "delete from trees /*! where id = 3 */; delete from x /*!50000 where ';' = 1 */ -- all", ["delete from trees /*! where id = 3 */", "delete from x /*!50000 where ';' = 1 */ -- all"]],
+    ["mysql", "/*!40101 set names utf8 */; -- no\nselect 1", ["/*!40101 set names utf8 */", "select 1"]],
+    ["sqlite", "create trigger t after insert on x begin delete from y; update z set a = 1; end; select 1", ["create trigger t after insert on x begin delete from y; update z set a = 1; end; select 1"]],
+    // Where it isn't certain, everything is one, and the database says that this is too much. It never runs a part of a trigger alone.
+    ["sqlite", "select 0; create temp trigger if not exists t after insert on x begin update y set a = case when b then 1 else 2 end; delete from z; end;", ["select 0; create temp trigger if not exists t after insert on x begin update y set a = case when b then 1 else 2 end; delete from z; end;"]],
+    ["mysql", "create definer = 'a'@'b' procedure p() begin declare exit handler for sqlexception begin rollback; end; delete from z; end", ["create definer = 'a'@'b' procedure p() begin declare exit handler for sqlexception begin rollback; end; delete from z; end"]],
+    ["mysql", "delimiter //\ncreate table a (b int);\ndelete from z//", ["delimiter //\ncreate table a (b int);\ndelete from z//"]],
+    ["postgresql", "create or replace rule r as on insert to a do also (delete from b; delete from c); select 1", ["create or replace rule r as on insert to a do also (delete from b; delete from c); select 1"]],
+    ["postgresql", "create function f() returns int begin atomic select 1; select case when true then 1 end; end; select 2", ["create function f() returns int begin atomic select 1; select case when true then 1 end; end; select 2"]],
+    ["postgresql", "create function f() returns int language sql as $$ select 1; $$; select 2", ["create function f() returns int language sql as $$ select 1; $$", "select 2"]],
+    ["postgresql", "select 'create rule' as a; delete from b", ["select 'create rule' as a", "delete from b"]],
     ["mongodb", "db.a.find({k: /;x/, s: ';'}); // ;\ndb.b.find()", ["db.a.find({k: /;x/, s: ';'})", "db.b.find()"]],
     ["redis", "GET a\n\nHGETALL 'b c'\n", ["GET a", "HGETALL 'b c'"]],
     ["sqlite", " -- only a comment\n", []],

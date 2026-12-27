@@ -37,13 +37,13 @@ export type Tab =
   | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; /** Which field is being typed in. */ finding: false | "where" | "find" }
   | { kind: "structure"; db: string; table: string }
   | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean;
-      /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: number }
+      /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: string }
   | { kind: "overview"; db: string }
   | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; milliseconds: number; more: boolean; why: string; busy: boolean }
   | { kind: "event"; entry: Entry };
 export type Window3 = "databases" | "changes" | "record";
 /** What will be written to one row, for the look before it. */
-export interface Written { row: string; remove?: boolean; cells: { column: string; was?: Value; now: Value }[] }
+export interface Written { row: string; remove?: boolean; /** It is gone, and is put back. */ back?: boolean; cells: { column: string; was?: Value; now: Value }[] }
 export interface Confirm { title: string; edits?: Written[]; /** What will run, as it stands. */ text?: string; points: string[]; yes: string; doing?: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
 
 export interface Told { text: string; action?: { name: string; run: () => void }; bad?: boolean; until: number }
@@ -277,15 +277,22 @@ export async function loadTables(name: string) {
   try { state.tables[name] = (await ask<{ tables: Table[] }>("structure", { database: name })).tables; } catch (e) { state.tables[name] = why(e); }
   draw();
 }
+const asked: Record<string, number> = {};
 export async function loadChanges(name: string) {
   if (!db(name)?.remembers) return;
+  // Only the newest question counts. An older comparison must not come back over the one that somebody has chosen since.
+  const mine = (asked[name] = (asked[name] ?? 0) + 1);
   try {
-    const had = db(name)?.checkpoints.length;
-    state.changes[name] = await ask<Changes>("changes", { database: name, since: state.since[name] ?? "" });
+    const had = db(name)?.checkpoints.length, now = await ask<Changes>("changes", { database: name, since: state.since[name] ?? "" });
+    if (asked[name] !== mine) return;
+    // The cursor stays on its row, whatever comes before it now.
+    const marks = state.tabs.flatMap((t) => (t.kind === "changes" && t.db === name ? [{ t, key: rowName(shownChanges(t)[t.row]) }] : []));
+    state.changes[name] = now;
+    for (const { t, key } of marks) { const at = key === undefined ? -1 : shownChanges(t).findIndex((r) => rowName(r) === key); if (at >= 0) t.row = at; }
     // A tick was for what stood there then. Once that is gone, it doesn't come back by itself.
     for (const t of state.tabs) if (t.kind === "changes" && t.db === name && t.ticks?.length) { const there = new Set(changesOf(name, t.table)?.rows.map((r) => r.id)); t.ticks = t.ticks.filter((x) => there.has(x)); }
     if (!had) await refreshStart();
-  } catch (e) { state.changes[name] = why(e); }
+  } catch (e) { if (asked[name] === mine) state.changes[name] = why(e); }
   draw();
 }
 export const changesOf = (name: string, table: string) => {
@@ -351,7 +358,8 @@ export async function openFiltered(name: string, table: string, filter: string) 
 /** Makes a filter count, or a text that rows have to hold. */
 export async function apply(t: TableTab, w: { filter?: string; find?: string }) {
   const g = t.grid;
-  if (w.filter !== undefined) g.filter = g.where = w.filter.trim();
+  // A name of Redis can end with a space.
+  if (w.filter !== undefined) g.filter = g.where = db(t.db)?.kind === "redis" ? w.filter : w.filter.trim();
   if (w.find !== undefined) g.find = g.typed = w.find;
   g.count = null; g.why = ""; g.from = null; g.whole = false; t.finding = false;
   keepTabs();
@@ -561,6 +569,8 @@ export function meantChanges(): Change[] {
   }
   return one ? [one] : [];
 }
+/** What names a changed row, also after its values have changed again. Without a key, only all of them do. */
+export const rowName = (r?: Change) => r && JSON.stringify(r.key.length ? r.key : r.now ?? r.before);
 export function compareSince(name: string, id: string) {
   state.since[name] = id;
   void loadChanges(name);
@@ -575,7 +585,7 @@ export function askRollBack(what: "row" | "table" | "everything", which?: { db: 
   if (typeof c !== "object") return tell(`There is nothing to roll back in ${name}`);
   if (what === "everything" && !c.tables.length && !c.others.length) return tell(`Nothing has changed in ${name} since the checkpoint`);
   const one = c.tables.find((x) => x.table === table);
-  let keys: Value[][] | undefined;
+  let keys: Value[][] | undefined, edits: Written[] | undefined;
   const points: string[] = [];
   let title = `Roll back everything in ${name} to ${time(c.since.taken)}?`;
   if (what !== "everything") {
@@ -587,6 +597,10 @@ export function askRollBack(what: "row" | "table" | "everything", which?: { db: 
       if (!one.key.length) return tell("This table has no key, so it can only be rolled back as a whole");
       keys = rows.map((r) => r.key);
       title = `Roll back ${rows.length === 1 ? "this row" : `these ${rows.length} rows`} of ${one.table} in ${name} to ${time(c.since.taken)}?`;
+      // Exactly these, with their values, because a cursor or a tick is easily somewhere else than one thinks.
+      edits = rows.map((r) => ({ row: r.key.join(", "), remove: !r.before, back: !r.now, cells: r.before && r.now ? one.columns.flatMap((column, i) => (r.before![i] !== r.now![i] ? [{ column, was: r.now![i] ?? null, now: r.before![i] ?? null }] : [])) : [] }));
+      const listed = one.rows.length < one.new + one.changed + one.gone;
+      if (listed && t.kind === "table" && t.grid.from && !which?.rows) points.push("More rows of this table have changed than Rowcomb lists here. Others in your selection aren't among these.");
       if (rows.length === 1) points.push(!row.before ? "Removes the row, because it is new." : !row.now ? "Puts the row back." : "Puts the old values back.");
       else {
         const of = (f: (r: Change) => boolean) => rows.filter(f).length, gone = of((r) => !r.now), changed = of((r) => !!r.now && !!r.before), fresh = of((r) => !r.before);
@@ -613,26 +627,16 @@ export function askRollBack(what: "row" | "table" | "everything", which?: { db: 
   if (c.careful) points.push(`${c.careful}.`);
   points.push("First takes a checkpoint of now, so this can be rolled back too.", "If any of this changed again since you looked, nothing is rolled back.");
   state.confirm = {
-    title, points, yes: "Roll Back", since: Date.now(), why: "", busy: false,
+    title, edits, points, yes: "Roll Back", since: Date.now(), why: "", busy: false,
     go: async () => {
-      await ask("rollback", { database: name, since: c.since.id, seen: (await seenOf(name, c, what === "everything" ? undefined : table)), ...(what === "everything" ? {} : { table }), ...(keys ? { keys } : {}) });
+      // The database's changes as they were on the screen, all of them and not only those that are listed.
+      try { await ask("rollback", { database: name, since: c.since.id, seen: what === "everything" ? c.seen : one!.seen, ...(what === "everything" ? {} : { table }), ...(keys ? { keys } : {}) }); } catch (e) { void loadChanges(name); throw e; }
       await Promise.all([refreshStart(), loadChanges(name), loadTables(name)]);
       for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
       tell(`Rolled back in ${name}`);
     },
   };
   draw();
-}
-/** Names the changes of one table as the user sees them now. If they differ from those on the screen, somebody changed something. */
-async function seenOf(name: string, c: Changes, table?: string): Promise<string> {
-  if (!table) return c.seen;
-  const now = await ask<Changes>("changes", { database: name, table, since: c.since.id, most: 500 });
-  const ids = (x?: { rows: { id: string }[]; new: number; changed: number; gone: number; structure: string[] }) => JSON.stringify(x && [x.rows.map((r) => r.id), x.new, x.changed, x.gone, x.structure]);
-  if (ids(now.tables[0]) !== ids(c.tables.find((t) => t.table === table))) {
-    await loadChanges(name);
-    throw new Error("Somebody changed something since you looked, so nothing was rolled back. Look at the changes again");
-  }
-  return now.seen;
 }
 
 /** The change that the cursor is on, in a comparison or in a table. */

@@ -71,6 +71,7 @@ export function cellMenu(t: TableTab | null, g: GridState, s: Source): Entry[] {
   return [
     !many && act("Change This Cell", { name: "Change", icon: "edit", strong: true }),
     !many && canChange() && v !== null && act("Empty This Cell (NULL)", { name: "Empty it (NULL)" }),
+    !many && canChange() && v === null && /char|text|string|^$/i.test(kind) && { name: "Make it an empty text", run: () => setCell("") },
     !many && canChange() && v === null && kind.startsWith("bool") && { name: "Set to true", run: () => setCell("true") },
     "-",
     { name: many ? `Copy ${r.whole ? "rows" : "values"}` : "Copy", key: mac ? "⌘C" : "Ctrl+C", icon: "copy", run: () => copy(g, s, "text") },

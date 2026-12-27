@@ -564,7 +564,7 @@ impl Driver for Redis {
             kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
             rows,
             more,
-            cut: false,
+            cut: self.cut,
         })
     }
 

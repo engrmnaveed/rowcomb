@@ -80,7 +80,7 @@ async function check(name, kind, address, { setup, run, reserved }) {
         if (others.length) faults.push(`${is}   also finds ${others.map((r) => r[at])}`);
         if (not && (await rows(odd.table, not)).rows.length + found.rows.length !== odd.rows.length) faults.push(`${not}   isn't the opposite`);
         // Together with a filter that ends in odd ways.
-        for (const before of kind === "mongodb" ? ["{_id: {$exists: true}}; // all", "_id: {$gte: 0}"] : kind === "redis" ? [] : ["id > 0 -- all of them", "id < 0 or id > 0;", "id > 0 /* a */ ; -- b"]) {
+        for (const before of kind === "mongodb" ? ["{_id: {$exists: true}}; // all", "_id: {$gte: 0}"] : kind === "redis" ? [] : ["id > 0 -- all of them", "id < 0 or id > 0;", "id > 0 /* a */ ; -- b", ...(kind === "mysql" ? ["id > 0--0", "id > 0 /*!50000 or id < 0 */"] : [])]) {
           const both = l.and(before, is);
           if ((await rows(odd.table, both)).rows.length !== found.rows.length) faults.push(`${both}   finds something else`);
         }

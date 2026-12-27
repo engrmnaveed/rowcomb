@@ -156,6 +156,7 @@ impl App {
                 row["reviewed"] = json!(seen.contains(&id));
                 row["id"] = json!(id);
             }
+            one["seen"] = json!(t.seen);
             tables.push(one);
         }
         Ok(

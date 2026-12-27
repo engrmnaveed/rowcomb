@@ -103,6 +103,30 @@ try {
   await page.locator(".menu .what", { hasText: "Show all" }).click();
   console.log("  what was typed stays with its cell");
 
+  // Going through empty cells changes nothing, and an empty text is another thing than NULL.
+  sql("update trees set kind = null, field = null where id = 80");
+  const empty = await until("the row", async () => { const at = await page.evaluate(() => { const s = window.rowcomb.state; return s.tabs[s.tab].grid.rows.findIndex((r) => r[0] === "80" && r[1] === null); }); return at >= 0 && { at }; });
+  await cell(empty.at, 1).dblclick();
+  await press("Tab", "Tab", "Enter");
+  assert.deepEqual(await waits(), []);
+  await cell(empty.at, 1).click({ button: "right" });
+  await page.locator(".menu .what", { hasText: "Make it an empty text" }).click();
+  await until("an empty text", async () => { assert.deepEqual(await waits(), [["80", { kind: "" }]]); return true; });
+  await page.getByRole("button", { name: "Look and write…" }).click();
+  await until("it is said", async () => { assert.deepEqual(await page.locator(".edits tbody td").allInnerTexts(), ["80", "kind", "NULL", "empty text"]); return true; });
+  // Enter that is held down is no answer to a question that has just come up.
+  await sleep(300);
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await until("written", () => sql("select kind = '' from trees where id = 80") === "1");
+  await press("Control+Alt+Backspace");
+  await see("Take back your last change");
+  await page.evaluate(async () => { for (let i = 0; i < 12; i++) { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", repeat: true, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 50)); } });
+  assert.equal(sql("select kind = '' from trees where id = 80"), "1", "a key that is held down said yes");
+  await press("Enter");
+  await until("taken back", () => sql("select kind is null from trees where id = 80") === "1");
+  console.log("  nothing becomes something only by going through it");
+
   // A selection keeps its rows, or it is gone.
   await until("the third row", async () => (await cell(2, 0).innerText()) === "10");
   const choose = async (a, b) => { await mark(a).click(); await mark(b).click({ modifiers: ["Shift"] }); return chosen(); };

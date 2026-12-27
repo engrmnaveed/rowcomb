@@ -25,7 +25,10 @@ export function parts(text: string, kind: string): Part[] {
     let to = at + 1, what: Kind = "sign", m: RegExpMatchArray | null;
     if ((m = rest.match(redis ? /^[^\S\n]+/ : /^\s+/))) { to = at + m[0].length; what = "space"; }
     else if (redis && c === "\n") what = "end";
-    else if ((sql && two === "--") || (kind === "mysql" && c === "#") || (mongo && two === "//")) { to = until("\n", at); what = "comment"; }
+    // MySQL runs what stands in these. They only look like a comment.
+    else if (kind === "mysql" && (m = rest.match(/^\/\*M?!/))) { to = until("*/", at); what = "word"; }
+    // There, two minus signs are only a comment with a space behind them. Without one, `3--1` is four.
+    else if ((sql && two === "--" && (kind !== "mysql" || !/\S/.test(text[at + 2] ?? " "))) || (kind === "mysql" && c === "#") || (mongo && two === "//")) { to = until("\n", at); what = "comment"; }
     else if (!redis && two === "/*") {
       what = "comment"; to = at + 2;
       // PostgreSQL lets one comment stand in another one.
@@ -49,18 +52,41 @@ export function parts(text: string, kind: string): Part[] {
   return all;
 }
 
-/** The statements of a text, without what stands around them. In Redis, each line is one. */
-export function statements(text: string, kind: string): Span[] {
-  const all: Span[] = [];
-  let own: Part[] = [];
-  const close = () => { const real = own.filter((p) => p.kind !== "space" && p.kind !== "comment"); if (real.length) all.push({ from: real[0]!.from, to: real[real.length - 1]!.to }); own = []; };
-  for (const p of parts(text, kind)) {
-    if (p.kind !== "end") { own.push(p); continue; }
-    // A trigger or a function holds statements of its own, up to its `end`.
-    const words = own.filter((x) => x.kind === "key" || x.kind === "word").map((x) => text.slice(x.from, x.to).toLowerCase());
-    if (words[0] === "create" && words.slice(1, 8).some((w) => ["trigger", "function", "procedure", "event"].includes(w)) && words.includes("begin") && words[words.length - 1] !== "end") { own.push(p); continue; }
-    close();
+/** Whether a text can hold a `;` that doesn't end a statement, as in a trigger. Then nobody can say for certain where one ends. */
+function unclear(text: string, kind: string, all: Part[]): boolean {
+  const words: string[] = [];
+  let first = true;
+  for (const p of all) {
+    if (p.kind === "end") { first = true; continue; }
+    if (p.kind !== "key" && p.kind !== "word") continue;
+    const w = text.slice(p.from, p.to).toLowerCase();
+    if (kind === "mysql" && w === "delimiter" && first) return true;
+    if (first) words.length = 0;
+    first = false;
+    words.push(w);
+    if (words[0] === "create" && words.length < 12 && (kind === "postgresql" ? w === "rule" : ["trigger", "function", "procedure", "event", "package"].includes(w))) return true;
+    if (kind === "postgresql" && w === "atomic" && words[words.length - 2] === "begin") return true;
   }
+  return false;
+}
+/** The statements of a text. Nothing is ever taken out of one, and if it isn't certain where it ends, the whole text is one. In Redis, each
+ *  line is one. */
+export function statements(text: string, kind: string): Span[] {
+  const all: Span[] = [], every = parts(text, kind);
+  let own: Part[] = [];
+  const empty = (p: Part) => p.kind === "space" || p.kind === "comment";
+  const close = () => {
+    // Only what stands in front of a statement or behind all of it can go, and only what is certainly a comment.
+    const first = own.findIndex((p) => !empty(p));
+    if (first >= 0) { const last = [...own].reverse().find((p) => p.kind !== "space")!; all.push({ from: own[first]!.from, to: last.to }); }
+    own = [];
+  };
+  if (kind !== "redis" && unclear(text, kind, every)) {
+    own = every;
+    close();
+    return all;
+  }
+  for (const p of every) { if (p.kind === "end") close(); else own.push(p); }
   close();
   return all;
 }

@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 import { Count, eventName } from "./left";
 import { keep, look } from "./look";
 import { openMenu } from "./menu";
-import { checkpointMenu, tableEntries } from "./menus";
+import { checkpointMenu, keyOfAction, tableEntries } from "./menus";
 import { Button, Tool } from "./small";
 import { askRollBack, changesOf, compareSince, db, draw, openTab, review, shownChanges, state, takeCheckpoint, ticked, time, type Tab } from "./state";
 
@@ -91,9 +91,9 @@ export function ChangesTab({ t }: { t: ChangesTab_ }) {
         <span class="kinds" role="group" aria-label="Which rows are shown">{kinds.filter((k) => k[1] > 0).map(([k, x, sign, cls]) => <button key={k} class={`${cls}${t.without?.includes(k) ? " off" : ""}`} aria-pressed={!t.without?.includes(k)} title={t.without?.includes(k) ? `Show the ${k} rows` : `Hide the ${k} rows`} onClick={() => flip(k)}>{sign}{n(x)} {k}</button>)}</span>
         {c.changed > 0 && <label class="check"><input type="checkbox" checked={!!look.onlyDifferent} onChange={() => { look.onlyDifferent = !look.onlyDifferent; keep(); draw(); }} /> only what differs{look.onlyDifferent && left > 0 && <span class="faint"> ({plural(left, "column")} left out)</span>}</label>}
         <Tool icon="columns" name={wide ? "Show both in one table (U)" : "Show them side by side (U)"} run={() => { t.wide = !wide; draw(); }} />
-        <span class="push">{c.rows.length > 0 && <Button a="Mark as Reviewed" name="Reviewed" />}<Button a="Roll Back This Table" name="Roll back the table…" /></span>
+        <span class="push">{c.rows.length > 0 && <Button a="Mark as Reviewed" name="Reviewed" />}<button class="btn" onClick={() => askRollBack("table", { db: t.db, table: t.table })}><kbd>{keyOfAction("Roll Back This Table")}</kbd> Roll back the table…</button></span>
       </div>
-      {some.length > 0 && <div class="bar waits"><b>{plural(some.length, "row")} ticked</b><span class="push"><button class="btn" onClick={() => { t.ticks = []; draw(); }}>None</button><button class="btn" onClick={() => void review(some)}>Reviewed</button>{mayChange(t.db) && c.key.length > 0 && <button class="btn go" onClick={() => askRollBack("row")}><Icon name="undo" /> Roll {some.length === 1 ? "it" : "them"} back…</button>}</span></div>}
+      {some.length > 0 && <div class="bar waits"><b>{plural(some.length, "row")} ticked</b><span class="push"><button class="btn" onClick={() => { t.ticks = []; draw(); }}>None</button><button class="btn" onClick={() => void review(some)}>Reviewed</button>{mayChange(t.db) && c.key.length > 0 && <button class="btn go" onClick={() => askRollBack("row", { db: t.db, table: t.table, rows: ticked(t) })}><Icon name="undo" /> Roll {some.length === 1 ? "it" : "them"} back…</button>}</span></div>}
       {(c.structure.length > 0 || c.made || c.dropped || c.too_large) && (
         <div class="bar honey wrap">{[c.made && "This table is new", c.dropped && "This table is gone", c.unknown ? "It was too large to copy, so what changed in it isn't known, and it can't be rolled back" : c.too_large && "It was too large to copy, so only the numbers are known", ...c.structure].filter(Boolean).join(" · ")}</div>
       )}
@@ -114,10 +114,10 @@ function Comparison({ t, c, rows, columns, wide, since }: { t: ChangesTab_; c: T
   const may = mayChange(t.db) && c.key.length > 0;
   /** With Shift, everything between the last tick and this one. */
   const tick = (i: number, range: boolean) => {
-    const id = rows[i]!.id, on = !t.ticks?.includes(id), from = range && t.lastTick !== undefined ? t.lastTick : i;
+    const id = rows[i]!.id, on = !t.ticks?.includes(id), last = rows.findIndex((r) => r.id === t.lastTick), from = range && last >= 0 ? last : i;
     const ids = rows.slice(Math.min(from, i), Math.max(from, i) + 1).map((r) => r.id), rest = (t.ticks ?? []).filter((x) => !ids.includes(x));
     t.ticks = on ? [...rest, ...ids] : rest;
-    t.lastTick = i;
+    t.lastTick = id;
     draw();
   };
   const line = (r: Change, i: number, side: "before" | "now" | "both") => {

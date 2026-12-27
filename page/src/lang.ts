@@ -49,7 +49,7 @@ function sql(kind: string, l: { quote: string; value: Language["value"]; is?(nam
     and: (f, more) => {
       const own = without(f, kind);
       // Together with something weaker, a condition needs brackets.
-      const weak = parts(own, kind).some((p) => (p.kind === "key" || p.kind === "word") && /^(or|xor)$/i.test(own.slice(p.from, p.to))) || own.includes("||");
+      const weak = parts(own, kind).some((p) => (p.kind === "key" || p.kind === "word") && /^(or|xor)$/i.test(own.slice(p.from, p.to))) || /\|\||\/\*M?!/.test(own);
       return own ? `${weak ? `(${own})` : own} and ${more}` : more;
     },
     words: ["and", "or", "not", "is null", "is not null", "in (", "like '%", "between"],

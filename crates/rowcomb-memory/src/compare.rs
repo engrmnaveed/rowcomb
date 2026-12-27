@@ -32,6 +32,9 @@ pub struct TableChanges {
     pub too_large: bool,
     /// It was too large to copy, and nothing else tells whether something changed in it. This is no change and no "nothing".
     pub unknown: bool,
+    /// Tells these changes from all others, also those that aren't among `rows`. It is what `Changes::seen` is for this table alone.
+    #[serde(skip)]
+    pub seen: String,
 }
 impl TableChanges {
     pub fn is_any(&self) -> bool {
@@ -306,6 +309,16 @@ pub(crate) fn same_columns(a: &Table, b: &Table) -> bool {
     a.columns == b.columns && a.key == b.key
 }
 
+/// Adds what is different about one table to the print of the whole, and returns the print of this table alone.
+fn tell(all: &mut Print, told: &[String]) -> String {
+    let mut own = Print::default();
+    for t in told {
+        all.add(t.as_bytes());
+        own.add(t.as_bytes());
+    }
+    own.text()
+}
+
 impl Store {
     /// Compares the database with a checkpoint. `most` is how many rows of each kind and table are shown. `only` looks at one table.
     pub fn changes(&self, db: &mut dyn Keep, c: &Checkpoint, only: Option<&str>, most: usize) -> Result<Changes> {
@@ -354,11 +367,12 @@ impl Store {
                         Ok(())
                     })?;
                 }
-                seen.add(format!("dropped {}", t.table).as_bytes());
+                t.seen = tell(&mut seen, &[format!("dropped {}", t.table)]);
                 all.tables.push(t);
                 continue;
             };
             t.structure = structure(&k.table, now, &c.objects, is);
+            let mut told = vec![];
             t.columns = now.kept().iter().filter(|n| k.table.kept().iter().any(|o| o.name == n.name)).map(|n| n.name.clone()).collect();
             let sign = db.sign(now)?;
             let trusted = known && sign == k.sign;
@@ -371,12 +385,12 @@ impl Store {
                 } else {
                     (rows.saturating_sub(k.rows), k.rows.saturating_sub(rows))
                 };
-                seen.add(format!("large {} {rows} {written}", t.table).as_bytes());
+                told.push(format!("large {} {rows} {written}", t.table));
             } else {
                 let d = difference(db, self, c, k, now, trusted, most)?;
                 (t.new, t.changed, t.gone) = d.counts;
                 if d.counts != (0, 0, 0) {
-                    seen.add(format!("{} {}", t.table, d.seen.text()).as_bytes());
+                    told.push(format!("{} {}", t.table, d.seen.text()));
                 }
                 let by: Vec<usize> = t.key.iter().filter_map(|n| t.columns.iter().position(|c| c == n)).collect();
                 let key = |line: &[u8]| if by.is_empty() { vec![] } else { lines::texts(&lines::pick(line, &by)) };
@@ -392,7 +406,8 @@ impl Store {
                     t.rows.push(Row { key: key(old), before: Some(lines::texts(old)), now: None });
                 }
             }
-            t.structure.iter().for_each(|s| seen.add(format!("{} {s}", t.table).as_bytes()));
+            told.extend(t.structure.iter().map(|s| format!("{} {s}", t.table)));
+            t.seen = tell(&mut seen, &told);
             if t.is_any() {
                 all.tables.push(t);
             }
@@ -403,8 +418,9 @@ impl Store {
             .filter(|n| only.is_none_or(|o| n.shown() == o))
         {
             let (rows, _) = db.count(n, None)?;
-            seen.add(format!("made {} {rows}", n.shown()).as_bytes());
+            let own = tell(&mut seen, &[format!("made {} {rows}", n.shown())]);
             all.tables.push(TableChanges {
+                seen: own,
                 table: n.shown(),
                 columns: n.kept().iter().map(|c| c.name.clone()).collect(),
                 key: n.key.clone(),

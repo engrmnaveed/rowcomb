@@ -23,6 +23,8 @@ pub struct Postgres {
     pub all_rights: bool,
     /// How long one question may take, in milliseconds.
     pub patience: u32,
+    /// Whether every reading has to bring the rows in the same order, although nobody asked for one.
+    steady: bool,
 }
 
 /// The names of the columns, and rows of values as text.
@@ -141,11 +143,11 @@ impl Postgres {
         };
         // The same text for a value, whatever the server or the user's own settings say.
         let own = "set standard_conforming_strings = on; set datestyle = 'ISO'; set intervalstyle = 'postgres'; set extra_float_digits = 1; \
-            set bytea_output = 'hex'; set client_min_messages = 'warning'; set lock_timeout = '10s'; set idle_in_transaction_session_timeout = '10min'";
+            set bytea_output = 'hex'; set client_min_messages = 'warning'; set lock_timeout = '10s'; set synchronize_seqscans = off; set idle_in_transaction_session_timeout = '10min'";
         client.batch_execute(own).map_err(|e| said(&e))?;
         let ask = "select current_setting('server_version_num')::int, (select rolsuper from pg_roles where rolname = current_user)";
         let row = client.query_one(ask, &[]).map_err(|e| said(&e))?;
-        Ok(Postgres { client, version: row.get::<_, i32>(0) as u32, all_rights: row.get(1), patience: 30_000 })
+        Ok(Postgres { client, version: row.get::<_, i32>(0) as u32, all_rights: row.get(1), patience: 30_000, steady: false })
     }
 
     /// Runs our own SQL and returns every value as text.
@@ -239,6 +241,14 @@ impl Postgres {
         if !wanted.is_empty() {
             sql += &format!(" where {}", wanted.join(" and "));
         }
+        if counted {
+            // A view has no order. Every window has to read it in the same way, or rows would come twice or never. As a part of its own, it is
+            // planned as if all of it were wanted, whichever window is, and only read as far as needed.
+            sql = format!(
+                "with rowcomb_all as {}({sql}) select * from rowcomb_all",
+                if self.version >= 120_000 { "materialized " } else { "" }
+            );
+        }
         if !order.is_empty() {
             sql += &format!(" order by {}", order.join(", "));
         }
@@ -248,12 +258,14 @@ impl Postgres {
         }
         sql += &format!(" limit {most}{skip}");
         // With a condition that somebody has written, all of it is a question, with every protection that questions have.
-        let mut rows = if w.condition().is_some() {
-            let r = self.ask(&sql, w.limit + 1)?;
-            r.rows
+        self.steady = counted;
+        let read = if w.condition().is_some() {
+            self.ask(&sql, w.limit + 1).map(|r| r.rows)
         } else {
-            self.reading(|p| p.texts(&sql))?.1
+            self.reading(|p| p.texts(&sql)).map(|r| r.1)
         };
+        self.steady = false;
+        let mut rows = read?;
         let more = if counted && w.back { first > 0 } else { rows.len() > w.limit };
         rows.truncate(w.limit);
         if counted {
@@ -270,10 +282,14 @@ impl Postgres {
         })
     }
 
+    /// Several processes that share a table hand its rows over in another order each time.
+    fn alone(&self) -> &'static str {
+        if self.steady { "; set local max_parallel_workers_per_gather = 0" } else { "" }
+    }
     /// Does something in a transaction that can't write, and always leaves it.
     fn reading<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        let most = self.patience;
-        self.client.batch_execute(&format!("begin transaction read only; set local statement_timeout = {most}")).map_err(|e| said(&e))?;
+        let begin = format!("begin transaction read only; set local statement_timeout = {}{}", self.patience, self.alone());
+        self.client.batch_execute(&begin).map_err(|e| said(&e))?;
         let done = f(self);
         let left = self.client.batch_execute("rollback").map_err(|e| said(&e));
         done.and_then(|d| left.map(|_| d))
@@ -386,11 +402,12 @@ impl Postgres {
         // Two of them at the same time must not have the same name.
         let reader = format!("rowcomb_reader_{}_{}", std::process::id(), READER.fetch_add(1, Relaxed));
         let make = format!(
-            "begin transaction read write; set local statement_timeout = {}; set local check_function_bodies = off;
+            "begin transaction read write; set local statement_timeout = {}{}; set local check_function_bodies = off;
              create role {reader} nologin bypassrls; grant pg_read_all_data to {reader};
              create function pg_temp.rowcomb_question() returns setof text[] language {language} security definer as {};
              alter function pg_temp.rowcomb_question() owner to {reader}; set transaction read only; set local role {reader}",
             self.patience,
+            self.alone(),
             text(&body)
         );
         let done = self

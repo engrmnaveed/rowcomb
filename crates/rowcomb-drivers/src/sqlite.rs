@@ -335,9 +335,10 @@ impl Sqlite {
         if counted {
             skip = format!(" offset {first}");
         }
-        // As a value that has to be given. If a condition swallowed the end of all this, as with an open comment, that is an error.
+        // As a value that has to be given. If a condition swallowed the end of all this, as with an open comment, or if it has a value of its own
+        // that nobody gave, the numbers don't fit, and that is an error.
         given.push(Value::Integer(most as i64));
-        sql += &format!(" limit ?{}{skip}", given.len());
+        sql += &format!(" limit :rowcomb_limit{skip}");
         let kinds: Vec<Affinity> = t.columns.iter().map(|c| Affinity::of(&c.kind)).chain([Affinity::Integer]).collect();
         self.carefully(w.condition().is_some(), |c| {
             let mut s = c.prepare(&sql).map_err(refused)?;

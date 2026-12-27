@@ -87,7 +87,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **The tree at the left** shows how many rows a table has about, and unfolds its columns. **/** searches in it. A server that doesn't answer says why in plain words, with a button to try again
 - **The menu** at the top left holds every action that makes sense now, in groups, with its key
 - **Light or dark,** or as your system has it
-- **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs
+- **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs. Where nobody can say for certain where a statement ends, as in a trigger, the whole text is one
 - **What you asked is kept** for each database, the last hundred questions. One with a name stays, and is found by the search. After a reload, a question is there again and never runs by itself
 - **A change shows exactly the statement that will run,** before it does
 
@@ -96,7 +96,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **An overview for each database,** **Ctrl+Alt+O:** which tables changed and how much, what is reviewed, the commands that Rowcomb saw in that time, and all checkpoints as a line. Choosing another checkpoint compares with that one, and changes nothing
 - **One table, before and now:** side by side, or in one. Switches hide new, changed or gone rows, and "only what differs" leaves out columns in which nothing changed
 - **Rolling back is where the change is:** a button at each row, ticks for several of them, with **Shift** for all in between, and the menu on a selection in the table itself. A tick belongs to what you saw. When that row changes again, the tick is gone
-- **Before anything is written,** by hand or by a statement, it is shown once more: each value as it was and as it will be, or the statement itself
+- **Before anything is written or rolled back,** it is shown once more: each row by its key, each value as it is and as it will be, or the statement itself. The answer is about exactly that. If anything of it has changed in the meantime, also something that is too much to be listed, nothing happens
 
 ## While somebody else changes the table
 
