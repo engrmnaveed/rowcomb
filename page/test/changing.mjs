@@ -53,6 +53,12 @@ async function use(browser, width) {
   const row = async (id) => side.locator(".row.flow:not(.headline)").nth((await shown()).indexOf(id));
   const yes = async (title) => { await see(title); await sleep(300); await press("Enter"); await until("done", async () => (await page.locator(".dialog").count()) === 0); };
 
+  /** No letters below 11 pixels, and nothing to press that is hard to hit. */
+  const large = async (where) => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => e.getClientRects().length).flatMap((e) => {
+    const r = e.getBoundingClientRect(), own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    return [e.matches("button, [role=treeitem], [role=tab], input:not([type=checkbox], [type=date]), select, a, label.check") && (r.height < 22 || r.width < 20) && `${e.className || e.tagName} is ${Math.round(r.width)} by ${Math.round(r.height)}`, own && parseFloat(getComputedStyle(e).fontSize) < 11 && `${e.className || e.tagName} is written in ${getComputedStyle(e).fontSize}`].filter(Boolean);
+  })), [], `${width}: ${where} has parts that are too small`);
+
   await page.goto((await until("the server answers", () => run("page", "--link"))).url);
   await see("Found in this project");
   await until("the changes are known", () => page.evaluate(() => typeof window.rowcomb.state.changes["orchard.db"] === "object"));
@@ -61,9 +67,11 @@ async function use(browser, width) {
   await press("Control+Alt+o");
   await see("What is different");
   await see("+3 new ~5 changed −2 gone");
+  await large("the overview");
   await is("both tables", async () => (await page.locator(".card .name").allInnerTexts()).map((x) => x.trim()), ["pickers", "trees"]);
   await page.locator(".card", { hasText: "trees" }).getByRole("button", { name: "Compare" }).click();
   await is("all changes", async () => (await shown()).sort((a, b) => a - b), [3, 5, 7, 9, 11, 12, 50, 51, 52]);
+  await large("a comparison");
   // Which rows, and which columns.
   await page.locator(".kinds .n").click();
   await page.locator(".kinds .g").click();

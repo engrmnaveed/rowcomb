@@ -65,11 +65,18 @@ async function use(browser, width) {
   const drag = async (from, to) => { await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(...to, { steps: 8 }); await page.mouse.up(); };
   const middle = async (l, dx = 0.5) => { const b = await l.boundingBox(); return [b.x + b.width * dx, b.y + b.height / 2]; };
 
+  /** No letters below 11 pixels, and nothing to press that is hard to hit. */
+  const large = async (where) => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => e.getClientRects().length).flatMap((e) => {
+    const r = e.getBoundingClientRect(), own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    return [e.matches("button, [role=treeitem], [role=tab], input:not([type=checkbox], [type=date]), select, a, label.check") && (r.height < 22 || r.width < 20) && `${e.className || e.tagName} is ${Math.round(r.width)} by ${Math.round(r.height)}`, own && parseFloat(getComputedStyle(e).fontSize) < 11 && `${e.className || e.tagName} is written in ${getComputedStyle(e).fontSize}`].filter(Boolean);
+  })), [], `${width}: ${where} has parts that are too small`);
+
   await page.goto((await until("the server answers", () => run("page", "--link"))).url);
   await see("Found in this project");
   await line("orchard.db").click();
   await line("harvests").click();
   await is("the columns", heads, ["id", "tree", "day", "kilos", "note"]);
+  await large("a table");
 
   // The menu of a cell: conditions in the language of the database, for any value.
   await cell(1, 4).click({ button: "right" });

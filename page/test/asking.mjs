@@ -51,6 +51,12 @@ async function use(browser, width) {
   const field = () => page.locator("textarea[aria-label^='A question']").inputValue();
   const answer = () => page.evaluate(() => [...document.querySelectorAll(".lines .row")].map((r) => [...r.querySelectorAll(".cell")].map((c) => c.textContent)));
 
+  /** No letters below 11 pixels, and nothing to press that is hard to hit. */
+  const large = async (where) => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => e.getClientRects().length).flatMap((e) => {
+    const r = e.getBoundingClientRect(), own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    return [e.matches("button, [role=treeitem], [role=tab], input:not([type=checkbox], [type=date]), select, a, label.check") && (r.height < 22 || r.width < 20) && `${e.className || e.tagName} is ${Math.round(r.width)} by ${Math.round(r.height)}`, own && parseFloat(getComputedStyle(e).fontSize) < 11 && `${e.className || e.tagName} is written in ${getComputedStyle(e).fontSize}`].filter(Boolean);
+  })), [], `${width}: ${where} has parts that are too small`);
+
   await page.goto((await until("the server answers", () => run("page", "--link"))).url);
   await see("Found in this project");
 
@@ -79,6 +85,7 @@ async function use(browser, width) {
   await press("ControlOrMeta+k");
   await until("the tables of the other database", async () => (await page.locator(".actions").innerText()).includes("notes.db"));
   assert.ok(!(await page.locator(".actions").innerText()).includes("people"));
+  await large("the search");
   await type("nts");
   await is("letters in the right order find it", () => page.locator(".actions [role=option] > span").first().innerText(), "notes");
   await press("Enter");
@@ -116,6 +123,7 @@ async function use(browser, width) {
   await page.locator("[role=tab]", { hasText: "harvests" }).click();
   await press("Control+Alt+q");
   await see("Asks orchard.db");
+  await large("a question");
   await type("-- all tre");
   assert.equal(await page.locator(".offer").count(), 0, "nothing is offered in a comment");
   await press("Enter");

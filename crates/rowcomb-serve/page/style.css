@@ -31,7 +31,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 1px
 .top { display: flex; align-items: center; gap: 10px; height: 32px; flex: none; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 /* One colour. Honey on the page means that something waits, and the mark doesn't. */
 .top .brand { width: 16px; height: 16px; flex: none; fill: var(--quiet); }
-.top button .icon { width: 16px; height: 16px; display: block; }
+.top button .icon { width: 16px; height: 16px; display: block; } .top > .link { width: 28px; height: 28px; margin: 0 -6px 0 -6px; display: grid; place-items: center; }
 .top .crumb { color: var(--quiet); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .seek { display: flex; align-items: center; gap: 7px; height: 24px; margin-left: auto; padding: 0 5px 0 8px; border: 1px solid var(--line); background: var(--ink); color: var(--quiet); width: min(320px, 34vw); flex: none; } .seek span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; } .seek:hover { border-color: var(--faint); color: var(--text); } .seek kbd { border: 0; background: none; color: var(--faint); }
 .top .right { margin-left: 0; display: flex; gap: 12px; align-items: center; color: var(--quiet); }
@@ -106,7 +106,7 @@ p .link { color: var(--honey); text-decoration: underline; }
 .pane { flex: 1; overflow: auto; min-height: 0; }
 .split { flex: 1; display: flex; min-height: 0; }
 .side { position: relative; flex: none; overflow: auto; background: var(--panel2); padding: 10px 12px; border-left: 1px solid var(--line); }
-.hint { color: var(--quiet); font-size: 12px; } .hint:hover { color: var(--text); }
+.hint { color: var(--quiet); font-size: 12px; min-height: 24px; } .hint:hover { color: var(--text); }
 .hints { flex: 1; min-width: 0; display: flex; gap: 14px; overflow: hidden; } .standing { flex: none; } .standing b { color: var(--text); font-weight: 600; }
 .status { height: 26px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); color: var(--quiet); font-size: 12px; white-space: nowrap; overflow: hidden; }
 
@@ -140,7 +140,7 @@ p .link { color: var(--honey); text-decoration: underline; }
 .headline .cell .name { overflow: hidden; text-overflow: ellipsis; }
 .headline .cell.here { color: var(--text); } .headline .cell:hover { background: var(--raise); color: var(--text); }
 .headline .cell > .icon { color: var(--faint); } .headline .cell > .icon.i-key { color: var(--honey); } .headline .cell > .icon.i-up, .headline .cell > .icon.i-down { color: var(--honey); }
-.headline .more { margin-left: auto; opacity: 0; height: 18px; width: 18px; display: grid; place-items: center; flex: none; color: var(--quiet); }
+.headline .more { margin-left: auto; opacity: 0; height: 23px; width: 20px; display: grid; place-items: center; flex: none; color: var(--quiet); }
 .headline .cell:hover .more, .headline .more:focus-visible { opacity: 1; } .headline .more:hover { color: var(--text); background: var(--line); }
 .headline .more .icon { width: 10px; height: 10px; }
 .edge { position: absolute; right: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; z-index: 4; }
@@ -240,3 +240,6 @@ button.cell.seen { text-align: left; } .offerseen { opacity: 0; color: var(--fai
 .edits { max-height: 45vh; overflow: auto; margin: 6px 0 10px; border: 1px solid var(--line); } .edits table { width: 100%; margin: 0; } .edits td { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .edits thead th { position: sticky; top: 0; background: var(--panel2); } .edits .g td { color: var(--gone); }
 .with { display: flex; align-items: center; position: relative; } .with .field { flex: 1; } .hiddenday { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; } select.field { height: 28px; } textarea.field { resize: none; display: block; }
 @media (max-width: 759px) { .two-sides { grid-template-columns: minmax(0, 1fr); } }
+
+/* Nothing is smaller than a finger or a tired eye needs. */
+small { font-size: 11px; } .check, .bar .link, .card .link { min-height: 24px; } .bar .link, .card .link { display: inline-flex; align-items: center; gap: 5px; } .fold { width: 20px; height: 24px; margin: 0 -2px; } .row.flow .mark .only { width: 24px; height: 23px; }
