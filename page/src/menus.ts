@@ -7,7 +7,7 @@ import { languageOf, tableName } from "./lang";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
-import { apply, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadChanges, loadTables, meantChanges, newQuestion, review, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
+import { apply, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -158,7 +158,7 @@ export function changeMenu(t: Extract<Tab, { kind: "changes" }>, r: Change, colu
   return [
     mayChange(t.db) && !!c?.key.length && { name: n > 1 ? `Roll back these ${n} rows…` : "Roll back this row…", icon: "undo", key: keyOfAction("Roll Back This Row"), strong: true, run: () => askRollBack("row", { db: t.db, table: t.table, rows: some }) },
     act("Mark as Reviewed", { name: some.every((x) => x.reviewed) ? "Not reviewed" : "Reviewed", icon: "check", run: () => void review(some) }),
-    act("Tick This Row", { name: t.ticks?.includes(r.id) ? "Take the tick away" : "Tick it" }),
+    act("Tick This Row", { name: t.ticks?.includes(r.id) ? "Take the tick away" : "Tick it", run: () => tick(t, r.id) }),
     "-",
     was != null && { name: "Copy the value as it was", icon: "copy", run: () => void copyText(was, "The old value") },
     is != null && is !== was && { name: "Copy the value as it is", icon: was == null ? "copy" : undefined, run: () => void copyText(is, "The new value") },
@@ -172,7 +172,7 @@ export function checkpointMenu(name: string, id: string): Entry[] {
   return [
     { name: "Compare with it", icon: "changes", checked: on, run: () => { compareSince(name, id); openTab({ kind: "overview", db: name }); } },
     // The question comes after the comparison, so that it says what will happen.
-    { name: "Roll back everything to it…", icon: "undo", run: () => { state.since[name] = id; void loadChanges(name).then(() => askRollBack("everything", { db: name })); } },
+    { name: "Roll back everything to it…", icon: "undo", run: () => void rollBackTo(name, id) },
   ];
 }
 export const goneEntry = (): Item => ({ name: "Show rows that are gone", checked: !look.noGone, key: keyOfAction("Hide or Show Gone Rows"), run: () => { look.noGone = !look.noGone; keep(); draw(); } });

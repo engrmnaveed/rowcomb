@@ -2,7 +2,9 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
-## Next
+## 0.2.0
+
+The page is new. It does what a page can do and a terminal can't, and every key from before still works.
 
 - **The table is a real one now.** Drag the edge of a column to resize it, drag its header to move it, hide columns, or hold them in place. Select cells or rows and copy them as text, CSV, JSON, Markdown or SQL, with their sum at the bottom. Save the rows of a filter to a file, up to 100,000
 - **Filter in the language of your database,** `kilos > 5 and picker = 2` or `{kind: "Apple"}`, with columns and values offered while you type. `rowcomb rows` takes the same with `--where`
@@ -16,7 +18,10 @@ What people notice, version by version. Everything else is in the pull requests.
 - **Light or dark**
 - **While an agent writes,** nothing moves under your hands: neither the cell in which you type nor the rows that you have selected
 - A server that doesn't answer is explained in plain words
+- The page works in Chrome, Edge, Firefox and Safari, and is tested with the engines of all of them
 - The page's server takes less memory: around 30 MB after work with a million rows, where it took 40
+- When a database server stops, the page says so and marks the rows as old. When it comes back, the page goes on by itself
+- **MySQL and MariaDB: rolling back never drops a table that an app is just writing into.** The last rows could be lost with it, and in no checkpoint. Now nothing is rolled back, and Rowcomb says why
 - A label that you give in the terminal counts at once, also on a page that is open
 - Databases in containers are recognised as local also when `docker` isn't on the PATH, as in some desktop applications
 

@@ -1,6 +1,6 @@
 //! What the page can ask for. It is the same as what the commands offer, less what only a person in a terminal may do.
 use crate::{Counted, Server, http};
-use rowcomb_app::{App, Window, data::Who, labels::Nobody, list::describe, record::now};
+use rowcomb_app::{App, Database, Window, data::Who, labels::Nobody, list::describe, record::now};
 use rowcomb_memory::{Kind, What};
 use serde_json::{Value, json};
 use std::{io::Write as _, net::TcpStream, sync::Arc, time::Duration};
@@ -104,11 +104,24 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     let app = &server.app;
     let mut tell = |text: &str| stream.write_all(text.as_bytes()).and_then(|_| stream.flush()).is_ok();
     let size = || std::fs::metadata(app.places.state.join("record.jsonl")).map(|m| (m.len(), m.modified().ok())).ok();
-    let mut db = database.and_then(|n| app.database(n).ok()).filter(|d| !d.is_production()).and_then(|d| app.open(&d).ok());
-    let (mut record, mut pulse, mut round) = (size(), db.as_mut().and_then(|d| d.pulse().ok()), 0u32);
-    if let Some(d) = db.as_mut() {
-        d.let_go();
-    }
+    // Production is never watched.
+    let find = || database.and_then(|n| app.database(n).ok());
+    let watched = |d: Option<Database>| d.filter(|d| !d.is_production());
+    // It can also count as production only because nobody could say what it is, for example while Docker was too busy to answer.
+    let doubt = |d: &Option<Database>| d.as_ref().is_none_or(|d| d.label.is_none());
+    let ask = |db: &mut Option<rowcomb_app::Open>| {
+        let pulse = db.as_mut().and_then(|d| d.pulse().ok());
+        db.iter_mut().for_each(|d| d.let_go());
+        pulse
+    };
+    let mut record = size();
+    let first = find();
+    let mut doubtful = doubt(&first);
+    let mut which = watched(first);
+    let mut db = which.as_ref().and_then(|d| app.open(d).ok());
+    let (mut pulse, mut round) = (ask(&mut db), 0u32);
+    // Whether it has ever answered, when to try again, and how long to wait after that.
+    let (mut answered, mut again, mut pause) = (pulse.is_some(), SOON, 2 * SOON);
     let said = |event: &str, pulse: &Option<String>| format!("event: {event}\ndata: {}\n\n", json!({"pulse": pulse}));
     let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
     // From where on this stream hears. The page looks again at what is older than that, so nothing is lost in between.
@@ -116,22 +129,54 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     while going {
         std::thread::sleep(Duration::from_millis(500));
         round += 1;
-        if size() != record {
+        let grown = size() != record;
+        if grown {
             record = size();
             going = tell("event: record\ndata: {}\n\n");
         }
-        if round % 3 == 0
-            && let Some(d) = db.as_mut()
+        // The record can say that there is a label, which decides whether this database is watched at all.
+        if grown || (which.is_none() && doubtful && round.is_multiple_of(3 * SOON)) {
+            let now = find();
+            doubtful = doubt(&now);
+            let now = watched(now);
+            // Nobody listens any more. The page has to know, unless it is production by its label, which it hears of anyway.
+            if now.is_none() && doubtful && pulse.take().is_some() {
+                going = going && tell(&said("changed", &None));
+            }
+            if now.as_ref().map(|d| &d.identity) != which.as_ref().map(|d| &d.identity) {
+                (which, db, answered, again, pause) = (now, None, false, round, SOON);
+            }
+        }
+        // A server that was stopped can come back. One elsewhere is only asked again if it has answered before, here or to the page itself:
+        // with a wrong password, asking again and again could lock somebody out.
+        let mut fresh = false;
+        if db.is_none()
+            && round >= again
+            && let Some(d) = which.as_ref().filter(|d| answered || pause == SOON || !d.is_elsewhere() || app.is_open(d))
         {
-            let next = d.pulse().ok();
-            if next.is_some() && next != pulse {
+            db = app.open(d).ok();
+            fresh = db.is_some();
+            (again, pause) = (round + pause, (2 * pause).min(120));
+        }
+        if db.is_some() && (fresh || round.is_multiple_of(3)) {
+            let next = ask(&mut db);
+            if next.is_some() {
+                (answered, pause) = (true, SOON);
+            } else {
+                db = None;
+                again = again.max(round + 2);
+            }
+            // Also when nobody answers any more, because the page would go on showing what it has as if it were current.
+            if next != pulse {
                 pulse = next;
                 going = going && tell(&said("changed", &pulse));
             }
         }
         // Whether the page is still there only shows when something is sent.
-        if round % 10 == 0 {
+        if round.is_multiple_of(10) {
             going = going && tell(": still here\n\n");
         }
     }
 }
+/// Five seconds, in rounds of [`news`].
+const SOON: u32 = 10;

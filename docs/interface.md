@@ -87,7 +87,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **The tree at the left** shows how many rows a table has about, and unfolds its columns. **/** searches in it. A server that doesn't answer says why in plain words, with a button to try again
 - **The menu** at the top left holds every action that makes sense now, in groups, with its key
 - **Light or dark,** or as your system has it
-- **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs. Where nobody can say for certain where a statement ends, as in a trigger, the whole text is one
+- **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs. Where nobody can say for certain where a statement ends, as in a trigger or a block with statements in it, the whole text is one
 - **What you asked is kept** for each database, the last hundred questions. One with a name stays, and is found by the search. After a reload, a question is there again and never runs by itself
 - **A change shows exactly the statement that will run,** before it does
 
@@ -96,7 +96,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **An overview for each database,** **Ctrl+Alt+O:** which tables changed and how much, what is reviewed, the commands that Rowcomb saw in that time, and all checkpoints as a line. Choosing another checkpoint compares with that one, and changes nothing
 - **One table, before and now:** side by side, or in one. Switches hide new, changed or gone rows, and "only what differs" leaves out columns in which nothing changed
 - **Rolling back is where the change is:** a button at each row, ticks for several of them, with **Shift** for all in between, and the menu on a selection in the table itself. A tick belongs to what you saw. When that row changes again, the tick is gone
-- **Before anything is written or rolled back,** it is shown once more: each row by its key, each value as it is and as it will be, or the statement itself. The answer is about exactly that. If anything of it has changed in the meantime, also something that is too much to be listed, nothing happens
+- **Before anything is written or rolled back,** it is shown once more: each row by its key, each value as it is and as it will be, or the statement itself. The answer is about exactly that. If anything of it has changed in the meantime, also something that is too much to be listed, nothing happens. Only of a new table that is too large to copy, Rowcomb knows no more than the number of its rows
 
 ## While somebody else changes the table
 
@@ -104,6 +104,9 @@ Agents write while you look. So these hold, and [a test](../page/test/hands.mjs)
 
 - While you type in a cell, or have a menu open, the rows stay as they are. The news comes right after
 - What you typed always belongs to the cell in which you began
+- In the comparison, a menu is about the row as it was when you opened it. If somebody changes that row meanwhile, it isn't rolled back, and the page says why
+- While the page is still comparing, it says so, and never that nothing has changed
+- When a server was stopped and comes back, the page notices both by itself. One on another computer is only asked again if it has answered before
 - A selection keeps exactly its rows, or it is dropped. A row that came in between is never chosen
 - A saved file is one view of the table, even if you sort or filter meanwhile
 

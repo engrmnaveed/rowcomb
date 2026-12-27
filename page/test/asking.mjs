@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-asking-"));
@@ -119,6 +120,13 @@ async function use(browser, width) {
     ["sqlite", "select 0; create temp trigger if not exists t after insert on x begin update y set a = case when b then 1 else 2 end; delete from z; end;", ["select 0; create temp trigger if not exists t after insert on x begin update y set a = case when b then 1 else 2 end; delete from z; end;"]],
     ["mysql", "create definer = 'a'@'b' procedure p() begin declare exit handler for sqlexception begin rollback; end; delete from z; end", ["create definer = 'a'@'b' procedure p() begin declare exit handler for sqlexception begin rollback; end; delete from z; end"]],
     ["mysql", "delimiter //\ncreate table a (b int);\ndelete from z//", ["delimiter //\ncreate table a (b int);\ndelete from z//"]],
+    ["mysql", "alter event e do begin delete from a; delete from b; end", ["alter event e do begin delete from a; delete from b; end"]],
+    ["mysql", "alter table a add column event text; update a set event = 'x'", ["alter table a add column event text", "update a set event = 'x'"]],
+    ["sqlite", "create table visits (id integer, event text); select 1", ["create table visits (id integer, event text)", "select 1"]],
+    ["mysql", "begin not atomic delete from a; delete from b; end", ["begin not atomic delete from a; delete from b; end"]],
+    ["mysql", "if 1 then delete from a; end if", ["if 1 then delete from a; end if"]],
+    ["mysql", "x: loop delete from a; leave x; end loop", ["x: loop delete from a; leave x; end loop"]],
+    ["mysql", "begin; delete from a; commit; select if(a, 1, 2), repeat('x', 3) from b", ["begin", "delete from a", "commit", "select if(a, 1, 2), repeat('x', 3) from b"]],
     ["postgresql", "create or replace rule r as on insert to a do also (delete from b; delete from c); select 1", ["create or replace rule r as on insert to a do also (delete from b; delete from c); select 1"]],
     ["postgresql", "create function f() returns int begin atomic select 1; select case when true then 1 end; end; select 2", ["create function f() returns int begin atomic select 1; select case when true then 1 end; end; select 2"]],
     ["postgresql", "create function f() returns int language sql as $$ select 1; $$; select 2", ["create function f() returns int language sql as $$ select 1; $$", "select 2"]],
@@ -147,7 +155,8 @@ async function use(browser, width) {
   await press("Control+Enter");
   await is("the first statement", answer, [["Apple"]]);
   assert.equal((await page.locator(".paint").innerText()).replaceAll("\u200b", ""), await field(), "the colours show another text");
-  await press("Home");
+  // To the beginning of the line. On a Mac, Home only scrolls in some browsers.
+  await press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
   for (let i = 0; i < 22; i++) await press("Shift+ArrowRight");
   await see("Run what is selected");
   await press("Control+Enter");
@@ -198,7 +207,7 @@ async function use(browser, width) {
 
 let browser;
 try {
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const done = await Promise.allSettled([600, 1440].map((w) => use(browser, w)));
   const failed = done.filter((d) => d.status === "rejected");
   for (const f of failed) console.error(f.reason);

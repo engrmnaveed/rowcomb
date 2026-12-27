@@ -172,6 +172,7 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
         "serve" => {
             let w = read(&["--port"], &["--quiet"])?;
             let port = w.get("--port").map(|p| p.parse::<u16>().map_err(|_| "--port needs a number")).transpose()?;
+            give_memory_back();
             app().and_then(|a| serve(a, who, port, w.has("--quiet")))
         }
         "stop" if rest.is_empty() => app().map(|a| {
@@ -345,6 +346,24 @@ fn app() -> Result<App> {
     let folder = std::env::current_dir().map_err(|e| format!("The current folder can't be read: {e}"))?;
     App::new(folder, std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect())
 }
+
+/// The usual C library of Linux keeps freed memory for each thread, and the page's server has a thread for each connection. So every one that
+/// has ever compared a large table would hold on to some megabytes. The library reads its settings only when a program begins, so this begins
+/// once more, as the same process. Our packages for Linux are built with another library, which gives memory back.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_memory_back() {
+    use std::os::unix::process::CommandExt as _;
+    let ours = [("MALLOC_ARENA_MAX", "1"), ("MALLOC_MMAP_THRESHOLD_", "131072")];
+    if ours.iter().any(|(n, _)| std::env::var_os(n).is_some()) {
+        return;
+    }
+    if let Ok(me) = std::env::current_exe() {
+        // This only returns if it didn't work. Then it goes on as it is.
+        let _ = std::process::Command::new(me).args(std::env::args_os().skip(1)).envs(ours).exec();
+    }
+}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn give_memory_back() {}
 
 /// How long the page's server waits for somebody before it ends.
 const IDLE: Duration = Duration::from_secs(600);

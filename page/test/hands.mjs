@@ -3,11 +3,12 @@
 // Usage: node test/hands.mjs <rowcomb>. It needs `sqlite3`, and no Docker.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-hands-")), at = join(dir, "orchard"), env = { ...process.env, ROWCOMB_HOME: join(dir, "home") };
@@ -22,7 +23,7 @@ try {
     with recursive n(i) as (select 1 union all select i + 1 from n where i < 8000) insert into trees (id, kind, field, height) select i * 10, 'Tree ' || i, 'Field ' || (i % 7), i / 2.0 from n;
     create view tall as select kind, height from trees where height > 0`);
   server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const context = await browser.newContext({ viewport: { width: 1300, height: 800 }, acceptDownloads: true });
   const page = await context.newPage(), faults = [];
   page.setDefaultTimeout(15_000);
@@ -71,6 +72,15 @@ try {
   await until("still the row that they saw", async () => { assert.deepEqual(await waits(), [["50", { kind: "Quince" }]]); return true; });
   await drop();
   console.log("  typing isn't disturbed, and reaches its own row");
+
+  // The database is gone for a while. The rows stay, but nobody may take them for what is there now.
+  const old = () => page.evaluate(() => [!!document.querySelector(".grid.old"), document.querySelector(".bar.bad")?.innerText.trim() ?? "", document.querySelectorAll(".lines .row, .lines [data-r]").length > 5]);
+  assert.deepEqual((await old()).slice(0, 2), [false, ""]);
+  renameSync(join(at, "orchard.db"), join(dir, "away.db"));
+  await until("the page says so", async () => { const [faded, why, rows] = await old(); return faded && rows && why.endsWith("These rows are from before"); });
+  renameSync(join(dir, "away.db"), join(at, "orchard.db"));
+  await until("the rows are fresh again", async () => { const [faded, why, rows] = await old(); return !faded && !why && rows; });
+  console.log("  rows of a database that is gone are marked");
 
   // Whatever ends the typing, what was typed belongs to that cell.
   const typed = async (row, what, then) => { await cell(row, 1).dblclick(); await page.keyboard.type(what); const id = await page.evaluate((row) => { const s = window.rowcomb.state; return s.tabs[s.tab].grid.rows[row][0]; }, row); await then(); await until(what, async () => { assert.deepEqual(await waits(), [[id, { kind: what }]]); return true; }); await drop(); };

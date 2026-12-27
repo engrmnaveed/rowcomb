@@ -4,12 +4,33 @@
 //! steps, and [`Keep::caveat`] says so before it begins.
 use super::{Mysql, hex, is_binary, literal, name, quoted};
 use crate::{Astray, Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take, lines};
+use std::hash::{DefaultHasher, Hasher};
 
 fn kinds<'a>(t: &'a Table, columns: &[&str]) -> Vec<&'a str> {
     columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("", |x| x.kind.as_str())).collect()
 }
+const CHANGED: &str = "Somebody changed something since you looked, so nothing was rolled back. Look at the changes again";
+
 fn names(all: &[&str]) -> String {
     all.iter().map(|c| name(c)).collect::<Vec<_>>().join(", ")
+}
+
+impl Mysql {
+    /// How many rows tables have, and a sum over these, whatever their order. So one sees whether somebody has written into one of them.
+    fn sums(&mut self, of: &[Table]) -> Result<Vec<(u64, u64)>> {
+        let one = |t: &Table| {
+            let columns: Vec<&str> = t.kept().iter().map(|c| c.name.as_str()).collect();
+            let (mut rows, mut sum) = (0, 0u64);
+            Keep::lines(self, t, &columns, None, &mut |line| {
+                let mut h = DefaultHasher::new();
+                h.write(line);
+                (rows, sum) = (rows + 1, sum.wrapping_add(h.finish()));
+                Ok(())
+            })?;
+            Ok((rows, sum))
+        };
+        of.iter().map(one).collect()
+    }
 }
 
 /// Collects rows and sends many of them in one statement.
@@ -256,12 +277,33 @@ impl Keep for Mysql {
             return Ok(extra);
         }
 
-        // From here on, every step is final.
+        // From here on, every step is final, and the first one lets go of all rows that are locked. Whoever waited to write goes on at that
+        // moment. So the tables are locked as a whole now, which waits for those, and then they have to be what they were.
+        let made: Vec<String> = again.iter().map(|t| name(&t.name)).collect();
+        let goes = |t: &Table| made.contains(&name(&t.name)) || later.iter().any(|o| o.kind == "table" && o.name == name(&t.name));
+        let here = Mysql::tables(self)?.into_iter().filter(|t| t.holds_rows() && (goes(t) || touched.contains(&name(&t.name))));
+        let here: Vec<Table> = here.collect();
+        let were = self.sums(&here)?;
+        if !here.is_empty() {
+            let all: Vec<String> = here.iter().map(|t| format!("{} write", self.full(&t.name))).collect();
+            self.run(&format!("lock tables {}", all.join(", ")))?;
+            let done = match self.sums(&here) {
+                Ok(are) if are == were => {
+                    self.half = true;
+                    here.iter().filter(|t| goes(t)).try_for_each(|t| self.run(&format!("drop table if exists {}", name(&t.name))))
+                }
+                other => {
+                    self.half = false;
+                    Err(other.err().unwrap_or(CHANGED.into()))
+                }
+            };
+            self.run("unlock tables")?;
+            done?;
+        }
         self.half = true;
         for o in later.iter().chain(&triggers).rev() {
             self.run(&format!("drop {} if exists {}", o.kind, o.name))?;
         }
-        let made: Vec<String> = again.iter().map(|t| name(&t.name)).collect();
         for n in &made {
             self.run(&format!("drop table if exists {n}"))?;
         }
@@ -269,6 +311,14 @@ impl Keep for Mysql {
             self.make(o)?;
         }
         self.run("start transaction")?;
+        // Those that stay weren't locked for a moment.
+        let (stay, were): (Vec<Table>, Vec<_>) = here.into_iter().zip(were).filter(|(t, _)| !goes(t)).unzip();
+        for t in &stay {
+            self.run(&format!("select count(*) from {} for update", self.full(&t.name)))?;
+        }
+        if self.sums(&stay)? != were {
+            return Err("Another program wrote into these tables in the middle of it".into());
+        }
         self.write(&again, &whole, plan, feed)?;
         self.run("commit")?;
         let there = Mysql::objects(self)?;

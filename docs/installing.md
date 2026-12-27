@@ -39,7 +39,7 @@ It never asks for sudo or administrator rights. You can read the scripts first: 
 |---|---|
 | **System** | macOS 11 or newer, any 64-bit Linux, or Windows 11. Windows 10 should work too, but we haven't tried it |
 | **Processor** | 64-bit Intel or AMD, or ARM |
-| **A browser** | For the page. The commands work without one |
+| **A browser** | For the page: Chrome, Edge, Firefox or Safari, from 2023 or newer. The commands work without one |
 
 The Linux program contains everything it needs, so the same file runs on Debian, Ubuntu, Fedora, Arch, Alpine and others. For a database that you reach through a tunnel, Rowcomb uses your own `ssh`.
 
@@ -86,7 +86,7 @@ If Rowcomb is in another folder, nothing is removed, and the command says where 
 On macOS and Linux, options go after `sh -s --`. To install a certain version:
 
 ```bash
-curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.1.1
+curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.2.0
 ```
 
 To put it in another folder:

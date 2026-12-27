@@ -311,3 +311,34 @@ fn single_rows_and_a_busy_file() {
     // The trigger wrote into the log when the kind was changed. That is gone as well.
     assert_eq!(truth(&o.file).rows, before.rows);
 }
+
+/// What somebody has seen isn't what is there any more, although the number of rows and every sentence about it are the same.
+#[test]
+fn a_second_change_is_another_one() {
+    let o = Orchard::new(false);
+    o.store.take(&mut o.db(), Kind::Start, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap();
+    o.sql(
+        "create table pickers (id integer primary key, name text); insert into pickers values (1, 'Ann'), (2, 'Bo');
+        drop view heavy; create view heavy as select * from harvests where kilos > 6;
+        drop index harvests_kilos; create index harvests_kilos on harvests (kilos) where kilos > 2",
+    );
+    let c = o.store.start().unwrap();
+    for (what, sql) in [
+        ("a row of a new table", "delete from pickers where id = 2; insert into pickers values (3, 'Cem')"),
+        ("a view", "drop view heavy; create view heavy as select * from harvests where kilos > 7"),
+        ("an index", "drop index harvests_kilos; create index harvests_kilos on harvests (kilos) where kilos > 3"),
+    ] {
+        let looked = o.changes();
+        assert_eq!(looked.seen, o.changes().seen, "{what}: looking twice");
+        o.sql(sql);
+        let now = o.changes();
+        let told =
+            |c: &Changes| format!("{:?} {:?}", c.others, c.tables.iter().map(|t| (&t.table, t.new, &t.structure)).collect::<Vec<_>>());
+        assert_eq!(told(&looked), told(&now), "{what}: it reads the same");
+        let there = truth(&o.file);
+        let why = o.store.roll_back(&mut o.db(), &c, &What::Everything, Some(&looked.seen)).map(|_| ()).unwrap_err();
+        assert!(why.contains("Somebody changed something"), "{what}: {why}");
+        assert_eq!(truth(&o.file), there, "{what}");
+    }
+    o.back(&What::Everything).unwrap();
+}

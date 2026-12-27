@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
-const { chromium } = await import("playwright-core");
+// Another one with BROWSER=firefox or BROWSER=webkit, which is the engine of Safari.
+const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const box = `rowcomb-test-documents-${process.pid}`, dir = mkdtempSync(join(tmpdir(), "rowcomb-documents-"));
@@ -36,7 +37,7 @@ try {
   server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
   const link = await until("the server answers", () => run("page", "--link").url);
 
-  browser = await chromium.launch();
+  browser = await engine.launch();
   const page = await (await browser.newContext({ viewport: { width: 1300, height: 800 } })).newPage(), faults = [];
   page.on("pageerror", (e) => faults.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("400")) faults.push(m.text()); });
@@ -58,8 +59,15 @@ try {
   await press("Control+End");
   await until("the last document", async () => (await cells())[0] === "3000", text);
   assert.deepEqual((await columns()).slice(0, 4), ["_id", "kind", "size", "late"]);
-  for (let i = 0; i < 200 && (await cells())[0] > "1" && Number((await cells())[0]) > 1400; i++) { await press("PageUp"); await sleep(15); }
-  const early = await cells();
+  // The marked row is always drawn, but not at the very moment of the key.
+  const marked = () => until("the marked document in view", () => page.evaluate(() => {
+    const r = document.querySelector(".row.cur"), g = document.querySelector(".grid");
+    if (!r) return false;
+    const a = r.getBoundingClientRect(), b = g.getBoundingClientRect();
+    return a.top >= b.top && a.bottom <= b.bottom && [...r.querySelectorAll(".cell")].map((e) => e.textContent);
+  }), text);
+  for (let i = 0; i < 200 && Number((await marked())[0]) > 1400; i++) { await press("PageUp"); await sleep(15); }
+  const early = await marked();
   assert.ok(Number(early[0]) <= 1400 && early[3] === "no field", early.join(" | "));
   assert.equal(early[1], ["Apple", "Pear", "Quince"][(Number(early[0]) - 1) % 3]);
   console.log("  fields become columns, also while scrolling");

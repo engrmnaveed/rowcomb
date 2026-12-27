@@ -43,6 +43,30 @@ jobs:
           persist-credentials: false
       - run: shellcheck scripts/*.sh install.sh
 
+  browsers:
+    name: The page in ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p rowcomb
+      # Chrome's engine is in the checks of each system. These are the engines of Firefox and of Safari.
+      - run: npm ci --no-fund --no-audit && npx playwright-core install --with-deps "$BROWSER"
+        working-directory: page
+        env:
+          BROWSER: ${{ matrix.browser }}
+          PLAYWRIGHT_BROWSERS_PATH: 0
+      - run: for test in mouse hands asking changing several documents; do node "test/$test.mjs"; done
+        working-directory: page
+        env:
+          BROWSER: ${{ matrix.browser }}
+
   plugins:
     name: Plugins
     runs-on: ubuntu-latest

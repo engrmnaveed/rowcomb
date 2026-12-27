@@ -274,3 +274,44 @@ fn with_docker_what_mysql_does_in_one_step() {
         }
     });
 }
+
+/// An app writes without a pause into a table that is to go. Every row that it was told is written has to be there afterwards, or in the
+/// checkpoint that was taken before.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_no_row_of_a_busy_app_is_lost() {
+    std::thread::scope(|s| {
+        for image in SERVERS {
+            s.spawn(move || {
+                let c = Container::mysql(image, "first", &[]);
+                let o = Orchard::new(&c, "orchard");
+                let before = o.truth();
+                o.take();
+                c.mysql_ask("orchard", "create table pickers (id int auto_increment primary key, name text)");
+                c.mysql_ask("mysql", "create database app; create table app.said (id int primary key); create table app.enough (id int)");
+                c.mysql_ask(
+                    "app",
+                    "delimiter //\ncreate procedure go_on() begin declare exit handler for sqlexception begin end; while not exists (select 1 from app.enough) do insert into orchard.pickers (name) values ('x'); insert into app.said values (last_insert_id()); end while; end//",
+                );
+                let count = |t: &str| c.mysql_ask("app", &format!("select count(*) from {t}")).parse::<u64>().unwrap();
+                std::thread::scope(|s| {
+                    s.spawn(|| c.mysql_ask("app", "call go_on()"));
+                    rowcomb_testing::wait_for("the app", || count("app.said") > 20);
+                    let start = o.store.start().unwrap();
+                    for _ in 0..3 {
+                        let done = o.store.roll_back(&mut o.db(), &start, &What::Everything, None).map(|_| ());
+                        let why = done.err().unwrap_or_else(|| "it was dropped".into());
+                        if !why.contains("Somebody changed something") || why.contains("half done") {
+                            c.mysql_ask("app", "insert into enough values (1)");
+                            panic!("{image}: {why}");
+                        }
+                    }
+                    c.mysql_ask("app", "insert into enough values (1)");
+                });
+                assert_eq!(count("app.said"), count("orchard.pickers"), "{image}");
+                o.back(&What::Everything).unwrap();
+                assert_eq!(o.truth(), before, "{image}");
+            });
+        }
+    });
+}

@@ -56,6 +56,11 @@ impl App {
         crate::find(&self.databases(true)?, name)
     }
 
+    /// Whether a connection is there already, so that opening it once more needs no new login.
+    pub fn is_open(&self, d: &Database) -> bool {
+        self.idle.lock().is_ok_and(|idle| idle.get(&d.identity).is_some_and(|all| !all.is_empty()))
+    }
+
     pub fn open(&self, d: &Database) -> Result<Open<'_>> {
         let open = |line| Open { app: self, identity: d.identity.clone(), line: Some(line), spent: false };
         if let Ok(mut idle) = self.idle.lock()
