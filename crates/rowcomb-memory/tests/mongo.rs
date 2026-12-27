@@ -352,3 +352,61 @@ fn with_docker_bytes_that_no_program_should_write_come_back_from_mongodb() {
         }
     });
 }
+
+/// Stands between Rowcomb and the server, and cuts the line as soon as a command with this word comes by, before or after it has arrived.
+fn cutting(port: u16, word: &'static str, arrives: bool) -> u16 {
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    let here = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = here.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in here.incoming() {
+            let (mut client, mut server) = (client.unwrap(), TcpStream::connect(("127.0.0.1", port)).unwrap());
+            let (mut answers, mut back) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut answers, &mut back));
+            let mut some = vec![0; 1 << 20];
+            while let Ok(n @ 1..) = client.read(&mut some) {
+                let found = some[..n].windows(word.len()).any(|w| w == word.as_bytes());
+                if found {
+                    let _ = client.shutdown(Shutdown::Both);
+                }
+                if !found || arrives {
+                    server.write_all(&some[..n]).unwrap();
+                }
+                if found {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    break;
+                }
+            }
+            let _ = server.shutdown(Shutdown::Both);
+        }
+    });
+    at
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_a_line_to_mongodb_that_breaks_is_no_false_answer() {
+    on_both(|c, set| {
+        let o = Orchard::new(c, 0);
+        o.take();
+        let before = o.truth();
+        let word = if set { "commitTransaction" } else { "replaceWith" };
+        for arrives in [false, true] {
+            o.run("db.trees.updateOne({_id: 1}, {$set: {n: 100}}); db.trees.deleteOne({_id: 2})");
+            let damaged = o.truth();
+            let port = cutting(c.port, word, arrives);
+            let mut db = Mongo::connect(&Address::read(&format!("mongodb://localhost:{port}/{}", o.db)).unwrap(), &Way::default()).unwrap();
+            let why = o.store.roll_back(&mut db, &o.store.start().unwrap(), &What::Everything, None).map(|_| ()).unwrap_err();
+            assert!(why.contains("broke"), "{why}");
+            assert!(!why.contains("nothing was"), "it must not promise what it can't know: {why}");
+            if set {
+                assert!(why.contains("nobody knows"), "{why}");
+                assert_eq!(o.truth(), if arrives { before.clone() } else { damaged }, "all of it or nothing");
+                // The server holds what was begun for a minute, in case that we come back.
+                o.run("db.adminCommand({killAllSessions: []})");
+            }
+            o.back(&What::Everything).unwrap();
+            assert_eq!(o.truth(), before, "{set} {arrives}");
+        }
+    });
+}

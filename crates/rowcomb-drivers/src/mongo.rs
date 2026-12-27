@@ -389,6 +389,11 @@ impl Mongo {
         let done = self.send("admin", c).map(|_| ());
         let _ = self.send("admin", fields!("endSessions" => list([fields!("id" => Bson::Binary(4, session.to_vec()))])));
         // The server gives a step up by itself as soon as something in it fails. Then there is nothing left to take back.
+        if good && self.broken {
+            return done.map_err(|e| {
+                format!("{e}. So nobody knows whether this was written. Look at the changes in a minute, before you try it again")
+            });
+        }
         if good { done } else { done.or_else(|e| if code(&e) == Some(251) { Ok(()) } else { Err(e) }) }
     }
 
