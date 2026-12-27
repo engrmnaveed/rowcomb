@@ -18,8 +18,9 @@ mod vault;
 
 use rowcomb_drivers::Driver;
 pub use rowcomb_drivers::{Table, Window};
+pub use rowcomb_reach::Database;
 pub use rowcomb_reach::project::top_of;
-use rowcomb_reach::{Database, Reach, address::Address, labels::Labels, listening::Listening, text::Vars};
+use rowcomb_reach::{Reach, address::Address, labels::Labels, listening::Listening, text::Vars};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,

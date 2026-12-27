@@ -636,15 +636,15 @@ export async function rollBackTo(name: string, id: string) {
   state.since[name] = id;
   const to = db(name)?.checkpoints.find((p) => p.id === id), when = to ? time(to.taken) : "this checkpoint";
   tell(`Comparing ${name} with ${when}…`);
+  const mine = state.told;
   await loadChanges(name);
   const c = state.changes[name];
   if (state.since[name] !== id) return tell(`Another checkpoint of ${name} was chosen meanwhile, so nothing is rolled back to ${when}`);
   if (typeof c !== "object" || c.since.id !== id) return tell(typeof c === "string" ? c : `${name} couldn't be compared with ${when}`, { bad: true });
-  state.told = null;
-  const go = () => askRollBack("everything", { db: name });
+  if (state.told === mine) state.told = null;
   // A question that opens under somebody's hands could get an answer that was meant for something else.
-  if (isBusy()) return tell(`${name} is compared with ${when}`, { action: { name: "Roll back…", run: () => (state.since[name] === id ? go() : void rollBackTo(name, id)) } });
-  go();
+  if (isBusy()) return tell(`${name} is compared with ${when}`, { action: { name: "Roll back…", run: () => void rollBackTo(name, id) } });
+  askRollBack("everything", { db: name });
 }
 export function askRollBack(what: "row" | "table" | "everything", which?: { db: string; table?: string; rows?: Change[] }) {
   const t = tab();

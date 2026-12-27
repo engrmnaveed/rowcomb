@@ -228,7 +228,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
   }
   const full = EDGE + w.reduce((a, b) => a + b, 0);
   return (
-    <div class={`grid${g.busy && !g.rows.length ? " waiting" : ""}${g.why && g.filter ? " old" : ""}`} ref={box} role="grid" aria-label={s.table ?? "Answer"} aria-rowcount={-1} aria-multiselectable="true" onScroll={(e) => setTop((e.currentTarget as HTMLElement).scrollTop)}
+    <div class={`grid${g.busy && !g.rows.length ? " waiting" : ""}${g.why && (g.filter || g.rows.length) ? " old" : ""}`} ref={box} role="grid" aria-label={s.table ?? "Answer"} aria-rowcount={-1} aria-multiselectable="true" onScroll={(e) => setTop((e.currentTarget as HTMLElement).scrollTop)}
       onMouseDown={press} onDblClick={(e) => { const at = under(e.target as Element); if (!at || (e.target as Element).closest(".typing")) return; if (at.column !== null && canChange()) startTyping(); else if (t) { t.details = true; draw(); } }}
       onContextMenu={(e) => { if (!under(e.target as Element)) return; e.preventDefault(); openMenu(e.clientX, e.clientY, cellMenu(t, g, s)); }}>
       <div class="row headline" role="row" style={{ width: `${full}px` }}>
@@ -247,7 +247,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
         })}
       </div>
       <div class="lines" style={{ height: `${count * HIGH}px`, width: `${full}px` }}>{lines}</div>
-      {g.why && !g.filter && <p class="pad gone">{g.why}</p>}
+      {g.why && !g.filter && !g.rows.length && <p class="pad gone">{g.why}</p>}
       {!g.why && g.busy && !g.rows.length && <p class="pad quiet">Loading…</p>}
       {!g.why && !g.busy && !count && <p class="pad quiet">{g.find || g.filter ? "No row fits the filter" : "There is no row in it"}</p>}
     </div>

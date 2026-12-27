@@ -65,7 +65,7 @@ function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
           <Tool icon="refresh" name={`Refresh (${keyOfAction("Refresh")})`} run={() => actions.find((a) => a.name === "Refresh")!.run()} />
         </span>
       </div>
-      {g.why && g.filter && <div class="bar bad" role="alert"><Icon name="warning" /> <span class="wrap">{g.why}</span></div>}
+      {g.why && (g.filter || g.rows.length > 0) && <div class="bar bad" role="alert"><Icon name="warning" /> <span class="wrap">{g.filter ? g.why : `${g.why.replace(/\.$/, "")}. These rows are from before`}</span></div>}
       {waits > 0 && <div class="bar waits"><b>{waits} row{waits === 1 ? "" : "s"} changed here and not written yet</b><span class="push"><Button a="Drop What Isn't Written" name="Drop" /><Button a="Write What You Changed" name="Look and write…" go /></span></div>}
       {c && (
         <div class="bar since">

@@ -1,6 +1,6 @@
 //! What the page can ask for. It is the same as what the commands offer, less what only a person in a terminal may do.
 use crate::{Counted, Server, http};
-use rowcomb_app::{App, Window, data::Who, labels::Nobody, list::describe, record::now};
+use rowcomb_app::{App, Database, Window, data::Who, labels::Nobody, list::describe, record::now};
 use rowcomb_memory::{Kind, What};
 use serde_json::{Value, json};
 use std::{io::Write as _, net::TcpStream, sync::Arc, time::Duration};
@@ -105,14 +105,19 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     let mut tell = |text: &str| stream.write_all(text.as_bytes()).and_then(|_| stream.flush()).is_ok();
     let size = || std::fs::metadata(app.places.state.join("record.jsonl")).map(|m| (m.len(), m.modified().ok())).ok();
     // Production is never watched.
-    let watched = || database.and_then(|n| app.database(n).ok()).filter(|d| !d.is_production());
+    let find = || database.and_then(|n| app.database(n).ok());
+    let watched = |d: Option<Database>| d.filter(|d| !d.is_production());
+    // It can also count as production only because nobody could say what it is, for example while Docker was too busy to answer.
+    let doubt = |d: &Option<Database>| d.as_ref().is_none_or(|d| d.label.is_none());
     let ask = |db: &mut Option<rowcomb_app::Open>| {
         let pulse = db.as_mut().and_then(|d| d.pulse().ok());
         db.iter_mut().for_each(|d| d.let_go());
         pulse
     };
     let mut record = size();
-    let mut which = watched();
+    let first = find();
+    let mut doubtful = doubt(&first);
+    let mut which = watched(first);
     let mut db = which.as_ref().and_then(|d| app.open(d).ok());
     let (mut pulse, mut round) = (ask(&mut db), 0u32);
     // Whether it has ever answered, when to try again, and how long to wait after that.
@@ -124,21 +129,30 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     while going {
         std::thread::sleep(Duration::from_millis(500));
         round += 1;
-        if size() != record {
+        let grown = size() != record;
+        if grown {
             record = size();
             going = tell("event: record\ndata: {}\n\n");
-            // That can be a label, which decides whether this database is watched at all.
-            let now = watched();
+        }
+        // The record can say that there is a label, which decides whether this database is watched at all.
+        if grown || (which.is_none() && doubtful && round.is_multiple_of(3 * SOON)) {
+            let now = find();
+            doubtful = doubt(&now);
+            let now = watched(now);
+            // Nobody listens any more. The page has to know, unless it is production by its label, which it hears of anyway.
+            if now.is_none() && doubtful && pulse.take().is_some() {
+                going = going && tell(&said("changed", &None));
+            }
             if now.as_ref().map(|d| &d.identity) != which.as_ref().map(|d| &d.identity) {
                 (which, db, answered, again, pause) = (now, None, false, round, SOON);
             }
         }
-        // A server that was stopped can come back. One elsewhere is only asked again if it has answered before: with a wrong password,
-        // asking again and again could lock somebody out.
+        // A server that was stopped can come back. One elsewhere is only asked again if it has answered before, here or to the page itself:
+        // with a wrong password, asking again and again could lock somebody out.
         let mut fresh = false;
         if db.is_none()
             && round >= again
-            && let Some(d) = which.as_ref().filter(|d| answered || pause == SOON || !d.is_elsewhere())
+            && let Some(d) = which.as_ref().filter(|d| answered || pause == SOON || !d.is_elsewhere() || app.is_open(d))
         {
             db = app.open(d).ok();
             fresh = db.is_some();

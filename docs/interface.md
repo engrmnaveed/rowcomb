@@ -104,7 +104,7 @@ Agents write while you look. So these hold, and [a test](../page/test/hands.mjs)
 
 - While you type in a cell, or have a menu open, the rows stay as they are. The news comes right after
 - What you typed always belongs to the cell in which you began
-- A menu is about the row as it was when you opened it. If somebody changes that row meanwhile, it isn't rolled back, and the page says why
+- In the comparison, a menu is about the row as it was when you opened it. If somebody changes that row meanwhile, it isn't rolled back, and the page says why
 - While the page is still comparing, it says so, and never that nothing has changed
 - When a server was stopped and comes back, the page notices both by itself. One on another computer is only asked again if it has answered before
 - A selection keeps exactly its rows, or it is dropped. A row that came in between is never chosen

@@ -28,6 +28,8 @@ pub struct Done {
 /// So many rows are put back one by one. Above that, the whole table is filled again, which is quicker then.
 const SINGLE: usize = 200_000;
 
+const CHANGED: &str = "Somebody changed something since you looked, so nothing was rolled back. Look at the changes again";
+
 impl Store {
     /// Rolls back to a checkpoint. `seen` names the changes that the user has looked at. If something else changed meanwhile, nothing is done.
     pub fn roll_back(&self, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Done> {
@@ -89,7 +91,7 @@ impl Store {
     ) -> Result<Changes> {
         let changes = self.changes_now(db, c, identity, is, only, 0)?;
         if seen.is_some_and(|s| s != changes.seen) {
-            return Err("Somebody changed something since you looked, so nothing was rolled back. Look at the changes again".into());
+            return Err(CHANGED.into());
         }
         let scope = match what {
             What::Everything => Scope::Everything,
@@ -155,6 +157,10 @@ impl Store {
                 .ok_or("This table isn't in the checkpoint")?;
             self.read(c, k, take)
         };
+        // What somebody has made since these changes were compared would go without anybody having seen it.
+        if scope != Scope::Rows && db.objects()?.iter().any(|o| !is.contains(o)) {
+            return Err(CHANGED.into());
+        }
         let tables: Vec<Table> = c.tables.iter().map(|k| k.table.clone()).collect();
         let planned: Vec<String> = plan.iter().map(|b| b.table.shown()).collect();
         let links = if scope == Scope::Everything { vec![] } else { db.astray(&planned)? };

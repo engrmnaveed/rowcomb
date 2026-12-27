@@ -58,7 +58,7 @@ function nextChange(step: 1 | -1) {
     for (let i = t.grid.row + step; i >= 0 && i < t.grid.rows.length; i += step) {
       if (keys.has(JSON.stringify(keyOf(t.grid, t.grid.rows[i]!)))) { t.grid.row = i; t.grid.moved++; return draw(); }
     }
-    tell("No more changes among the rows that are loaded");
+    tell(isComparing(t.db) ? `${t.db} is still being compared. Try again in a moment` : "No more changes among the rows that are loaded");
   }
 }
 export function compare() {

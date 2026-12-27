@@ -20,6 +20,8 @@ The page is new. It does what a page can do and a terminal can't, and every key 
 - A server that doesn't answer is explained in plain words
 - The page works in Chrome, Edge, Firefox and Safari, and is tested with the engines of all of them
 - The page's server takes less memory: around 30 MB after work with a million rows, where it took 40
+- When a database server stops, the page says so and marks the rows as old. When it comes back, the page goes on by itself
+- **MySQL and MariaDB: rolling back never drops a table that an app is just writing into.** The last rows could be lost with it, and in no checkpoint. Now nothing is rolled back, and Rowcomb says why
 - A label that you give in the terminal counts at once, also on a page that is open
 - Databases in containers are recognised as local also when `docker` isn't on the PATH, as in some desktop applications
 

@@ -428,7 +428,7 @@ impl Store {
         {
             // Its rows count one by one, because others in their place are another change. Of a table that is too large to copy, only how
             // many there are.
-            let (rows, _) = db.count(n, None)?;
+            let (mut rows, _) = db.count(n, None)?;
             let mut own = Print::default();
             if n.bytes <= self.large_from {
                 let names: Vec<&str> = n.kept().iter().map(|c| c.name.as_str()).collect();
@@ -436,6 +436,8 @@ impl Store {
                     own.add(line);
                     Ok(())
                 })?;
+                // A server's own number can be wrong after a crash.
+                rows = own.rows;
             }
             let own = tell(&mut seen, &[format!("made {} {rows} {}", n.shown(), own.text())]);
             all.tables.push(TableChanges {

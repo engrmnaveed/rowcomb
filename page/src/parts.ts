@@ -69,7 +69,9 @@ function unclear(text: string, kind: string, all: Part[]): boolean {
     // In MySQL and MariaDB, these begin a block with statements in it.
     if (kind === "mysql" && words.length === 1 && ["if", "case", "loop", "while", "repeat", "for", "declare"].includes(w)) return true;
     if (kind === "mysql" && w === "not" && words[words.length - 2] === "begin") return true;
-    if ((words[0] === "create" || words[0] === "alter") && words.length < 12 && (kind === "postgresql" ? w === "rule" : ["trigger", "function", "procedure", "event", "package"].includes(w))) return true;
+    // Once it says what is made, whatever comes later is only a name, such as a column that is called `event`.
+    const plain = words.some((x) => ["table", "index", "database", "schema"].includes(x));
+    if ((words[0] === "create" || words[0] === "alter") && words.length < 12 && !plain && (kind === "postgresql" ? w === "rule" : ["trigger", "function", "procedure", "event", "package"].includes(w))) return true;
     if (kind === "postgresql" && w === "atomic" && words[words.length - 2] === "begin") return true;
   }
   return false;

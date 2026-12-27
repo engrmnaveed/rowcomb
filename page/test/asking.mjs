@@ -121,6 +121,8 @@ async function use(browser, width) {
     ["mysql", "create definer = 'a'@'b' procedure p() begin declare exit handler for sqlexception begin rollback; end; delete from z; end", ["create definer = 'a'@'b' procedure p() begin declare exit handler for sqlexception begin rollback; end; delete from z; end"]],
     ["mysql", "delimiter //\ncreate table a (b int);\ndelete from z//", ["delimiter //\ncreate table a (b int);\ndelete from z//"]],
     ["mysql", "alter event e do begin delete from a; delete from b; end", ["alter event e do begin delete from a; delete from b; end"]],
+    ["mysql", "alter table a add column event text; update a set event = 'x'", ["alter table a add column event text", "update a set event = 'x'"]],
+    ["sqlite", "create table visits (id integer, event text); select 1", ["create table visits (id integer, event text)", "select 1"]],
     ["mysql", "begin not atomic delete from a; delete from b; end", ["begin not atomic delete from a; delete from b; end"]],
     ["mysql", "if 1 then delete from a; end if", ["if 1 then delete from a; end if"]],
     ["mysql", "x: loop delete from a; leave x; end loop", ["x: loop delete from a; leave x; end loop"]],
