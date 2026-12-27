@@ -94,6 +94,30 @@ fn with_docker_mysql_tells_what_there_is() {
         assert_eq!(db.pulse().unwrap(), pulse, "{image}: looking is no change");
         c.mysql_ask("orchard", "update trees set note = 'x' where id = 1");
         assert_ne!(db.pulse().unwrap(), pulse, "{image}");
+        // What a transaction writes is counted at once, but only its end lets others see it. That is news, too, also for somebody who may not
+        // know what others are doing.
+        c.mysql_ask("orchard", "create user bo identified by 's3cret'; grant all on orchard.* to bo");
+        let bo = Address::read(&format!("mysql://bo:s3cret@127.0.0.1:{}/orchard", c.port)).unwrap();
+        let mut bo = Mysql::connect(&bo, &Way::default()).unwrap();
+        let mut both = || (db.pulse().unwrap(), bo.pulse().unwrap());
+        std::thread::scope(|s| {
+            let pulse = both();
+            s.spawn(|| c.mysql_ask("orchard", "start transaction; update trees set note = 'y' where id = 1; do sleep(4); commit"));
+            let wait = |both: &mut dyn FnMut() -> (String, String), old: &(String, String)| {
+                for _ in 0..80 {
+                    let now = both();
+                    if now.0 != old.0 && now.1 != old.1 {
+                        return now;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                panic!("{image}: no news after {old:?}")
+            };
+            let written = wait(&mut both, &pulse);
+            wait(&mut both, &written);
+        });
+        let pulse = both();
+        assert_eq!(both(), pulse, "{image}: asking is no news");
     });
 }
 

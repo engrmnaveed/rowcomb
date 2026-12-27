@@ -99,6 +99,14 @@ async function walk(p, width, height) {
   limit(`${width}: the next rows while scrolling`, Math.round(windows[windows.length >> 1]), 50, "ms");
   await press("Control+Home");
   await until("the first row", async () => (await cursor()) === "1", cursor);
+  // The server throws everybody out, as when it is started again. The page finds its way back, and hears of the next change by itself.
+  psql(p.name, "select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = 'rowcomb' and datname = current_database()");
+  await sleep(300);
+  psql(p.name, "update harvests set picker = 'Zoe' where id = 2");
+  const second = () => page.evaluate(() => document.querySelectorAll(".lines .row, .row")[1]?.parentElement.innerText.includes("Zoe"));
+  await until("news after the connection was lost", second, text);
+  psql(p.name, "update harvests set picker = 'Cem' where id = 2");
+  await until("and the next one", async () => !(await second()), text);
   did("a million rows, to the end and back");
 
   // Sorting, and searching.

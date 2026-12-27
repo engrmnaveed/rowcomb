@@ -78,6 +78,8 @@ impl Postgres {
         let database = if address.database.is_empty() { user.clone() } else { address.database.clone() };
         let mut c = Config::new();
         c.user(&user).dbname(&database).application_name("rowcomb").connect_timeout(Duration::from_secs(10));
+        // The usual two hours are too long to notice that a server is gone in the middle of an answer.
+        c.keepalives_idle(Duration::from_secs(30)).keepalives_interval(Duration::from_secs(10)).keepalives_retries(3);
         let mut encrypted = false;
         let (host, port) = match &address.at {
             At::Host(h, p) if is_this_computer(h) => {

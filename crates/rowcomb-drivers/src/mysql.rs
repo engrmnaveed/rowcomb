@@ -527,7 +527,13 @@ impl Driver for Mysql {
         let sql = format!(
             "show global status where variable_name in ({own}, 'Com_create_table', 'Com_drop_table', 'Com_alter_table', 'Com_truncate', 'Com_rename_table', 'Com_drop_db')"
         );
-        Ok(self.texts(&sql)?.iter().map(|r| r[1].clone().unwrap_or_default()).collect::<Vec<_>>().join(" "))
+        let mut all: Vec<_> = self.texts(&sql)?.iter().map(|r| r[1].clone().unwrap_or_default()).collect();
+        // These count a row when it is written, and nobody else sees it before the end of its transaction. So that is news as well: one less
+        // that has written something. Not everybody may know that, and then every end of a transaction has to do.
+        let open = self.texts("select count(*) from information_schema.innodb_trx where trx_rows_modified > 0");
+        let open = open.or_else(|_| self.texts("show global status like 'Com_commit'"))?;
+        all.extend(open.iter().filter_map(|r| r.last().cloned().flatten()));
+        Ok(all.join(" "))
     }
     fn is_closed(&self) -> bool {
         self.line.is_broken()

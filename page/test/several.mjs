@@ -2,7 +2,7 @@
 // Usage: node test/several.mjs <rowcomb>. It needs `sqlite3`, and no Docker.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
@@ -12,7 +12,7 @@ const engine = (await import("playwright-core")).default[process.env.BROWSER ?? 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb");
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-several-")), at = join(dir, "orchard"), env = { ...process.env, ROWCOMB_HOME: join(dir, "home") };
 const names = ["north.db", "river.db", "south.db"];
-const sql = (name, text) => execFileSync("sqlite3", [join(at, name), text], { encoding: "utf8" }).trim();
+const sql = (name, text) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", join(at, name), text], { encoding: "utf8" }).trim();
 const run = (...a) => JSON.parse(execFileSync(rowcomb, a, { cwd: at, env, encoding: "utf8" }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** How many rows of both tables are damaged, for each database. */
@@ -150,6 +150,25 @@ try {
   await see("river.db is remembered as it is now");
   const changed = (name) => JSON.stringify(run("changes", name)).split('"table":').length - 1;
   assert.deepEqual([changed("river.db"), changed("north.db")], [0, 2]);
+
+  // A label from a terminal counts at once on a page that is open: production is left alone, and what isn't production any more is compared
+  // and watched. Only a person can take a label back, so this writes what their command would.
+  const labels = join(dir, "home", "settings", "labels.json"), before = existsSync(labels) && readFileSync(labels);
+  await mark("river.db", "harvests");
+  await press("Enter");
+  await until("its table", async () => (await kilos()).startsWith("river.db"));
+  const careful = () => page.evaluate(() => window.rowcomb.state.start.databases.find((d) => d.name === "river.db").treated_as_production);
+  run("label", "river.db", "production");
+  await until("production", careful);
+  await page.evaluate(() => { delete window.rowcomb.state.changes["river.db"]; });
+  if (before) writeFileSync(labels, before); else rmSync(labels);
+  run("label", "south.db", "production");
+  await until("no production any more", async () => !(await careful()));
+  await until("a comparison", () => page.evaluate(() => typeof window.rowcomb.state.changes["river.db"] === "object"));
+  sql("river.db", "update harvests set kilos = 77 where id = 2");
+  await until("news of it", () => page.evaluate(() => window.rowcomb.state.changes["river.db"].tables.some((t) => t.rows.some((r) => r.now?.[1] === "77.0"))));
+  await until("its new row", async () => (await kilos()).includes("77"));
+  console.log("  a label counts at once");
   assert.deepEqual(faults, []);
   console.log("The page works with several databases");
 } finally {

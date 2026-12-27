@@ -24,7 +24,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -203,9 +203,26 @@ impl App {
 
     /// Comparing, copying and rolling back go through whole tables. One of them at a time is enough for a database: two would only read the
     /// same rows beside each other, and need the memory twice.
-    pub(crate) fn one_at_a_time<T>(&self, d: &Database, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn one_at_a_time<T>(&self, d: &Database, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.one_within(d, Duration::from_secs(60), f)
+    }
+    /// A server can stop answering in the middle. Then nobody may wait for ever, and without a word.
+    fn one_within<T>(&self, d: &Database, most: Duration, f: impl FnOnce() -> Result<T>) -> Result<T> {
         let own = self.at_work.lock().unwrap_or_else(|e| e.into_inner()).entry(d.identity.clone()).or_default().clone();
-        let _mine = own.lock().unwrap_or_else(|e| e.into_inner());
+        let start = Instant::now();
+        let _mine = loop {
+            match own.try_lock() {
+                Ok(mine) => break mine,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) if start.elapsed() < most => std::thread::sleep(Duration::from_millis(10)),
+                Err(TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "Rowcomb is still going through all of {0}, for something that began earlier. Try again when that is done. If it never ends, {0} has stopped answering",
+                        d.name
+                    ));
+                }
+            }
+        };
         f()
     }
 

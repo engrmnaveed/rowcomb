@@ -83,11 +83,18 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(20));
                         both.fetch_max(now[0].load(SeqCst) + now[1].load(SeqCst), SeqCst);
                         now[i % 2].fetch_sub(1, SeqCst);
+                        Ok(())
                     })
+                    .unwrap()
                 });
             }
         });
         assert_eq!((most.into_inner(), both.into_inner()), (1, 2), "one for each database, and no waiting for another one");
+        // Whoever is behind somebody who never comes back is told so.
+        let short = std::time::Duration::from_millis(50);
+        let why = app.one_at_a_time(&all[0], || app.one_within(&all[0], short, || Ok(()))).unwrap_err();
+        assert!(why.contains(&all[0].name) && why.contains("still going through"), "{why}");
+        app.one_within(&all[0], short, || Ok(())).unwrap();
     }
 
     #[test]

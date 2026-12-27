@@ -42,7 +42,7 @@ const TRUTH: &str = r#"
 #[test]
 #[ignore = "needs Docker"]
 fn with_docker_mongodb_tells_what_there_is() {
-    on_both(|c, _| {
+    on_both(|c, set| {
         let mut db = open(c, "");
         let mut all = db.tables().unwrap();
         let about: Vec<_> = all.iter().map(|t| (t.name.as_str(), t.kind.as_str(), t.rows)).collect();
@@ -142,6 +142,17 @@ fn with_docker_mongodb_tells_what_there_is() {
             let pulse = db.pulse().unwrap();
             c.mongo_ask("orchard_dev", change);
             assert_ne!(db.pulse().unwrap(), pulse, "{change}");
+        }
+        // What a transaction writes, others only see at its end. So the end is news, whatever was counted before. Alone, a server has none.
+        if set {
+            let script = "const s = db.getMongo().startSession(), t = s.getDatabase('orchard_dev').trees; s.startTransaction(); t.updateOne({_id: 2}, {$set: {kind: 'Peat'}}); print(1); sleep(4000); s.commitTransaction()";
+            std::thread::scope(|s| {
+                let agent = s.spawn(|| c.mongo_ask("orchard_dev", script));
+                std::thread::sleep(std::time::Duration::from_millis(3000));
+                let pulse = db.pulse().unwrap();
+                agent.join().unwrap();
+                assert_ne!(db.pulse().unwrap(), pulse, "the end of a transaction");
+            });
         }
     });
 }

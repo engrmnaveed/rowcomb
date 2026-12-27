@@ -144,6 +144,20 @@ async function use(browser, width) {
   await is("the row with the cursor", async () => (await say())[0], "Roll back this row…");
   await press("Escape");
   assert.equal(wrong(), "5,7,50,51,52", "looking at a menu changes nothing");
+  // Somebody changes the row while its menu is open. The user has never seen that value, so it isn't written over.
+  const height = () => page.evaluate(() => window.rowcomb.state.changes["orchard.db"].tables.find((t) => t.table === "trees").rows.find((r) => r.key[0] === "7")?.now[3]);
+  for (const what of ["Roll back this row…", "Tick it"]) {
+    await (await row(7)).locator(".cell").nth(3).click({ button: "right" });
+    sql("update trees set height = 1 where id = 7");
+    await is("the new value", height, "1.0");
+    await page.locator(".menu .what", { hasText: what }).click();
+    await see("This row has changed again since you chose it");
+    assert.equal(await page.locator(".dialog").count(), 0);
+    assert.equal(sql("select height from trees where id = 7"), "1.0");
+    sql("update trees set height = 0 where id = 7");
+    await is("the value from before", height, "0.0");
+    await page.evaluate(() => { window.rowcomb.state.told = null; window.rowcomb.draw(); });
+  }
   did("the menu of a change");
 
   // A selection in the table itself.
@@ -172,6 +186,43 @@ async function use(browser, width) {
   await yes("Roll back everything in orchard.db to");
   await is("as at the beginning", async () => [wrong(), sql("select kind from trees where id = 30"), sql("select name from pickers where id = 2")], ["", "Tree 30", "Bo"]);
   did("an older checkpoint");
+
+  // While it is compared, nobody knows yet whether something has changed. So nothing says that nothing has.
+  await see("Nothing has changed.");
+  const slow = async (r) => { await sleep(1200); await r.continue(); };
+  await page.route("**/api/changes", slow);
+  sql("update trees set height = 0 where id = 20");
+  await see("Comparing…");
+  assert.ok(!(await text()).includes("Nothing has changed"), "the page says that nothing has changed");
+  await until("the change", async () => (await text()).includes("1 changed") || (await page.locator(".card", { hasText: "trees" }).count()) > 0);
+  await sleep(1500);
+  // Until the older checkpoint is compared, somebody chooses another one, or does something else. No question opens under their hands.
+  const older = async () => { await points.nth(count - 1).click({ button: "right" }); await page.locator(".menu .what", { hasText: "Roll back everything to it…" }).click(); };
+  await older();
+  await points.nth(0).click();
+  await see("Another checkpoint of orchard.db was chosen meanwhile");
+  assert.equal(await page.locator(".dialog").count(), 0);
+  await sleep(1500);
+  await older();
+  await press("ControlOrMeta+k");
+  await until("the search", async () => (await page.locator(".actions").count()) > 0);
+  const offer = page.getByRole("button", { name: "Roll back…", exact: true }).last();
+  await see("orchard.db is compared with");
+  assert.equal(await page.evaluate(() => window.rowcomb.state.confirm), null);
+  await press("Escape");
+  await offer.click();
+  await see("Roll back everything in orchard.db to");
+  await press("Escape");
+  await page.unroute("**/api/changes", slow);
+  await page.route("**/api/changes", (r) => r.fulfill({ status: 400, contentType: "application/json", body: '{"why":"orchard.db has stopped answering"}' }));
+  await older();
+  await see("orchard.db has stopped answering");
+  assert.equal(await page.locator(".dialog").count(), 0);
+  await page.unroute("**/api/changes");
+  sql("update trees set height = 10 where id = 20");
+  await is("as before", async () => wrong(), "");
+  await until("compared again", () => page.evaluate(() => { const c = window.rowcomb.state.changes["orchard.db"]; return typeof c === "object" && !c.tables.length; }));
+  did("a comparison that takes long, or fails");
 
   // The cursor stays on its row when changes come before it, and the question shows what it is about.
   sql("update trees set height = 0 where id in (20, 22)");

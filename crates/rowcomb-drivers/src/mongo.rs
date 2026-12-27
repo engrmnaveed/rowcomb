@@ -983,7 +983,7 @@ impl Driver for Mongo {
         let leave =
             ["commands", "aggStageCounters", "operatorCounters", "query", "repl", "apiVersions", "queryExecutor", "cursor", "network"];
         let leave: Doc = leave.iter().map(|n| (n.to_string(), false.into())).collect();
-        let all = fields!("serverStatus" => 1, "none" => true, "metrics" => leave);
+        let all = fields!("serverStatus" => 1, "none" => true, "metrics" => leave, "transactions" => true);
         let db = self.db.clone();
         let said = self.send_all(vec![(&db, fields!("dbStats" => 1)), ("admin", all)])?;
         let mut out = String::new();
@@ -993,6 +993,8 @@ impl Driver for Mongo {
         if let Some(Ok(d)) = said.get(1) {
             let count = at(d, "metrics").and_then(|m| of(m, "document")).unwrap_or(Bson::Null);
             ["inserted", "updated", "deleted"].iter().for_each(|n| out += &format!("{:?} ", of(&count, n)));
+            // What a transaction writes is counted at once, and nobody else sees it before its end.
+            out += &format!("{:?} ", at(d, "transactions").and_then(|t| of(t, "totalCommitted")));
             out += &format!("{:?}", at(d, "pid"));
         }
         if out.is_empty() { Err("The server doesn't say whether something was written".into()) } else { Ok(out) }

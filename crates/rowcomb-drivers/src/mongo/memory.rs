@@ -580,11 +580,12 @@ impl Mongo {
         let later: Vec<&Object> = now.iter().filter(|o| mine(o) && !was.contains(o) && !new(o, &again)).collect();
         let missing: Vec<&Object> = was.iter().filter(|o| mine(o) && !now.contains(o) && !new(o, &again)).collect();
 
-        // What came later goes only if it is what the comparison has counted. A collection that was made since then isn't touched.
+        // What came later goes only if it is what the comparison has counted and read. A collection that was made since then isn't touched.
         let going: Vec<String> = later.iter().filter(|o| o.kind == "table").map(|o| o.name.clone()).collect();
         for name in &going {
             let all = self.note(name)?;
-            if self.counted.get(name) != Some(&(all.len() as u64)) {
+            let other = self.seen.as_ref().and_then(|s| s.get(name)).is_some_and(|read| *read != all);
+            if other || self.counted.get(name) != Some(&(all.len() as u64)) {
                 return Err(CHANGED.into());
             }
             self.seen.get_or_insert_default().insert(name.clone(), all);

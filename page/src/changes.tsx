@@ -8,7 +8,7 @@ import { Count, eventName } from "./left";
 import { keep, look } from "./look";
 import { openMenu } from "./menu";
 import { changeMenu, checkpointMenu, keyOfAction, tableEntries } from "./menus";
-import { Button, Tool } from "./small";
+import { Button, Nothing, Tool } from "./small";
 import { askRollBack, changesOf, compareSince, db, draw, isComparing, openTab, review, shownChanges, state, takeCheckpoint, ticked, time, type Tab } from "./state";
 
 type ChangesTab_ = Extract<Tab, { kind: "changes" }>;
@@ -34,7 +34,7 @@ export function OverviewTab({ t }: { t: Extract<Tab, { kind: "overview" }> }) {
       <div class="pane pad two-sides">
         <section>
           <h2>What is different</h2>
-          {nothing && <p class="quiet">Nothing has changed.</p>}
+          {nothing && <p class="quiet"><Nothing name={t.db}>Nothing has changed.</Nothing></p>}
           {c.tables.map((x) => {
             const done = x.rows.filter((r) => r.reviewed).length;
             return (
@@ -77,7 +77,7 @@ export function ChangesTab({ t }: { t: ChangesTab_ }) {
   }, [t.table, typeof all, !c]);
   useEffect(() => { pane.current?.querySelector(".cur")?.scrollIntoView({ block: "nearest" }); }, [t.row, t]);
   if (typeof all !== "object") return <p class="pad quiet">{all ?? "Comparing…"}</p>;
-  if (!c) return <p class="pad quiet">Nothing has changed in {t.table} since {time(all.since.taken)}.</p>;
+  if (!c) return <p class="pad quiet"><Nothing name={t.db}>Nothing has changed in {t.table} since {time(all.since.taken)}.</Nothing></p>;
   const rows = shownChanges(t);
   t.row = Math.min(t.row, Math.max(0, rows.length - 1));
   // Side by side only if both sides fit, unless the user has said otherwise.

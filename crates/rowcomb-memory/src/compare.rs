@@ -244,7 +244,6 @@ fn without_key(
     Ok(d)
 }
 
-/// What is different about a table itself.
 /// Whether an object's full name means this table. Each database writes it in its own way: with a schema or without, in quotes of two kinds.
 pub(crate) fn means(full: &str, t: &Table) -> bool {
     let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
@@ -253,6 +252,7 @@ pub(crate) fn means(full: &str, t: &Table) -> bool {
     bare || [t.schema.clone(), quoted(&t.schema)].iter().any(|s| names.iter().any(|n| format!("{s}.{n}") == full))
 }
 
+/// What is different about a table itself.
 fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<String> {
     let mut all = vec![];
     for c in &new.columns {
@@ -279,6 +279,11 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
         all.push("The table itself is made in another way".into());
     }
     all
+}
+
+/// How the things that are new or different are made now. The sentences about them stay the same when they change once more.
+fn made_now(was: &[Object], is: &[Object]) -> Vec<String> {
+    is.iter().filter(|o| !was.contains(o)).map(|o| format!("{} {} {}", o.kind, o.name, o.sql)).collect()
 }
 
 /// Which things are new, gone or different, in sentences.
@@ -407,6 +412,10 @@ impl Store {
                 }
             }
             told.extend(t.structure.iter().map(|s| format!("{} {s}", t.table)));
+            if !t.structure.is_empty() {
+                let own = |o: &&Object| o.of.as_ref().is_some_and(|n| means(n, now)) || o.kind == "table" && means(&o.name, now);
+                told.extend(made_now(&c.objects, &is.iter().filter(own).cloned().collect::<Vec<_>>()));
+            }
             t.seen = tell(&mut seen, &told);
             if t.is_any() {
                 all.tables.push(t);
@@ -417,8 +426,18 @@ impl Store {
             .filter(|n| !c.tables.iter().any(|k| k.table.schema == n.schema && k.table.name == n.name))
             .filter(|n| only.is_none_or(|o| n.shown() == o))
         {
+            // Its rows count one by one, because others in their place are another change. Of a table that is too large to copy, only how
+            // many there are.
             let (rows, _) = db.count(n, None)?;
-            let own = tell(&mut seen, &[format!("made {} {rows}", n.shown())]);
+            let mut own = Print::default();
+            if n.bytes <= self.large_from {
+                let names: Vec<&str> = n.kept().iter().map(|c| c.name.as_str()).collect();
+                db.lines(n, &names, None, &mut |line| {
+                    own.add(line);
+                    Ok(())
+                })?;
+            }
+            let own = tell(&mut seen, &[format!("made {} {rows} {}", n.shown(), own.text())]);
             all.tables.push(TableChanges {
                 seen: own,
                 table: n.shown(),
@@ -432,6 +451,7 @@ impl Store {
         if only.is_none() {
             let alone = |all: &[Object]| all.iter().filter(|o| o.of.is_none()).cloned().collect::<Vec<_>>();
             objects(&alone(&c.objects), &alone(is)).iter().for_each(|s| seen.add(s.as_bytes()));
+            made_now(&alone(&c.objects), &alone(is)).iter().for_each(|s| seen.add(s.as_bytes()));
             // A table that is listed already, with what is different about it, doesn't have to be named once more.
             let listed = |name: &str| all.tables.iter().any(|t| t.table == name && (t.made || t.dropped || !t.structure.is_empty()));
             let told: Vec<&Table> = c.tables.iter().map(|k| &k.table).chain(&tables).filter(|t| listed(&t.shown())).collect();

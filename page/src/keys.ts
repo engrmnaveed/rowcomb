@@ -1,7 +1,7 @@
 // Every action with its key. This is data, so another place can bring other keys, and each action can be found without one.
 import {
-  apply, askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
-  activate, refreshStart, reload, review, reviewTable, runQuestion, setTheme, sortBy, state, stricter, tab, takeCheckpoint, tell, load, rowName, shownChanges, meantChanges, type Window3,
+  apply, askRollBack, changesOf, closeTab, current, currentChange, db, draw, isComparing, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
+  activate, refreshStart, reload, review, reviewTable, runQuestion, setTheme, sortBy, state, stricter, tab, takeCheckpoint, tell, tick, load, rowName, shownChanges, meantChanges, type Window3,
 } from "./state";
 import { moveColumn, setWidth, widthOf } from "./grid";
 import { keep, look } from "./look";
@@ -73,7 +73,9 @@ export function compare() {
     // A row that is hidden there is shown again, because the user asks for it.
     if (find() < 0) now.without = [];
     now.row = Math.max(0, find());
-  } else tell("Nothing has changed in this table since the checkpoint");
+  // Whether something has changed isn't known yet. The tab says so, and shows it as soon as it is.
+  } else if ((t.kind === "table" || t.kind === "structure") && isComparing(t.db)) openTab({ kind: "changes", db: t.db, table: t.table, row: 0, wide: null });
+  else tell("Nothing has changed in this table since the checkpoint");
 }
 /** The table or the answer that is on the screen. */
 export function grid(): { t: Extract<ReturnType<typeof tab>, { kind: "table" }> | null; g: import("./state").GridState; s: Source } | null {
@@ -184,7 +186,7 @@ export const actions: Action[] = [
   { name: "Previous Change", key: "Shift+F7", letter: "K", menu: "Changes", when: () => inTable() || inChanges(), run: () => nextChange(-1) },
   { name: "What Changed in This Database", key: "Ctrl+Alt+O", menu: "Changes", when: remembers, run: () => { const name = current(); if (name) openTab({ kind: "overview", db: name }); } },
   { name: "Mark as Reviewed", key: "Space", letter: "V", menu: "Changes", when: inChanges, run: () => void review() },
-  { name: "Tick This Row", key: "T", menu: "Changes", when: inChanges, run: () => { const t = tab(), r = currentChange(); if (t.kind !== "changes" || !r) return; t.lastTick = r.id; t.ticks = t.ticks?.includes(r.id) ? t.ticks.filter((x) => x !== r.id) : [...(t.ticks ?? []), r.id]; if (t.row < shownChanges(t).length - 1) t.row++; draw(); } },
+  { name: "Tick This Row", key: "T", menu: "Changes", when: inChanges, run: () => { const t = tab(), r = currentChange(); if (t.kind !== "changes" || !r) return; tick(t, r.id); if (t.row < shownChanges(t).length - 1) t.row++; draw(); } },
   { name: "Only What Differs", key: "D", menu: "Changes", when: inChanges, run: () => { look.onlyDifferent = !look.onlyDifferent; keep(); draw(); } },
   { name: "Mark the Whole Table as Reviewed", key: "Shift+Space", menu: "Changes", when: inChanges, run: () => void reviewTable() },
   { name: "One or Two Columns", key: "U", letter: "U", menu: "Changes", when: inChanges, run: () => { const t = tab(); if (t.kind === "changes") { t.wide = !t.shown; draw(); } } },

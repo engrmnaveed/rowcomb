@@ -183,7 +183,10 @@ export async function begin() {
 }
 export async function refreshStart() {
   const careful = () => (state.start?.databases ?? []).filter((d) => d.treated_as_production).map((d) => d.name).join("\n"), before = careful();
+  const had = new Set(state.start?.databases.filter((d) => d.remembers).map((d) => d.name));
   try { state.start = await ask<Start>("start"); } catch (e) { tell(why(e)); }
+  // One that has just got its label is compared from here on, like all others.
+  for (const d of state.start?.databases ?? []) if (d.remembers && !had.has(d.name)) void loadChanges(d.name);
   // What was kept about a database that is production now has to go from the disk.
   if (careful() !== before) keepTabs();
   draw();
@@ -249,28 +252,35 @@ export function hear() {
   listen(now, (what, pulse) => {
     if (what === "record") void loadRecord();
     else if (now && what === "changed") { heardOf[now] = pulse; void changed(now); }
-    // What this page knows is from then or newer, if the database hasn't counted anything since.
-    else if (now && pulse !== null && (heardOf[now] !== pulse || missed.has(now))) { heardOf[now] = pulse; void changed(now, pulse); }
+    else if (now && what === "here") {
+      const before = heardOf[now], again = now in heardOf;
+      heardOf[now] = pulse;
+      // Of production, and of a server that doesn't answer, nobody counts anything. So whoever comes back to one looks at it again.
+      if (pulse === null) { if (again) void changed(now); }
+      // What this page knows is from then or newer, if the database hasn't counted anything since.
+      else if (before !== pulse || missed.has(now)) void changed(now, pulse);
+    }
   });
 }
-let looking = false;
+/** Databases that the page is looking at. One that never answers mustn't keep the news of the others away. */
+const looking = new Set<string>();
 /** Databases of which something came while the page was looking at one. */
 const missed = new Set<string>();
-/** Something changed in a database. While an agent writes without a pause, looking at it may take a quarter of the time and not all of it. */
-/** `since` is what the database had counted then. A comparison that is newer doesn't have to be made again. */
+/** Something changed in a database. While an agent writes without a pause, looking at it may take a quarter of the time and not all of it.
+ *  `since` is what the database had counted then. A comparison that is newer doesn't have to be made again. */
 async function changed(name: string, since?: string) {
-  if (looking) { missed.add(name); return; }
+  if (looking.has(name)) { missed.add(name); return; }
   missed.delete(name);
   // Tabs that aren't in front read their rows again when somebody comes back to them.
   for (const o of state.tabs) if (o.kind === "table" && o.db === name && o !== tab() && o.grid.rows.length) o.grid.stale = true;
-  looking = true;
+  looking.add(name);
   const start = Date.now(), t = tab();
   if (t.kind === "table" && t.db === name) await reload(t);
   // One may be on its way that knows it already.
   if (since !== undefined) await comparing[name]?.now;
   if (since === undefined || comparedAt[name] !== since) await loadChanges(name);
   await new Promise((go) => setTimeout(go, Math.max(300, 3 * (Date.now() - start))));
-  looking = false;
+  looking.delete(name);
   // The one that is on the screen now, which can be another one than before. The rest waits until somebody comes back to it.
   const now = onScreen();
   if (now !== null && missed.has(now)) void changed(now);
@@ -298,6 +308,7 @@ export function loadChanges(name: string): Promise<void> {
   const begin = () => {
     const mine: { now: Promise<void>; next?: Promise<void> } = { now: Promise.resolve() };
     comparing[name] = mine;
+    draw();
     return (mine.now = compareNow(name).then(() => { if (!mine.next) { comparing[name] = undefined; draw(); } }));
   };
   const on = comparing[name];
@@ -587,6 +598,13 @@ export async function takeCheckpoint(name = current()) {
 const plural = (n: number, one: string) => `${n.toLocaleString("en")} ${one}${n === 1 ? "" : "s"}`;
 /** Asks before rolling back: one row, a table or everything. */
 /** The changes of a table that its tab shows. */
+/** Ticks a row, or takes the tick away. */
+export function tick(t: Extract<Tab, { kind: "changes" }>, id: string) {
+  if (!shownChanges(t).some((r) => r.id === id)) return tell("This row has changed again since you chose it. Look at it once more", { bad: true });
+  t.lastTick = id;
+  t.ticks = t.ticks?.includes(id) ? t.ticks.filter((x) => x !== id) : [...(t.ticks ?? []), id];
+  draw();
+}
 export function shownChanges(t: Extract<Tab, { kind: "changes" }>): Change[] {
   return (changesOf(t.db, t.table)?.rows ?? []).filter((r) => !t.without?.includes(!r.before ? "new" : !r.now ? "gone" : "changed"));
 }
@@ -610,6 +628,24 @@ export function compareSince(name: string, id: string) {
   state.since[name] = id;
   void loadChanges(name);
 }
+/** Whether somebody is in the middle of something, so that a key that they press now is meant for that. */
+const isBusy = () => !!(state.menu || state.confirm || state.overlay || state.form) || !!document.activeElement?.matches("input, textarea, select, [contenteditable]");
+/** Compares with a checkpoint and then asks whether to roll back to it, so that the question says what will happen. In a large table that takes
+ *  a while, and meanwhile the user may have gone on to something else. */
+export async function rollBackTo(name: string, id: string) {
+  state.since[name] = id;
+  const to = db(name)?.checkpoints.find((p) => p.id === id), when = to ? time(to.taken) : "this checkpoint";
+  tell(`Comparing ${name} with ${when}…`);
+  await loadChanges(name);
+  const c = state.changes[name];
+  if (state.since[name] !== id) return tell(`Another checkpoint of ${name} was chosen meanwhile, so nothing is rolled back to ${when}`);
+  if (typeof c !== "object" || c.since.id !== id) return tell(typeof c === "string" ? c : `${name} couldn't be compared with ${when}`, { bad: true });
+  state.told = null;
+  const go = () => askRollBack("everything", { db: name });
+  // A question that opens under somebody's hands could get an answer that was meant for something else.
+  if (isBusy()) return tell(`${name} is compared with ${when}`, { action: { name: "Roll back…", run: () => (state.since[name] === id ? go() : void rollBackTo(name, id)) } });
+  go();
+}
 export function askRollBack(what: "row" | "table" | "everything", which?: { db: string; table?: string; rows?: Change[] }) {
   const t = tab();
   // A row can only be marked in the open tab.
@@ -617,18 +653,23 @@ export function askRollBack(what: "row" | "table" | "everything", which?: { db: 
   if (!where) return tell("Choose a database at the left first");
   const { db: name, table } = where;
   const c = state.changes[name];
-  if (typeof c !== "object") return tell(`There is nothing to roll back in ${name}`);
-  if (what === "everything" && !c.tables.length && !c.others.length) return tell(`Nothing has changed in ${name} since the checkpoint`);
+  // Nobody may be told that nothing has changed while that isn't known yet.
+  const none = (text: string) => tell(isComparing(name) ? `${name} is being compared with its checkpoint. Try again in a moment` : text);
+  if (typeof c !== "object") return c ? tell(c, { bad: true }) : none(`There is nothing to roll back in ${name}`);
+  if (what === "everything" && !c.tables.length && !c.others.length) return none(`Nothing has changed in ${name} since the checkpoint`);
   const one = c.tables.find((x) => x.table === table);
   let keys: Value[][] | undefined, edits: Written[] | undefined;
   const points: string[] = [];
   let title = `Roll back everything in ${name} to ${time(c.since.taken)}?`;
   if (what !== "everything") {
-    if (!one) return tell("Nothing has changed in this table");
+    if (!one) return none("Nothing has changed in this table");
     title = `Roll back ${one.table} in ${name} to ${time(c.since.taken)}?`;
     if (what === "row") {
-      const rows = which?.rows ?? meantChanges(), row = rows[0];
-      if (!row) return tell("This row hasn't changed");
+      const chosen = which?.rows ?? meantChanges();
+      if (!chosen.length) return none("This row hasn't changed");
+      // An id is about what stands in a row. Somebody may have changed it since it was chosen, also while its menu was open.
+      const rows = chosen.flatMap((r) => one.rows.find((x) => x.id === r.id) ?? []), row = rows[0];
+      if (!row || rows.length < chosen.length) return tell(`${chosen.length === 1 ? "This row" : "One of these rows"} has changed again since you chose it. Look at it once more`, { bad: true });
       if (!one.key.length) return tell("This table has no key, so it can only be rolled back as a whole");
       keys = rows.map((r) => r.key);
       title = `Roll back ${rows.length === 1 ? "this row" : `these ${rows.length} rows`} of ${one.table} in ${name} to ${time(c.since.taken)}?`;

@@ -6,6 +6,7 @@ import { dragEdge } from "./grid";
 import { look } from "./look";
 import { openMenu } from "./menu";
 import { checkpointMenu, databaseMenu, tableEntries } from "./menus";
+import { Nothing } from "./small";
 import { askRollBack, changesOf, draw, keepTabs, leftItems, loadChanges, loadTables, openTab, openTable, state, tab, takeCheckpoint, time, type Item, type Tab } from "./state";
 
 export function openItem(i: Item | undefined) {
@@ -103,7 +104,7 @@ export function Left() {
                 {typeof c === "object" && (c.tables.length > 0 || c.others.length > 0) && <button class="only" title={`Roll back everything in ${d.name}…`} aria-label={`Roll back everything in ${d.name}`} onClick={() => askRollBack("everything", { db: d.name })}><Icon name="undo" /></button>}
               </div>
               {typeof c === "string" && <div class="l1 quiet wrap">{c}</div>}
-              {typeof c === "object" && !c.tables.length && !c.others.length && <div class="l1 quiet">Nothing has changed</div>}
+              {typeof c === "object" && !c.tables.length && !c.others.length && <div class="l1 quiet"><Nothing name={d.name}>Nothing has changed</Nothing></div>}
               {items.filter((i) => i.kind === "change" && i.db === d.name).map((i) => {
                 const t = changesOf(d.name, i.table!)!;
                 const done = t.rows.length > 0 && t.rows.every((r) => r.reviewed);
