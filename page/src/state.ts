@@ -77,12 +77,54 @@ export const documents = () => { const t = tab(); return "db" in t && db(t.db)?.
 /** The word for a value that isn't there. In a document, `null` is a value like others. */
 export const nothing = () => (documents() ? "no field" : "NULL");
 export const tab = (): Tab => state.tabs[state.tab] ?? { kind: "start" };
-/** The database that the current tab is about. */
-export function current(): string | null {
+export interface Item { kind: "db" | "table" | "change" | "point" | "entry" | "note"; db?: string; table?: string; id?: string; index?: number; text?: string }
+
+/** What stands in the window, line by line, as the cursor goes through it. */
+export function leftItems(): Item[] {
+  const all: Item[] = [];
+  const dbs = state.start?.databases ?? [];
+  if (state.left === "databases") {
+    // Those of the project first, and then those that the user has added.
+    dbs.sort((a, b) => Number(a.added) - Number(b.added));
+    for (const d of dbs) {
+      all.push({ kind: "db", db: d.name });
+      if (!state.open.has(d.name)) continue;
+      const tables = state.tables[d.name];
+      if (typeof tables === "string") all.push({ kind: "note", text: tables });
+      else if (!tables) all.push({ kind: "note", text: "Opening…" });
+      else if (!tables.length) all.push({ kind: "note", text: "There is no table in it" });
+      else for (const t of tables) all.push({ kind: "table", db: d.name, table: t.name });
+    }
+  }
+  if (state.left === "changes") {
+    for (const d of dbs.filter((d) => d.remembers)) {
+      const c = state.changes[d.name];
+      if (typeof c === "object") for (const t of c.tables) all.push({ kind: "change", db: d.name, table: t.table });
+      for (const p of d.checkpoints) all.push({ kind: "point", db: d.name, id: p.id });
+    }
+  }
+  if (state.left === "record") state.record.forEach((_, i) => all.push({ kind: "entry", index: i }));
+  return all;
+}
+
+/** What the user means now: what is marked at the left while the keys go there, and otherwise what the open tab is about. */
+export function meant(): { db: string; table?: string } | null {
+  const items = leftItems(), marked = items[Math.min(state.cursor[state.left], items.length - 1)];
+  const left = marked?.db ? { db: marked.db, table: marked.table } : null;
+  if (left && state.shown && state.focus === "left") return left;
+  const t = tab();
+  if ("db" in t) return { db: t.db, table: "table" in t ? t.table : undefined };
+  if (left) return left;
+  // Never one of several, because then it would be a guess.
+  const all = state.start?.databases ?? [];
+  return all.length === 1 ? { db: all[0]!.name } : null;
+}
+export const current = (): string | null => meant()?.db ?? null;
+/** The database whose news are heard: that of the open tab, or the first that is remembered. */
+function onScreen(): string | null {
   const t = tab();
   if ("db" in t) return t.db;
-  const first = state.start?.databases.find((d) => d.remembers);
-  return first?.name ?? null;
+  return state.start?.databases.find((d) => d.remembers)?.name ?? null;
 }
 export function tell(text: string) {
   state.told = text;
@@ -109,7 +151,7 @@ export async function refreshStart() {
 let heard: string | null | undefined;
 /** Hears about the database that is on the screen. */
 export function hear() {
-  const now = current();
+  const now = onScreen();
   if (now === heard) return;
   heard = now;
   listen(now, (what) => {
@@ -127,7 +169,7 @@ async function changed(name: string) {
   await loadChanges(name);
   await new Promise((go) => setTimeout(go, Math.max(300, 3 * (Date.now() - start))));
   looking = false;
-  if (missed) { missed = false; if (current() === name) void changed(name); }
+  if (missed) { missed = false; if (onScreen() === name) void changed(name); }
 }
 
 export async function loadRecord() {
@@ -282,7 +324,7 @@ export async function reload(t: TableTab) {
 let questions = 0;
 export function newQuestion(text = "") {
   const name = current();
-  if (!name) return tell("There is no database that can be asked");
+  if (!name) return tell("Choose a database at the left first");
   if (!Array.isArray(state.tables[name])) void loadTables(name);
   openTab({ kind: "question", db: name, number: ++questions, text, answer: null, why: "", busy: false, row: 0 });
 }
@@ -313,23 +355,26 @@ const plural = (n: number, one: string) => `${n.toLocaleString("en")} ${one}${n 
 /** Asks before rolling back: one row, a table or everything. */
 export function askRollBack(what: "row" | "table" | "everything") {
   const t = tab();
-  const name = current();
-  const c = name ? state.changes[name] : undefined;
-  if (!name || typeof c !== "object") return tell("There is nothing to roll back");
-  const table = "table" in t ? t.table : c.tables[state.cursor.changes]?.table;
+  // A row can only be marked in the open tab.
+  const where = what === "row" && "table" in t ? { db: t.db, table: t.table } : meant();
+  if (!where) return tell("Choose a database at the left first");
+  const { db: name, table } = where;
+  const c = state.changes[name];
+  if (typeof c !== "object") return tell(`There is nothing to roll back in ${name}`);
+  if (what === "everything" && !c.tables.length && !c.others.length) return tell(`Nothing has changed in ${name} since the checkpoint`);
   const one = c.tables.find((x) => x.table === table);
   let keys: Value[][] | undefined;
   const points: string[] = [];
   let title = `Roll back everything in ${name} to ${time(c.since.taken)}?`;
   if (what !== "everything") {
     if (!one) return tell("Nothing has changed in this table");
-    title = `Roll back ${one.table} to ${time(c.since.taken)}?`;
+    title = `Roll back ${one.table} in ${name} to ${time(c.since.taken)}?`;
     if (what === "row") {
       const row = currentChange();
       if (!row) return tell("This row hasn't changed");
       if (!one.key.length) return tell("This table has no key, so it can only be rolled back as a whole");
       keys = [row.key];
-      title = `Roll back this row of ${one.table} to ${time(c.since.taken)}?`;
+      title = `Roll back this row of ${one.table} in ${name} to ${time(c.since.taken)}?`;
       points.push(!row.before ? "Removes the row, because it is new." : !row.now ? "Puts the row back." : "Puts the old values back.");
     }
   }
@@ -357,7 +402,7 @@ export function askRollBack(what: "row" | "table" | "everything") {
       await ask("rollback", { database: name, since: c.since.id, seen: (await seenOf(name, c, what === "everything" ? undefined : table)), ...(what === "everything" ? {} : { table }), ...(keys ? { keys } : {}) });
       await Promise.all([refreshStart(), loadChanges(name), loadTables(name)]);
       for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
-      tell("Rolled back");
+      tell(`Rolled back in ${name}`);
     },
   };
   draw();

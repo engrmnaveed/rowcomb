@@ -1,36 +1,6 @@
 // The window at the left: databases, changes or the record.
 import type { Db } from "./api";
-import { changesOf, draw, loadChanges, loadTables, openTab, openTable, state, time, type Tab } from "./state";
-
-export interface Item { kind: "db" | "table" | "change" | "point" | "entry" | "note"; db?: string; table?: string; id?: string; index?: number; text?: string }
-
-/** What stands in the window, line by line, as the cursor goes through it. */
-export function leftItems(): Item[] {
-  const all: Item[] = [];
-  const dbs = state.start?.databases ?? [];
-  if (state.left === "databases") {
-    // Those of the project first, and then those that the user has added.
-    dbs.sort((a, b) => Number(a.added) - Number(b.added));
-    for (const d of dbs) {
-      all.push({ kind: "db", db: d.name });
-      if (!state.open.has(d.name)) continue;
-      const tables = state.tables[d.name];
-      if (typeof tables === "string") all.push({ kind: "note", text: tables });
-      else if (!tables) all.push({ kind: "note", text: "Opening…" });
-      else if (!tables.length) all.push({ kind: "note", text: "There is no table in it" });
-      else for (const t of tables) all.push({ kind: "table", db: d.name, table: t.name });
-    }
-  }
-  if (state.left === "changes") {
-    for (const d of dbs.filter((d) => d.remembers)) {
-      const c = state.changes[d.name];
-      if (typeof c === "object") for (const t of c.tables) all.push({ kind: "change", db: d.name, table: t.table });
-      for (const p of d.checkpoints) all.push({ kind: "point", db: d.name, id: p.id });
-    }
-  }
-  if (state.left === "record") state.record.forEach((_, i) => all.push({ kind: "entry", index: i }));
-  return all;
-}
+import { changesOf, draw, leftItems, loadChanges, loadTables, openTab, openTable, state, time, type Item, type Tab } from "./state";
 
 export function openItem(i: Item | undefined) {
   if (!i) return;

@@ -91,6 +91,8 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Filter, sort, refresh, while in a table | **/, S, R** |
 | Step out | **Esc** |
 
+**With several databases,** a key acts on what is marked: at the left while you are there, and otherwise in the open tab. The question before a roll back always names the database. If nothing is marked, Rowcomb asks you to choose and never takes the first one.
+
 **Every key has a second way.** Navigation mode, the menu and Find Action reach every action, so a key that a browser or a pane keeps for itself is never the only one. The keymap is data, and each place can have its own.
 
 ## Pictures and examples

@@ -1,10 +1,10 @@
 // Every action with its key. This is data, so another place can bring other keys, and each action can be found without one.
 import {
-  askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, load, loadChanges, newQuestion, openTab, openTable, refreshStart, reload, review, reviewTable,
-  runQuestion, state, stricter, tab, takeCheckpoint, tell, type Window3,
+  askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, leftItems, load, loadChanges, meant, newQuestion,
+  openTab, openTable, refreshStart, reload, review, reviewTable, runQuestion, state, stricter, tab, takeCheckpoint, tell,
+  type Window3,
 } from "./state";
 import { canAdd, canChange, dropEdits, hasPending, mayChange, openForm, removeRow, runChange, setCell, startTyping, takeBack, write } from "./edit";
-import { leftItems } from "./left";
 
 export interface Action {
   name: string;
@@ -141,7 +141,7 @@ export const actions: Action[] = [
   { name: "One or Two Columns", key: "U", letter: "U", menu: "Changes", when: inChanges, run: () => { const t = tab(); if (t.kind === "changes") { t.wide = !t.shown; draw(); } } },
   { name: "Open the Table", key: "F4", letter: "T", menu: "Changes", when: () => inChanges() || tab().kind === "structure", run: () => { const t = tab(); if ("table" in t) void openTable(t.db, t.table); } },
   { name: "Roll Back This Row", key: "Ctrl+Alt+Z", letter: "Z", menu: "Changes", when: () => !!currentChange(), run: () => askRollBack("row") },
-  { name: "Roll Back This Table", key: "Ctrl+Alt+T", letter: "Y", menu: "Changes", when: () => { const t = tab(); return "table" in t && !!changesOf(t.db, t.table); }, run: () => askRollBack("table") },
+  { name: "Roll Back This Table", key: "Ctrl+Alt+T", letter: "Y", menu: "Changes", when: () => { const m = meant(); return !!m?.table && !!changesOf(m.db, m.table); }, run: () => askRollBack("table") },
   { name: "Roll Back Everything", key: "Shift+Ctrl+Alt+Z", letter: "X", menu: "Changes", when: remembers, run: () => askRollBack("everything") },
   { name: "Remember This State", key: "Ctrl+Alt+S", letter: "M", menu: "Changes", when: remembers, run: () => void takeCheckpoint() },
 
