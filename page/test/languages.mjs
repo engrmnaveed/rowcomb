@@ -16,6 +16,16 @@ await build({ stdin: { contents: 'export { languages } from "./src/lang"; export
 Object.assign(globalThis, { location: { hash: "", pathname: "/" }, history: { replaceState() {} }, sessionStorage: { getItem: () => null, setItem() {} }, document: { documentElement: { dataset: {} } }, addEventListener() {}, innerWidth: 1200 });
 const { languages, written, state } = await import(pathToFileURL(join(dir, "page.mjs")));
 
+/** Also when somebody stops this test, so that no server stays behind. */
+let tidied = false;
+function tidy() {
+  if (tidied) return;
+  tidied = true;
+  for (const s of servers) s.kill();
+  for (const b of boxes) try { docker("rm", "-f", b); } catch { /* It is gone already. */ }
+  rmSync(dir, { recursive: true, force: true });
+}
+for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { tidy(); process.exit(1); });
 const docker = (...a) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const into = (box, command, input) => execFileSync("docker", ["exec", "-i", box, ...command], { encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
 async function server(name, image, port, more, ready) {
@@ -169,7 +179,5 @@ try {
   if (failed.length) process.exitCode = 1;
   else console.log("What the page writes is what each database understands");
 } finally {
-  for (const s of servers) s.kill();
-  for (const b of boxes) try { docker("rm", "-f", b); } catch { /* It is gone already. */ }
-  rmSync(dir, { recursive: true, force: true });
+  tidy();
 }
