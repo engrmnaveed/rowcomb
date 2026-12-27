@@ -73,7 +73,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 ## The table
 
 - **The filter takes the database's own language:** `kilos > 5 and picker = 2`, `{kind: "Apple"}`, or `cache:*` for the keys of Redis. While you type, it offers columns, and values that are often in them. [It can only read](decisions.md#16-a-filter-is-written-in-the-databases-own-language), like a question. Beside it, a second field finds a text in any column
-- **The right mouse button** opens a menu on a cell, a header, a table, a database and a tab. On a value it writes the filter for you, opens the row that a link points to, or the rows that point here. Each line shows its key, and **Shift+F10** opens the same menu without a mouse
+- **The right mouse button** opens a menu on a cell, a header, a table, a database, a tab, a changed row and a checkpoint. On a value it writes the filter for you, opens the row that a link points to, or the rows that point here. Each line shows its key, and **Shift+F10** opens the same menu without a mouse
 - **Columns:** drag an edge to resize, double-click it to fit, drag a header to move the column. The menu hides a column, or holds it in place while the others scroll
 - **Selecting:** drag over cells, or over the numbers at the left for whole rows. At the bottom right stand how many, their sum and their average. **Ctrl+C** copies them for a table program, and the menu as CSV, JSON, Markdown or SQL
 - **Saving** writes every row that the filter shows to a file, up to 100,000

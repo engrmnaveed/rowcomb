@@ -124,6 +124,27 @@ async function use(browser, width) {
   await page.locator(".kinds .n").click();
   did("a button at each row, and the same with keys");
 
+  // The menu of a row, with the mouse and with the key. It is about the row under it, or about all that are ticked if that is one of them.
+  const say = () => page.locator(".menu .what").allInnerTexts();
+  await page.getByRole("button", { name: "None", exact: true }).click();
+  await (await row(7)).locator(".cell").nth(3).click({ button: "right" });
+  await is("what it offers", async () => (await say()).slice(0, 5), ["Roll back this row…", "Reviewed", "Tick it", "Copy the value as it was", "Copy the value as it is"]);
+  await page.locator(".menu .what", { hasText: "Roll back this row…" }).click();
+  await is("the row under the mouse", () => page.locator(".edits tbody td").allInnerTexts(), ["7", "height", "0.0", "3.5"]);
+  await press("Escape");
+  await (await row(5)).locator("input").click();
+  await (await row(7)).locator("input").click();
+  await (await row(5)).locator(".cell").nth(1).click({ button: "right" });
+  await is("both ticked rows", async () => (await say())[0], "Roll back these 2 rows…");
+  await press("Escape");
+  await (await row(5)).locator("input").click();
+  await (await row(7)).locator("input").click();
+  await press("Shift+F10");
+  await is("the row with the cursor", async () => (await say())[0], "Roll back this row…");
+  await press("Escape");
+  assert.equal(wrong(), "5,7,50,51,52", "looking at a menu changes nothing");
+  did("the menu of a change");
+
   // A selection in the table itself.
   await press("ControlOrMeta+k");
   await until("the search", async () => (await page.locator(".actions").innerText()).includes("trees"));

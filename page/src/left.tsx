@@ -5,7 +5,7 @@ import { tableOf } from "./edit";
 import { dragEdge } from "./grid";
 import { look } from "./look";
 import { openMenu } from "./menu";
-import { databaseMenu, tableEntries } from "./menus";
+import { checkpointMenu, databaseMenu, tableEntries } from "./menus";
 import { askRollBack, changesOf, draw, keepTabs, leftItems, loadChanges, loadTables, openTab, openTable, state, tab, takeCheckpoint, time, type Item, type Tab } from "./state";
 
 export function openItem(i: Item | undefined) {
@@ -54,7 +54,7 @@ export function Left() {
   const props = (i: Item) => {
     const n = items.indexOf(i);
     return { role: "treeitem" as const, id: `item-${n}`, "aria-selected": n === at, "data-n": n, onClick: () => { state.cursor[state.left] = n; state.focus = "left"; openItem(i); },
-      onContextMenu: (e: MouseEvent) => { e.preventDefault(); state.cursor[state.left] = n; state.focus = "left"; if (i.db) openMenu(e.clientX, e.clientY, i.table ? tableEntries(i.db, i.table) : databaseMenu(i.db)); } };
+      onContextMenu: (e: MouseEvent) => { e.preventDefault(); state.cursor[state.left] = n; state.focus = "left"; if (i.db) openMenu(e.clientX, e.clientY, i.kind === "point" ? checkpointMenu(i.db, i.id!) : i.table ? tableEntries(i.db, i.table) : databaseMenu(i.db)); } };
   };
   const cls = (i: Item, level: string) => `${level}${items.indexOf(i) === at ? (state.focus === "left" ? " sel" : " sel dim") : ""}`;
   const dbs = state.start?.databases ?? [];

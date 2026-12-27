@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 import { Count, eventName } from "./left";
 import { keep, look } from "./look";
 import { openMenu } from "./menu";
-import { checkpointMenu, keyOfAction, tableEntries } from "./menus";
+import { changeMenu, checkpointMenu, keyOfAction, tableEntries } from "./menus";
 import { Button, Tool } from "./small";
 import { askRollBack, changesOf, compareSince, db, draw, openTab, review, shownChanges, state, takeCheckpoint, ticked, time, type Tab } from "./state";
 
@@ -123,7 +123,8 @@ function Comparison({ t, c, rows, columns, wide, since }: { t: ChangesTab_; c: T
   const line = (r: Change, i: number, side: "before" | "now" | "both") => {
     const there = side === "both" ? true : r[side] !== null, first = side !== "now", at = i === t.row, on = !!t.ticks?.includes(r.id), kind = kindOf(r);
     return (
-      <div role="row" aria-selected={at} class={`row flow ${there ? cls[kind] : "empty"}${at ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${r.reviewed ? " seen" : ""}`} key={r.id} onMouseDown={() => { t.row = i; state.focus = "middle"; draw(); }}>
+      <div role="row" aria-selected={at} class={`row flow ${there ? cls[kind] : "empty"}${at ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${r.reviewed ? " seen" : ""}`} key={r.id} onMouseDown={() => { t.row = i; state.focus = "middle"; draw(); }}
+        onContextMenu={(e) => { e.preventDefault(); t.row = i; openMenu(e.clientX, e.clientY, changeMenu(t, r, (e.target as Element).closest<HTMLElement>("[data-column]")?.dataset.column)); }}>
         <div class="mark">
           {first && may && <input type="checkbox" tabIndex={-1} checked={on} aria-label="Tick this row" title="Tick this row. With Shift, all in between" onClick={(e) => tick(i, e.shiftKey)} />}
           <b>{there ? sign[kind] : ""}</b>
@@ -131,7 +132,7 @@ function Comparison({ t, c, rows, columns, wide, since }: { t: ChangesTab_; c: T
         </div>
         {columns.map((k, m) => {
           const d = differs(r, k), one = side === "before" ? r.before?.[k] : side === "now" ? r.now?.[k] : (r.now ?? r.before)?.[k];
-          return <div role="gridcell" class={`cell${m === 0 ? " first" : ""}${numbers[k] ? " num" : ""}${there && one == null ? " null" : ""}${d ? (side === "before" ? " was" : " now") : ""}`} style={{ width: size(k, side) }} title={there && one && one.length > 40 ? one.slice(0, 1000) : undefined} key={k}>{!there ? "" : side === "both" && d ? <><s>{plain(r.before![k])}</s> <b>{plain(one)}</b></> : plain(one)}</div>;
+          return <div role="gridcell" data-column={c.columns[k]} class={`cell${m === 0 ? " first" : ""}${numbers[k] ? " num" : ""}${there && one == null ? " null" : ""}${d ? (side === "before" ? " was" : " now") : ""}`} style={{ width: size(k, side) }} title={there && one && one.length > 40 ? one.slice(0, 1000) : undefined} key={k}>{!there ? "" : side === "both" && d ? <><s>{plain(r.before![k])}</s> <b>{plain(one)}</b></> : plain(one)}</div>;
         })}
         {side !== "before" && <button class="cell seen" tabIndex={-1} onClick={(e) => { e.stopPropagation(); t.row = i; void review([r]); }}>{r.reviewed ? "✓ reviewed" : <span class="offerseen">mark as reviewed</span>}</button>}
       </div>

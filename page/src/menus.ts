@@ -1,13 +1,13 @@
 // What stands in each menu. Everything that has a key shows it, so that the menus teach the keys.
-import type { Table } from "./api";
-import { canAdd, canChange, setCell, tableOf } from "./edit";
+import type { Change, Table } from "./api";
+import { canAdd, canChange, mayChange, setCell, tableOf } from "./edit";
 import { moveColumn, setWidth } from "./grid";
 import { actions } from "./keys";
 import { languageOf, tableName } from "./lang";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
-import { apply, askRollBack, closeTabs, compareSince, db, draw, loadChanges, loadTables, meantChanges, newQuestion, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
+import { apply, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadChanges, loadTables, meantChanges, newQuestion, review, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -149,6 +149,22 @@ export function databaseMenu(name: string): Entry[] {
     "-",
     { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
     { name: "Copy its address, without the password", run: () => void copyText(d?.address ?? "", "The address") },
+  ];
+}
+/** What can be done with one row of a comparison, or with all that are ticked if it is one of them. `column` is the one under the mouse. */
+export function changeMenu(t: Extract<Tab, { kind: "changes" }>, r: Change, column?: string): Entry[] {
+  const c = changesOf(t.db, t.table), marked = ticked(t), some = marked.some((x) => x.id === r.id) ? marked : [r], n = some.length, l = languageOf(t.db);
+  const i = column === undefined || !c ? -1 : c.columns.indexOf(column), was = r.before?.[i], is = r.now?.[i], kind = (k: string) => tableOf(t.db, t.table)?.columns.find((x) => x.name === k)?.kind ?? "";
+  return [
+    mayChange(t.db) && !!c?.key.length && { name: n > 1 ? `Roll back these ${n} rows…` : "Roll back this row…", icon: "undo", key: keyOfAction("Roll Back This Row"), strong: true, run: () => askRollBack("row", { db: t.db, table: t.table, rows: some }) },
+    act("Mark as Reviewed", { name: some.every((x) => x.reviewed) ? "Not reviewed" : "Reviewed", icon: "check", run: () => void review(some) }),
+    act("Tick This Row", { name: t.ticks?.includes(r.id) ? "Take the tick away" : "Tick it" }),
+    "-",
+    was != null && { name: "Copy the value as it was", icon: "copy", run: () => void copyText(was, "The old value") },
+    is != null && is !== was && { name: "Copy the value as it is", icon: was == null ? "copy" : undefined, run: () => void copyText(is, "The new value") },
+    "-",
+    !!r.now && !!c?.key.length && { name: "Show it in the table", icon: "table", run: () => void openFiltered(t.db, t.table, c.key.reduce((f, k, j) => l.and(f, l.is(k, r.key[j] ?? null, kind(k))), "")) },
+    act("Only What Differs", { checked: !!look.onlyDifferent }),
   ];
 }
 export function checkpointMenu(name: string, id: string): Entry[] {
