@@ -1,18 +1,41 @@
 # Releasing
 
-*December 27, 2026. 0.1.0 is the first version that goes out.*
+*December 27, 2026. 0.1.0 was the first version that went out.*
+
+## How people get it
+
+One short command: with curl or wget on macOS and every Linux, and with PowerShell on Windows. The parts behind it:
+
+| Part | Where it is |
+|---|---|
+| Short address, `16xlabs.com/rowcomb` | A redirect on the 16xLabs server, to `https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.sh` |
+| Short address for Windows, `16xlabs.com/rowcomb.ps1` | The same kind of redirect, to `https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.ps1` |
+| Installers | [`install.sh`](../install.sh) and [`install.ps1`](../install.ps1), published with every release |
+| Programs | Six per release: macOS, Linux and Windows, each for Intel or AMD and for ARM |
+
+The redirects always lead to the latest release, so they never need changing. **Check them before you share a command.** The site answers unknown addresses with its home page, and a shell can't run that. This must show `#!/bin/sh`:
+
+```bash
+curl -fsSL https://16xlabs.com/rowcomb | head -1
+```
+
+And this must show `# Installs Rowcomb on Windows`:
+
+```bash
+curl -fsSL https://16xlabs.com/rowcomb.ps1 | head -1
+```
 
 ## What happens by itself
 
-`.github/workflows/packages.yml` builds a package for each system, installs it on fresh machines, and tries it: macOS for Intel, Windows, and Linux on Ubuntu, Ubuntu for ARM, Alpine and Debian 11. It runs for every pull request that touches the packages, and when somebody starts it by hand. For a tag it also makes a draft of a release.
+`.github/workflows/packages.yml` builds the six packages. Then it installs, updates, uses and removes each on fresh machines, in the way that people do it. It runs for every pull request that touches the packages, and when somebody starts it by hand. For a tag it also makes a draft of a release.
 
-| Package | Built on | Tried on a fresh machine |
-|---|---|---|
-| `x86_64-unknown-linux-musl` | Ubuntu | Yes, on Ubuntu, Alpine and Debian 11 |
-| `aarch64-unknown-linux-musl` | Ubuntu for ARM | Yes |
-| `x86_64-apple-darwin` | macOS for Intel | Yes |
-| `aarch64-apple-darwin` | macOS for Intel | No. GitHub is short of these Macs, so the maintainer tries it on theirs |
-| `x86_64-pc-windows-msvc` | Windows | Yes |
+| Package | Tried on |
+|---|---|
+| Linux for Intel or AMD | Debian 11, 12 and 13, Ubuntu 24.04 and 26.04, Fedora, Alpine and Arch |
+| Linux for ARM | Debian 13 |
+| macOS for Intel | macOS 15 |
+| macOS for Apple's processor | Not by GitHub, which is short of these Macs. The maintainer runs `scripts/serve.sh` and `scripts/check-install.sh` on theirs |
+| Windows for Intel or AMD, and for ARM | Windows PowerShell, PowerShell 7 and Command Prompt |
 
 ## What the maintainer does before
 

@@ -13,9 +13,9 @@ workspace = true
 
 [dependencies]
 rpassword = "8.0.0"
-rowcomb-serve = { version = "0.1.0", path = "../rowcomb-serve" }
+rowcomb-serve = { version = "0.1.1", path = "../rowcomb-serve" }
 serde_json = "1.0.157"
-rowcomb-app = { version = "0.1.0", path = "../rowcomb-app" }
+rowcomb-app = { version = "0.1.1", path = "../rowcomb-app" }
 
 # Hears one key without Enter. The parts for events are only needed on Windows.
 [target.'cfg(unix)'.dependencies]

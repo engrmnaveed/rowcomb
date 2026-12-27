@@ -17,9 +17,11 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
+| `rowcomb stop` | Ends the servers of all pages, once nothing is in work any more | The same |
+| `rowcomb plugin add [agent]` | Adds the plugin to the coding agents on this computer, with their own command | The same |
 | `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
-**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb rollback` and `rowcomb forget`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
+**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
 
 ### What every answer keeps to
 
