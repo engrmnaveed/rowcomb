@@ -162,7 +162,7 @@ impl App {
         };
         db.describe(&mut all)?;
         drop(db);
-        let one = |t: &Table| json!({"name": t.shown(), "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
+        let one = |t: &Table| json!({"name": t.shown(), "schema": t.schema, "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
         let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
         let text = if table.is_some() {
             let t = &all[0];
@@ -261,6 +261,9 @@ impl App {
 
 fn answer(d: &Database, r: Rows, more: Value) -> Answer {
     let mut json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "columns": r.columns, "kinds": r.kinds, "rows": r.rows, "more": r.more, "note": NOTE});
+    if r.cut {
+        json["cut"] = json!(true);
+    }
     if let (Some(j), Some(m)) = (json.as_object_mut(), more.as_object()) {
         j.extend(m.clone());
     }
@@ -280,7 +283,7 @@ pub(crate) fn grid(r: &Rows) -> String {
     // A table without a key carries the place of each row at its end, which is for programs.
     all.extend(r.rows.iter().map(|row| row.iter().take(r.columns.len()).map(short).collect()));
     let end = if r.more { "\nThere are more rows" } else { "" };
-    columns(&all) + end
+    columns(&all) + end + if r.cut { "\nOf very long values, only the beginning was read" } else { "" }
 }
 
 /// Bytes in words.

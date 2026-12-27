@@ -95,7 +95,7 @@ The first page did everything with keys, like a terminal. A page can do more, an
 | Piece | Proof |
 |---|---|
 | **P.1** (done) The table: filters in the database's language, menus with the right mouse button, columns that can be resized, moved, held and hidden, selecting, copying and saving, links to other tables, and everything still there after a reload | [A test](../page/test/mouse.mjs) uses all of it with the mouse, 600 and 1440 pixels wide |
-| **P.2** (next) Finding your way and asking: one search for tables and actions, a light theme to choose, questions with colours and a memory | The same |
+| **P.2** (done) Finding your way and asking: one search for tables and actions, a light look to choose, questions with colours and a memory | [Another test](../page/test/asking.mjs), and [one](../page/test/languages.mjs) that asks each database whether it understands what the page writes |
 | **P.3** (next) What changed: an overview, rolling back a row where it stands, and what will be written as a table | The same |
 
 ## MongoDB, from step 8

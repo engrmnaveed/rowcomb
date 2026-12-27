@@ -8,9 +8,9 @@ export interface Db {
 }
 export interface Column { name: string; kind: string; nullable: boolean; default: string | null; generated: boolean }
 export interface Table {
-  name: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number; too_large: boolean;
+  name: string; /** Empty where there are none. */ schema: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number; too_large: boolean;
 }
-export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; key?: string[]; milliseconds?: number }
+export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; /** Of a very long value, only the beginning is here. */ cut?: boolean; key?: string[]; milliseconds?: number }
 export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
 export interface TableChanges {
   table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean;
@@ -48,6 +48,8 @@ let news: EventSource | null = null;
 export function listen(database: string | null, heard: (what: "record" | "changed") => void) {
   news?.close();
   news = new EventSource(`/api/news?page=${secret}${database ? `&db=${encodeURIComponent(database)}` : ""}`);
+  // Nobody listened a moment ago, neither before the first time nor while the connection was gone.
+  news.addEventListener("open", () => { heard("record"); heard("changed"); });
   news.addEventListener("record", () => heard("record"));
   news.addEventListener("changed", () => heard("changed"));
 }

@@ -142,7 +142,7 @@ async function use(browser, width) {
   await is("copied", board, "1.0\t3\n1.5\t4\n2.0\t5");
   await cell(2, 1).click({ button: "right" });
   await choose("Copy as", /^JSON$/);
-  await is("as JSON", async () => JSON.parse(await board()), [{ kilos: "1.0", tree: 3 }, { kilos: 1.5, tree: 4 }, { kilos: "2.0", tree: 5 }]);
+  await is("as JSON", async () => JSON.parse(await board()), [{ kilos: 1, tree: 3 }, { kilos: 1.5, tree: 4 }, { kilos: 2, tree: 5 }]);
   await page.locator('.lines [data-r="3"] .mark').click();
   await page.locator('.lines [data-r="4"] .mark').click({ modifiers: ["Shift"] });
   await is("whole rows", async () => (await standing()).split(" · ")[0], "2 rows");

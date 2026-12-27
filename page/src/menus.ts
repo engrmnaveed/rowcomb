@@ -3,10 +3,10 @@ import type { Table } from "./api";
 import { canAdd, canChange, setCell, tableOf } from "./edit";
 import { moveColumn, setWidth } from "./grid";
 import { actions } from "./keys";
-import { languageOf } from "./lang";
+import { languageOf, tableName } from "./lang";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
-import { copy, copyText, heldIn, lookId, range, save, several, shown, type Source } from "./select";
+import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
 import { apply, askRollBack, closeTabs, currentChange, db, draw, loadTables, newQuestion, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
@@ -26,7 +26,7 @@ const short = (v: string) => (v.length > 24 ? `${v.slice(0, 24)}…` : v);
 export function headerMenu(t: TableTab | null, g: GridState, s: Source, i: number): Entry[] {
   const name = g.columns[i]!, l = lookId(s) ? columnsLook(lookId(s)!) : g.own, held = heldIn(g, s).has(name), all = shown(g, s), n = all.indexOf(i), lang = languageOf(s.db);
   const redis = db(s.db)?.kind === "redis";
-  const hide = () => { l.hidden = [...(l.hidden ?? []), name]; if (g.column === i) g.column = all[n + 1] ?? all[n - 1] ?? i; keep(); draw(); };
+  const hide = () => { l.hidden = [...(l.hidden ?? []), name]; if (g.column === i) g.column = all[n + 1] ?? all[n - 1] ?? i; within(g, s); keep(); draw(); };
   return [
     { name: "Sort up", icon: "up", checked: g.sort === name && !g.down, run: () => void sortBy(t, g, name) },
     { name: "Sort down", icon: "down", checked: g.sort === name && g.down, run: () => void sortBy(t, g, name, true) },
@@ -49,7 +49,7 @@ export function headerMenu(t: TableTab | null, g: GridState, s: Source, i: numbe
 /** Which columns are shown, and the way back to how it was. */
 export function columnsMenu(g: GridState, s: Source, open = false): Entry[] {
   const l = lookId(s) ? columnsLook(lookId(s)!) : g.own, hidden = new Set(l.hidden);
-  const each = g.columns.map((c): Item => ({ name: c, checked: !hidden.has(c), run: () => { l.hidden = hidden.has(c) ? [...hidden].filter((x) => x !== c) : [...hidden, c]; if (l.hidden.length === g.columns.length) l.hidden = []; keep(); draw(); } }));
+  const each = g.columns.map((c): Item => ({ name: c, checked: !hidden.has(c), run: () => { l.hidden = hidden.has(c) ? [...hidden].filter((x) => x !== c) : [...hidden, c]; if (l.hidden.length === g.columns.length) l.hidden = []; within(g, s); keep(); draw(); } }));
   return [
     ...(open ? [...each, "-" as const, hidden.size > 0 && { name: "Show all", run: () => { l.hidden = []; keep(); draw(); } }] : [{ name: hidden.size ? `Columns, ${hidden.size} hidden` : "Columns", icon: "columns" as const, items: each }]),
     Object.keys(l).length > 0 && { name: "Arrange columns as they were", icon: "undo", run: () => { delete l.hidden; delete l.order; delete l.widths; delete l.pinned; keep(); draw(); } },
@@ -76,9 +76,9 @@ export function cellMenu(t: TableTab | null, g: GridState, s: Source): Entry[] {
     { name: many ? `Copy ${r.whole ? "rows" : "values"}` : "Copy", key: mac ? "⌘C" : "Ctrl+C", icon: "copy", run: () => copy(g, s, "text") },
     { name: "Copy as", items: forms(g, s) },
     "-",
-    canFilter && { name: `Only with ${shownValue}`, icon: "filter", run: only(l.is(name, v, kind)) },
-    canFilter && !redis && { name: `Without ${shownValue}`, run: only(l.isNot(name, v, kind)) },
-    canFilter && !redis && v !== null && { name: "Greater or smaller", items: ([[">", "Greater"], [">=", "Greater or the same"], ["<", "Smaller"], ["<=", "Smaller or the same"]] as const).map(([sign, what]) => ({ name: `${what}: ${sign} ${short(v)}`, run: only(l.than(name, sign, v, kind)) })) },
+    canFilter && !!l.is(name, v, kind) && { name: `Only with ${shownValue}`, icon: "filter", run: only(l.is(name, v, kind)) },
+    canFilter && !!l.isNot(name, v, kind) && { name: `Without ${shownValue}`, run: only(l.isNot(name, v, kind)) },
+    canFilter && v !== null && !!l.than(name, ">", v, kind) && { name: "Greater or smaller", items: ([[">", "Greater"], [">=", "Greater or the same"], ["<", "Smaller"], ["<=", "Smaller or the same"]] as const).map(([sign, what]) => ({ name: `${what}: ${sign} ${short(v)}`, run: only(l.than(name, sign, v, kind)) })) },
     ...links.map((link): Item => ({ name: `Show its row in ${link.to}`, icon: "link", run: () => followLink(t!, link) })),
     ...(t ? backLinks(t, row.map((x) => x ?? null), g) : []),
     "-",
@@ -123,8 +123,8 @@ export function tabMenu(i: number): Entry[] {
 }
 /** What can be done with a table, wherever it stands. */
 export function tableEntries(name: string, table: string): Entry[] {
-  const c = state.changes[name], changed = typeof c === "object" && c.tables.some((x) => x.table === table), l = languageOf(name), kind = db(name)?.kind;
-  const question = kind === "mongodb" ? `db.getCollection(${JSON.stringify(table)}).find({})` : kind === "redis" ? "" : `select * from ${table.split(".").map((p) => l.name(p)).join(".")}\nwhere `;
+  const c = state.changes[name], changed = typeof c === "object" && c.tables.some((x) => x.table === table), kind = db(name)?.kind;
+  const question = kind === "mongodb" ? `db.getCollection(${JSON.stringify(table)}).find({})` : kind === "redis" ? "" : `select * from ${tableName(name, table)}\nwhere `;
   return [
     { name: "Open", icon: "table", run: () => void openTable(name, table) },
     { name: "Structure", icon: "structure", run: () => { if (!Array.isArray(state.tables[name])) void loadTables(name); openTab({ kind: "structure", db: name, table }); } },

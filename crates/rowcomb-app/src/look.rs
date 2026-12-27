@@ -15,6 +15,27 @@ impl App {
     pub fn look(&self) -> Value {
         fs::read(self.look_file()).ok().and_then(|t| serde_json::from_slice(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
     }
+    /// Forgets the tabs, filters and questions of a database. They can hold somebody's name, and about production nothing like that is kept.
+    pub(crate) fn forget_look(&self, name: &str) -> Result<()> {
+        let mut look = self.look();
+        let before = look.clone();
+        for all in ["tabs", "open"] {
+            if let Some(all) = look[all].as_array_mut() {
+                all.retain(|t| t["db"] != name && t != name);
+            }
+        }
+        for all in ["filters", "asked"] {
+            if let Some(all) = look[all].as_object_mut() {
+                all.retain(|id, _| id.split('\n').next() != Some(name));
+            }
+        }
+        // Which tab was open is only a number, and that can mean another one now.
+        if look != before {
+            look["tab"] = json!(0);
+            self.keep_look(&look)?;
+        }
+        Ok(())
+    }
     /// Keeps it for the next time. It can hold a question with somebody's name in it, so nobody else may read the file.
     pub fn keep_look(&self, look: &Value) -> Result<()> {
         let text = look.to_string();
@@ -56,6 +77,17 @@ mod tests {
         one.keep_look(&json!({"left": 310})).unwrap();
         assert_eq!((one.look(), two.look()), (json!({"left": 310}), json!({})));
         assert!(one.keep_look(&json!([1])).is_err() && one.keep_look(&json!({"x": "a".repeat(MOST)})).is_err());
+        let kept = json!({"open": ["live", "dev"], "tab": 2, "tabs": [{"db": "live", "table": "people"}, {"db": "dev", "table": "trees"}],
+            "filters": {"live\npeople": ["name = 'Ann'"], "dev\ntrees": ["id > 5"]}, "asked": {"live": [{"text": "select 'Ann'"}], "dev": []}, "left": 5});
+        two.keep_look(&kept).unwrap();
+        two.forget_look("live").unwrap();
+        assert_eq!(
+            two.look(),
+            json!({"open": ["dev"], "tab": 0, "tabs": [{"db": "dev", "table": "trees"}], "filters": {"dev\ntrees": ["id > 5"]}, "asked": {"dev": []}, "left": 5})
+        );
+        fs::remove_file(two.look_file()).unwrap();
+        two.forget_look("live").unwrap();
+        assert!(!two.look_file().exists(), "nothing is written about nothing");
         let file = one.look_file();
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "nothing half written stays");
         #[cfg(unix)]

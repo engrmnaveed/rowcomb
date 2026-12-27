@@ -89,6 +89,9 @@ impl App {
         self.note("label", Some(&d.name), None, word);
         let reach = self.reach()?;
         let d = reach.databases.into_iter().find(|n| n.identity == d.identity).unwrap_or(d);
+        if d.is_production() {
+            self.forget_look(&d.name)?;
+        }
         let text = format!("{} is now: {}", d.name, d.label.map_or("no label, so it is treated as production", Label::word));
         Ok(Answer { json: json!({"version": VERSION, "database": describe(&d)}), text })
     }

@@ -2,7 +2,7 @@ import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Change, TableChanges, Value } from "./api";
 import { Details, Grid, plain, widths } from "./grid";
-import { canAdd, mayChange, openForm, pending, tableOf, writeForm } from "./edit";
+import { canAdd, mayChange, openForm, pending, settle, tableOf, writeForm } from "./edit";
 import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
@@ -15,7 +15,7 @@ import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, themeEntries } from "./menus";
 import { chosen, shown, unselect, type Source } from "./select";
-import { activate, begin, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
+import { activate, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
 
 function StartTab() {
   const dbs = state.start?.databases ?? [];
@@ -209,7 +209,7 @@ function Tabs() {
     <div class="tabs" role="tablist" ref={box} onWheel={(e) => { if (!e.deltaX) box.current!.scrollLeft += e.deltaY; }}>
       {state.tabs.map((t, i) => (
         <div role="tab" tabIndex={i === state.tab ? 0 : -1} aria-selected={i === state.tab} class={`${i === state.tab ? "on" : ""}${land === i ? " before" : ""}${land === state.tabs.length && i === land - 1 ? " after" : ""}`} key={`${t.kind} ${"db" in t ? t.db : ""} ${"table" in t ? t.table : ""} ${t.kind === "question" ? t.number : ""}`}
-          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onAuxClick={(e) => e.preventDefault()} onDblClick={() => { if (t.kind === "question" && t.text.trim()) actions.find((a) => a.name === "Keep This Question")!.run(); }} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tabMenu(i)); }}>
+          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onClick={(e) => { if (e.detail === 0) activate(i); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); activate(i); } }} onAuxClick={(e) => e.preventDefault()} onDblClick={() => { if (t.kind === "question" && t.text.trim()) actions.find((a) => a.name === "Keep This Question")!.run(); }} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tabMenu(i)); }}>
           <Icon name={signOf(t)} /><span>{nameOf(t)}</span>{many && "db" in t && <small>{t.db}</small>}{t.kind === "table" && pending(t.grid).length > 0 && <b class="honey" title="Not written yet">✎</b>}
           {t.kind !== "start" && <button class="only" tabIndex={-1} title={`Close (${keyOfAction("Close Tab")})`} aria-label={`Close ${nameOf(t)}`} onClick={() => closeTabs([t])}><Icon name="close" /></button>}
         </div>
@@ -433,17 +433,22 @@ addEventListener("keydown", (e) => {
     if (pressed === "Esc") { done(); back(); }
     return;
   }
+  // These fields know by themselves what Esc means in them.
+  if (pressed === "Esc" && e.target instanceof HTMLElement && e.target.closest(".where, .treefind")) return;
   // In a text field, only keys that can't be typed count.
-  const plainKey = pressed.length === 1 || ["Space", "Shift+Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Tab", "Shift+Tab", "Ctrl+Home", "Ctrl+End", "Delete", "Backspace", "Shift+Enter", "Ctrl+A", "Cmd+A", "Shift+Left", "Shift+Right", "Shift+Up", "Shift+Down", "Shift+Home", "Shift+End", "Shift+Alt+Left", "Shift+Alt+Right", "Shift+S"].includes(pressed) || (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1);
+  const plainKey = pressed.length === 1 || ["Space", "Shift+Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Tab", "Shift+Tab", "Ctrl+Home", "Ctrl+End", "Delete", "Backspace", "Shift+Enter", "Ctrl+A", "Cmd+A", "Shift+Left", "Shift+Right", "Shift+Up", "Shift+Down", "Shift+Home", "Shift+End", "Shift+Alt+Left", "Shift+Alt+Right"].includes(pressed) || (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1);
   if (typing && plainKey) return;
   // A button that the user has reached with the keyboard is pressed with these.
-  if (e.target instanceof HTMLButtonElement && ["Enter", "Space"].includes(pressed)) return;
+  if (e.target instanceof HTMLElement && e.target.closest("button, [role=tab]") && ["Enter", "Space"].includes(pressed)) return;
   const a = find(pressed);
   // In the window at the left, Enter opens the line, and Space marks nothing.
   if (a && !(state.focus === "left" && ["Enter", "Space"].includes(pressed))) {
     done();
-    if (pressed === "Esc" && typing) (e.target as HTMLElement).blur();
-    return a.run();
+    // What is being typed in a cell counts, unless somebody steps out of it.
+    if (pressed !== "Esc") settle();
+    a.run();
+    if (pressed === "Esc" && typing && document.activeElement === e.target) (e.target as HTMLElement).blur();
+    return;
   }
   if (!typing && move(pressed)) done();
 }, true);
@@ -453,6 +458,7 @@ addEventListener("resize", measure);
 const root = document.getElementById("page")!;
 onDraw(() => {
   render(<App />, root);
+  catchUp();
   // The keys go where the mark is, and not into a field that is still open in the middle.
   const at = document.activeElement;
   if (state.focus === "left" && !state.overlay && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) && !at.closest(".tool")) at.blur();

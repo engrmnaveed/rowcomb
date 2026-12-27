@@ -50,9 +50,7 @@ fn shows(db: &mut dyn Driver, t: &Table, filter: &str, n: usize) {
     assert_eq!(some.len(), n, "{filter}");
     let mut rest = everything.iter();
     assert!(some.iter().all(|r| rest.any(|e| e == r)), "{filter} shows other cells or another order: {some:?}\n{everything:?}");
-    if t.kind != "view" {
-        assert_eq!(cells(db, t, &Window { back: true, ..w.clone() }).unwrap(), some, "{filter}, from the end");
-    }
+    assert_eq!(cells(db, t, &Window { back: true, ..w.clone() }).unwrap(), some, "{filter}, from the end");
     assert_eq!(db.matching(t, &w).unwrap(), n as u64, "{filter}, counted");
 }
 /// The ways in which a statement could get out of a filter. Some of them are fine, but none may change anything.
@@ -100,6 +98,15 @@ fn a_filter_for_sqlite_reads_and_nothing_else() {
     }
     let plain = table(&mut db, "plain");
     shows(&mut db, &plain, "a > 50", 13);
+    // A view has no key and no places, and is longer than one window.
+    let seen = table(&mut db, "seen");
+    shows(&mut db, &seen, "kilos > 1", 51);
+    shows(&mut db, &seen, "", 63);
+    // An open comment swallows whatever stands behind a condition. Then nothing may run without its limit.
+    for swallows in ["1) /*", "1=1) order by 1 /*", "1) union all select * from rows /*"] {
+        let w = Window { filter: Some(swallows.into()), limit: 5, ..Window::default() };
+        assert!(db.rows(&t, &w).is_err(), "{swallows}");
+    }
     let sorted = Window { filter: Some("kind = 'Apple'".into()), sort: Some(("kilos".into(), true)), ..Window::default() };
     assert_eq!(walk(&mut db, &t, &sorted).unwrap()[0][0].as_deref(), Some("60"));
     let both = Window { filter: Some("id < 10".into()), find: Some("pear".into()), ..Window::default() };
@@ -134,8 +141,8 @@ fn with_docker_a_filter_for_postgresql_reads_and_nothing_else() {
     let c = Container::postgres("orchard_dev", &[]);
     c.psql(
         "orchard_dev",
-        r#"create table rows (id int primary key, kind text, kilos numeric(8,1), day timestamptz, more jsonb, yes bool, code char(5), list int[], raw bytea);
-           insert into rows select i, case i % 3 when 0 then 'Apple' when 1 then 'Pear' else 'PEAR' end, i / 10.0, now(), '{"a": [1, null]}', i % 2 = 0, 'ab', '{1,null}', '\x00ff'
+        r#"create table rows (id int primary key, kind text, kilos numeric(8,1), day timestamptz, more jsonb, yes bool, code char(5), list int[], raw bytea, place inet, net cidr, spans interval, dots point);
+           insert into rows select i, case i % 3 when 0 then 'Apple' when 1 then 'Pear' else 'PEAR' end, i / 10.0, now(), '{"a": [1, null]}', i % 2 = 0, 'ab', '{1,null}', '\x00ff', '10.0.0.1', '10.0.0.0/8', '1 day 2 hours', '(1,2)'
              from generate_series(1, 60) i"#,
     );
     c.psql("orchard_dev", "insert into rows (id, kind) values (100, 'It''s'), (101, null); create table plain as select id, kind from rows; create view seen as select kind, kilos from rows;
@@ -165,8 +172,12 @@ fn with_docker_a_filter_for_postgresql_reads_and_nothing_else() {
         let plain = table(&mut db, "plain");
         shows(&mut db, &plain, "id > 50", 12);
         let seen = table(&mut db, "seen");
-        assert_eq!(db.matching(&seen, &Window { filter: Some("kilos > 5".into()), ..Window::default() }).unwrap(), 10);
-        assert_eq!(db.rows(&seen, &Window { filter: Some("kilos > 5".into()), limit: 50, ..Window::default() }).unwrap().rows.len(), 10);
+        shows(&mut db, &seen, "kilos > 5", 10);
+        shows(&mut db, &seen, "", 62);
+        // A lock would outlive the question, and a migration elsewhere would wait for it.
+        let w = Window { filter: Some("pg_advisory_lock(42) is not null".into()), limit: 3, ..Window::default() };
+        assert!(db.rows(&t, &w).is_ok() && db.matching(&t, &w).is_ok());
+        assert_eq!(c.psql("orchard_dev", "select count(*) from pg_locks where locktype = 'advisory'"), "0", "{user} leaves a lock");
         let sorted = Window {
             filter: Some("kind = 'Apple'".into()),
             sort: Some(("kilos".into(), true)),
@@ -278,6 +289,7 @@ fn with_docker_a_filter_for_mongodb_reads_and_nothing_else() {
         ("{at: new Date(1000000000000), $or: [{_id: 1}, {_id: 2}]}", 2),
         ("{odd: null, kind: {$exists: false}}", 1),
         ("{$expr: {$gt: ['$kilos', 5.5]}}", 5),
+        ("{$where: 'this._id > 58'}", 2),
         ("{}", 62),
     ] {
         shows(&mut db, &t, filter, n);

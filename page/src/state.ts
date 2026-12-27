@@ -2,6 +2,7 @@
 import type { Edit } from "./edit";
 import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab } from "./look";
 import type { MenuState } from "./menu";
+import { settle } from "./edit";
 import { meantText, remember } from "./question";
 import { ask, listen, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
 
@@ -89,12 +90,12 @@ export function draw() {
 }
 export function onDraw(f: () => void) { drawer = f; }
 
-export const db = (name: string): Db | undefined => state.start?.databases.find((d) => d.name === name);
+export function db(name: string): Db | undefined { return state.start?.databases.find((d) => d.name === name); }
 /** Whether the open tab shows documents, which don't all have the same fields. */
-export const documents = () => { const t = tab(); return "db" in t && db(t.db)?.kind === "mongodb"; };
+export function documents() { const t = tab(); return "db" in t && db(t.db)?.kind === "mongodb"; }
 /** The word for a value that isn't there. In a document, `null` is a value like others. */
 export const nothing = () => (documents() ? "no field" : "NULL");
-export const tab = (): Tab => state.tabs[state.tab] ?? { kind: "start" };
+export function tab(): Tab { return state.tabs[state.tab] ?? { kind: "start" }; }
 export interface Item { kind: "db" | "table" | "column" | "change" | "point" | "entry" | "note"; db?: string; table?: string; id?: string; index?: number; text?: string }
 
 /** What stands in the window, line by line, as the cursor goes through it. */
@@ -148,7 +149,7 @@ export function meant(): { db: string; table?: string } | null {
   const all = state.start?.databases ?? [];
   return all.length === 1 ? { db: all[0]!.name } : null;
 }
-export const current = (): string | null => meant()?.db ?? null;
+export function current(): string | null { return meant()?.db ?? null; }
 /** The database whose news are heard: that of the open tab, or the first that is remembered. */
 function onScreen(): string | null {
   const t = tab();
@@ -177,7 +178,10 @@ export async function begin() {
   hear();
 }
 export async function refreshStart() {
+  const careful = () => (state.start?.databases ?? []).filter((d) => d.treated_as_production).map((d) => d.name).join("\n"), before = careful();
   try { state.start = await ask<Start>("start"); } catch (e) { tell(why(e)); }
+  // What was kept about a database that is production now has to go from the disk.
+  if (careful() !== before) keepTabs();
   draw();
 }
 
@@ -217,6 +221,7 @@ export function keepTabs() {
 }
 /** Shows a tab, and gets its rows if that hasn't happened yet. */
 export function activate(i: number) {
+  settle();
   state.tab = Math.max(0, Math.min(i, state.tabs.length - 1));
   state.focus = "middle";
   const t = tab();
@@ -242,9 +247,11 @@ let looking = false, missed = false;
 /** Something changed in a database. While an agent writes without a pause, looking at it may take a quarter of the time and not all of it. */
 async function changed(name: string) {
   if (looking) { missed = true; return; }
+  // Tabs that aren't in front read their rows again when somebody comes back to them.
+  for (const o of state.tabs) if (o.kind === "table" && o.db === name && o !== tab() && o.grid.rows.length) o.grid.stale = true;
   looking = true;
   const start = Date.now(), t = tab();
-  if (t.kind === "table" && t.db === name && !t.finding) await reload(t);
+  if (t.kind === "table" && t.db === name) await reload(t);
   await loadChanges(name);
   await new Promise((go) => setTimeout(go, Math.max(300, 3 * (Date.now() - start))));
   looking = false;
@@ -255,6 +262,8 @@ export async function loadRecord() {
   try {
     state.record = (await ask<{ record: Entry[] }>("record")).record;
     if (!state.heardUpTo) state.heardUpTo = state.record[0]?.time ?? 1;
+    // Somebody has given a label in a terminal, and this page has to know it.
+    if (state.record.some((e) => e.what === "label" && e.time >= (state.start?.now ?? Infinity))) void refreshStart();
   } catch { /* The record is never worth a message. */ }
   draw();
 }
@@ -277,6 +286,7 @@ export const changesOf = (name: string, table: string) => {
 };
 
 export function openTab(t: Tab) {
+  settle();
   const same = (o: Tab) => o.kind === t.kind && (!("db" in o) || ("db" in t && o.db === t.db)) && (!("table" in o) || ("table" in t && o.table === t.table)) && (o.kind !== "question" || (t.kind === "question" && o.number === t.number)) && (o.kind !== "event" || (t.kind === "event" && o.entry === t.entry));
   const at = state.tabs.findIndex(same);
   if (at >= 0) state.tab = at;
@@ -302,7 +312,7 @@ export function closeTabs(which: Tab[]) {
   state.confirm = { title: `Close ${open.map((t) => t.table).join(" and ")} without writing what you changed?`, points: [], yes: "Close", since: Date.now(), why: "", busy: false, go: async () => { open.forEach((t) => { t.grid.edits = {}; }); close(); } };
   draw();
 }
-export const closeTab = () => closeTabs([tab()]);
+export function closeTab() { return closeTabs([tab()]); }
 
 const PAGE = 200;
 const MOST = 5000;
@@ -407,6 +417,7 @@ export async function load(t: TableTab, where: "start" | "end" | "more" | "back"
   // More rows can wait. A new start is what the user wants now, whatever is still on its way.
   if (g.busy && (where === "more" || where === "back")) return;
   if (where === "start" || where === "end") {
+    if (tab() === t) settle();
     // Sorted by a column, the end has no key that it could begin with.
     if (where === "end" && g.sort) return;
     const r = await get(t, { after: [], back: where === "end", limit: PAGE });
@@ -421,7 +432,11 @@ export async function load(t: TableTab, where: "start" | "end" | "more" | "back"
     if (!r) return;
     g.rows = g.rows.concat(r.rows); g.after = r.more; g.tail = Math.max(0, g.tail - r.rows.length);
     const n = g.rows.length - MOST;
-    if (n > 0) { g.rows.splice(0, n); g.row = Math.max(0, g.row - n); if (g.from) g.from.row = Math.max(0, g.from.row - n); g.before = true; g.skipped += n; g.front += n; }
+    if (n > 0) {
+      // Rows that leave the page can't stay chosen, and nobody types in them any more.
+      if (g.from && Math.min(g.from.row, g.row) < n) { g.from = null; g.whole = false; }
+      if (g.row < n && tab() === t) settle();
+      g.rows.splice(0, n); g.row = Math.max(0, g.row - n); if (g.from) g.from.row -= n; g.before = true; g.skipped += n; g.front += n; }
   } else {
     const first = g.rows[0], limit = g.sort ? Math.min(PAGE, g.skipped) : PAGE;
     if (!first || !limit) return;
@@ -431,15 +446,25 @@ export async function load(t: TableTab, where: "start" | "end" | "more" | "back"
     g.rows = r.rows.concat(g.rows); g.row += r.rows.length; if (g.from) g.from.row += r.rows.length; g.front -= r.rows.length;
     g.skipped = Math.max(0, g.skipped - r.rows.length);
     g.before = g.sort ? g.skipped > 0 : r.more;
-    if (g.rows.length > MOST) { g.tail += g.rows.length - MOST; g.rows.length = MOST; g.row = Math.min(g.row, MOST - 1); g.after = true; }
+    if (g.rows.length > MOST) {
+      if (g.from && Math.max(g.from.row, g.row) >= MOST) { g.from = null; g.whole = false; }
+      if (g.row >= MOST && tab() === t) settle();
+      g.tail += g.rows.length - MOST; g.rows.length = MOST; g.row = Math.min(g.row, MOST - 1); g.after = true; }
   }
   draw();
   if (g.stale) void reload(t);
 }
 /** Gets the rows around those that can be seen once more, and stays where the user is. */
+/** Nothing moves under the user's hands: not while they type in a cell or a filter, and not while a menu speaks about a row. */
+const inHand = (t: TableTab) => tab() === t && (t.grid.typing !== null || !!t.finding || state.menu !== null);
+/** Does what had to wait for that. */
+export function catchUp() {
+  const t = tab();
+  if (t.kind === "table" && t.grid.stale && !t.grid.busy && !inHand(t)) void reload(t);
+}
 export async function reload(t: TableTab) {
   const g = t.grid;
-  if (g.busy) { g.stale = true; return; }
+  if (g.busy || inHand(t)) { g.stale = true; return; }
   g.stale = false;
   const from = Math.max(0, g.look - 300), first = g.rows[0];
   // What stands in front of the first row isn't known, so that row stays as it is and those behind it are read.
@@ -449,13 +474,29 @@ export async function reload(t: TableTab) {
   const had = g.rows.length;
   const r = await get(t, { after, limit: Math.min(1000, Math.max(PAGE, had - from)) });
   if (!r) return;
+  // Somebody began to type while the rows were on their way.
+  if (inHand(t)) { g.stale = true; return; }
   // The user may have moved the cursor meanwhile, so only now it is time to look where it is.
-  const at = g.rows[g.row], mark = at && JSON.stringify(keyOf(g, at));
+  const id = (x: Value[] | undefined) => x && JSON.stringify(keyOf(g, x));
+  const at = g.rows[g.row], mark = id(at), down = !!g.from && g.from.row <= g.row;
+  const chosen = g.from ? g.rows.slice(Math.min(g.from.row, g.row), Math.max(g.from.row, g.row) + 1).map(id) : [];
   g.rows = keep ? [first!, ...r.rows] : r.rows;
   g.tail = r.more ? g.tail + Math.max(0, had - from - g.rows.length) : 0;
   g.before = g.before || from > 0; g.after = r.more; g.skipped += from; g.front += from;
   const same = g.rows.findIndex((x) => JSON.stringify(keyOf(g, x)) === mark);
   g.row = same >= 0 ? same : Math.max(0, Math.min(g.row - from, g.rows.length - 1));
+  if (g.from) {
+    // Exactly the same rows, one after the other, or none. Nobody has chosen a row that came in between.
+    const top = g.rows.findIndex((x) => id(x) === chosen[0]);
+    if (top >= 0 && chosen.every((k, i) => id(g.rows[top + i]) === k)) { g.from.row = down ? top : top + chosen.length - 1; g.row = down ? top + chosen.length - 1 : top; }
+    else { g.from = null; g.whole = false; }
+  }
+  // A number that was exact before isn't any more. Counting again is only done where it is quick.
+  if (g.count !== null) {
+    g.count = null;
+    const large = state.tables[t.db], about = Array.isArray(large) ? large.find((x) => x.name === t.table)?.about_rows : null;
+    if ((g.filter || g.find) && !db(t.db)?.treated_as_production && (about ?? Infinity) < 200_000) void count(t);
+  }
   draw();
   if (g.stale) void reload(t);
 }

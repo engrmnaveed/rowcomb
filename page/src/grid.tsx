@@ -1,12 +1,12 @@
 // A table that draws only the rows in view, however many there are.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Value } from "./api";
-import { canChange, cellOf, editOf, setCell, startTyping, tableOf } from "./edit";
+import { canChange, cellOf, editOf, setCell, settle, startTyping, tableOf } from "./edit";
 import { Icon, kindOfColumn } from "./icons";
 import { columnsLook, keep, look } from "./look";
 import { cellMenu, followLink, headerMenu } from "./menus";
 import { openMenu } from "./menu";
-import { heldIn, lookId, range, several, shown, unselect, type Source } from "./select";
+import { heldIn, lookId, range, several, shown, unselect, within, type Source } from "./select";
 import { changesOf, draw, keyOf, load, nothing, sortBy, state, time, type GridState, type Tab } from "./state";
 
 const HIGH = 24;
@@ -79,6 +79,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
   const [high, setHigh] = useState(600);
   /** Where a header that is being dragged would land. */
   const [land, setLand] = useState<{ from: number; at: number } | null>(null);
+  within(g, s);
   const all = shown(g, s), held = heldIn(g, s), w = all.map((i) => widthOf(g, s, i));
   // Where each column that is held in place stands.
   const lefts = all.map((i, n) => (held.has(g.columns[i]!) ? EDGE + w.slice(0, n).reduce((a, b) => a + b, 0) : null));
@@ -134,7 +135,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
   const press = (e: MouseEvent) => {
     const at = under(e.target as Element);
     if (!at || (e.target as Element).closest(".typing")) return;
-    g.typing = null; state.focus = "middle";
+    settle(); state.focus = "middle";
     const mark = e.button === 2 ? range(g, s) : null;
     // A right click inside of what is selected is about all of it.
     if (mark && several(g) && at.row >= mark.top && at.row <= mark.bottom && (at.column === null || mark.columns.includes(at.column))) return draw();
@@ -165,6 +166,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
   /** Drags a header to another place, or sorts by it if it wasn't moved. */
   const take = (e: PointerEvent, n: number) => {
     if (e.button !== 0 || (e.target as Element).closest(".edge, .more")) return;
+    settle();
     const start = e.clientX, i = all[n]!;
     let at = -1;
     const move = (m: PointerEvent) => {
@@ -212,12 +214,12 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
     const mark = c?.key.length ? marks.get(JSON.stringify(keyOf(g, row))) : undefined;
     const on = at === g.row, edit = editOf(g, row), inside = some && at >= some.top && at <= some.bottom;
     lines.push(
-      <div role="row" data-r={at} aria-selected={on || !!inside} aria-rowindex={g.skipped + at + 1} class={`row${mark ? (mark.before ? " chg" : " new") : ""}${on ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${edit?.remove ? " leaves" : ""}${inside && some!.whole ? " all" : ""}`} key={at} style={{ top: `${n * HIGH}px` }}>
+      <div role="row" data-r={at} aria-selected={on || !!inside} aria-rowindex={g.skipped + at + 1} class={`row${mark ? (mark.before ? " chg" : " new") : ""}${on ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${edit?.remove ? " leaves" : ""}${inside && some!.whole ? " all" : ""}`} key={at + g.front} style={{ top: `${n * HIGH}px` }}>
         <div class="mark" title={edit ? "Not written yet" : mark ? (mark.before ? "Changed since the checkpoint" : "New since the checkpoint") : undefined}>{edit ? <b class="honey">{edit.remove ? "✕" : "✎"}</b> : mark && <b>{mark.before ? "~" : "+"}</b>}<span>{g.fromEnd ? "" : (g.skipped + at + 1).toLocaleString("en")}</span></div>
         {all.map((i, k) => {
           const name = g.columns[i]!, was = mark?.before ? c!.columns.indexOf(name) : -1;
           const differs = was >= 0 && mark!.before![was] !== mark!.now![was];
-          if (on && i === g.column && g.typing !== null) return <Typing g={g} width={w[k]!} left={lefts[k] ?? null} key={i} />;
+          if (on && i === g.column && g.typing !== null) return <Typing g={g} s={s} width={w[k]!} left={lefts[k] ?? null} key={i} />;
           return cell(cellOf(g, row, i), k, `${differs ? " now" : ""}${edit && name in edit.now ? " pend" : ""}${on && i === g.column ? " here" : ""}${inside && some!.columns.includes(i) ? " in" : ""}`);
         })}
       </div>,
@@ -235,9 +237,9 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
           return (
             <div role="columnheader" data-h={i} aria-sort={g.sort === name ? (g.down ? "descending" : "ascending") : "none"} class={`cell${lefts[n] === null ? "" : ` held${n === lastHeld ? " last" : ""}`}${i === g.column ? " here" : ""}${land?.from === n ? " taken" : ""}${land?.at === n ? " before" : ""}${land && land.at === all.length && n === all.length - 1 ? " after" : ""}`}
               style={{ width: `${w[n]}px`, left: lefts[n] === null ? undefined : `${lefts[n]}px` }} key={name} title={`${name}, ${g.kinds[i] || "of no kind"}${g.key.includes(name) ? ", key" : ""}`}
-              onPointerDown={(e) => take(e, n)} onContextMenu={(e) => { e.preventDefault(); g.column = i; openMenu(e.clientX, e.clientY, headerMenu(t, g, s, i)); }}>
+              onPointerDown={(e) => take(e, n)} onClick={(e) => { if (e.detail === 0 && e.target === e.currentTarget) void sortBy(t, g, name, g.sort === name && !g.down); }} onContextMenu={(e) => { e.preventDefault(); settle(); g.column = i; openMenu(e.clientX, e.clientY, headerMenu(t, g, s, i)); }}>
               <Icon name={g.sort === name ? (g.down ? "down" : "up") : g.key.includes(name) ? "key" : kindOfColumn(g.kinds[i])} /><span class="name">{name}</span>
-              <button class="more" tabIndex={-1} aria-label={`Menu of ${name}`} onClick={(e) => { g.column = i; const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom, headerMenu(t, g, s, i)); }}><Icon name="opened" /></button>
+              <button class="more" tabIndex={-1} aria-label={`Menu of ${name}`} onClick={(e) => { settle(); g.column = i; const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom, headerMenu(t, g, s, i)); }}><Icon name="opened" /></button>
               <span class="edge" title="Drag to resize. Double-click to fit" onPointerDown={(e) => stretch(e, n)} onDblClick={(e) => { e.stopPropagation(); setWidth(g, s, i, "fit"); }} />
             </div>
           );
@@ -264,19 +266,25 @@ export function moveColumn(g: GridState, s: Source, i: number, at: number) {
 }
 
 /** The cell that is being changed. Enter keeps what was typed, and Tab goes on to the next one. */
-function Typing({ g, width, left }: { g: GridState; width: number; left: number | null }) {
+function Typing({ g, s, width, left }: { g: GridState; s: Source; width: number; left: number | null }) {
   const box = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => { box.current?.focus(); box.current?.select(); }, []);
   const lines = Math.min(8, (g.typing ?? "").split("\n").length);
+  // Which cell this field is for. When it closes because the next cell is typed in already, that one isn't its business.
+  const column = g.column, row = g.rows[g.row];
   return (
     <div role="gridcell" class={`cell typing${left === null ? "" : " held"}`} style={{ width: `${width}px`, left: left === null ? undefined : `${left}px` }}>
       <textarea ref={box} spellcheck={false} aria-label={`${g.columns[g.column]}, new value`} value={g.typing ?? ""} rows={lines} style={{ width: `${Math.max(width, 220)}px` }}
-        onInput={(e) => { g.typing = e.currentTarget.value; draw(); }}
+        onInput={(e) => { g.typing = e.currentTarget.value; draw(); }} onBlur={() => { if (document.hasFocus() && g.column === column && g.rows[g.row] === row) settle(); }}
         onKeyDown={(e) => {
           if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             e.preventDefault(); e.stopPropagation();
             setCell(e.currentTarget.value);
-            if (e.key === "Tab" && g.column < g.columns.length - 1) { g.column++; g.typing = cellOf(g, g.rows[g.row]!, g.column) ?? ""; draw(); }
+            if (e.key !== "Tab") return;
+            // To the next cell as they stand on the screen. What the database works out can't be typed.
+            const all = shown(g, s), made = new Set(s.table === null ? [] : tableOf(s.db, s.table)?.columns.filter((c) => c.generated).map((c) => c.name));
+            const next = (e.shiftKey ? all.slice(0, all.indexOf(g.column)).reverse() : all.slice(all.indexOf(g.column) + 1)).find((i) => !made.has(g.columns[i]!));
+            if (next !== undefined) { g.column = next; g.typing = cellOf(g, g.rows[g.row]!, next) ?? ""; draw(); }
           }
         }} />
     </div>

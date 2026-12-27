@@ -27,6 +27,8 @@ const WATCHED: usize = 20_000;
 pub struct Redis {
     wire: BufReader<Wire>,
     broken: bool,
+    /// Whether the last look at some keys showed only the beginning of a value.
+    cut: bool,
     version: (u32, u32),
     /// The names of all keys, sorted, and when they were read.
     names: Option<(Instant, String, Vec<Vec<u8>>)>,
@@ -90,8 +92,15 @@ impl Redis {
             // Here the address decides alone. The server can't offer encryption on the same port.
             return Err(Wire::is_open(way) + ". An address with encryption begins with rediss://");
         }
-        let mut r =
-            Redis { wire: BufReader::with_capacity(64 << 10, wire), broken: false, version: (0, 0), names: None, moment: 0, half: false };
+        let mut r = Redis {
+            wire: BufReader::with_capacity(64 << 10, wire),
+            broken: false,
+            cut: false,
+            version: (0, 0),
+            names: None,
+            moment: 0,
+            half: false,
+        };
         if let Some(p) = &password {
             let mut c: Vec<&[u8]> = vec![b"AUTH"];
             if let Some(u) = user.as_deref().filter(|u| !u.is_empty()) {
@@ -225,6 +234,17 @@ impl Redis {
                 Reply::Number(n) if *n > 0 => Some(clock(if exact { *n } else { now + n })),
                 _ => None,
             };
+            if !whole {
+                let v = value.clone();
+                self.cut |= match kind.as_str() {
+                    "string" => v.bytes().len() > 20_000,
+                    "list" | "set" => v.list().len() >= 200,
+                    "zset" => v.pairs().len() >= 200,
+                    "stream" => v.list().len() >= 50,
+                    "hash" => v.list().first().is_some_and(|next| next.clone().bytes() != b"0"),
+                    _ => false,
+                };
+            }
             let texts = |v: Vec<Reply>| Value::Array(v.iter().map(|r| Value::String(plain(&r.bytes()))).collect());
             let text = match kind.as_str() {
                 "string" => plain(&value.bytes()),
@@ -451,7 +471,8 @@ impl Redis {
             let f = f.to_lowercase();
             names.retain(|n| plain(n).to_lowercase().contains(&f));
         }
-        if let Some(pattern) = w.condition() {
+        // Not taken apart in any way: a name can end with a space, and with a semicolon.
+        if let Some(pattern) = w.filter.as_ref().filter(|f| !f.is_empty()) {
             names.retain(|n| like(pattern.as_bytes(), n));
         }
         Ok(names)
@@ -536,8 +557,15 @@ impl Driver for Redis {
         let some = &names[from.min(to)..to];
         let more = some.len() > w.limit;
         let some = if w.back { &some[some.len().saturating_sub(w.limit)..] } else { &some[..some.len().min(w.limit)] };
+        self.cut = false;
         let rows = self.details(some, false)?.into_iter().flatten().map(|d| d.to_vec()).collect();
-        Ok(Rows { columns: COLUMNS.map(String::from).to_vec(), kinds: t.columns.iter().map(|c| c.kind.clone()).collect(), rows, more })
+        Ok(Rows {
+            columns: COLUMNS.map(String::from).to_vec(),
+            kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
+            rows,
+            more,
+            cut: false,
+        })
     }
 
     /// One command by somebody else. The server itself says about each of its commands whether it only reads, and only those are passed on.
@@ -591,7 +619,13 @@ impl Driver for Redis {
         };
         let more = rows.len() > limit;
         rows.truncate(limit);
-        Ok(Rows { kinds: vec!["text".into(); columns.len()], columns: columns.into_iter().map(String::from).collect(), rows, more })
+        Ok(Rows {
+            kinds: vec!["text".into(); columns.len()],
+            columns: columns.into_iter().map(String::from).collect(),
+            rows,
+            more,
+            cut: false,
+        })
     }
     fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
         edit::check(t, edits)?;

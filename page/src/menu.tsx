@@ -98,13 +98,14 @@ function One({ m, depth }: { m: MenuState; depth: number }) {
     b.style.left = `${Math.max(4, x)}px`;
     b.style.top = `${Math.max(4, Math.min(m.y, innerHeight - h - 4))}px`;
     b.style.visibility = "visible";
-    if (depth === 0) b.focus({ preventScroll: true });
-  }, [m]);
+    // The innermost one has the keys, so that a screen reader reads its lines.
+    b.focus({ preventScroll: true });
+  }, [m, !!m.sub]);
   const icons = m.items.some((i) => i !== "-" && (i.icon || i.checked !== undefined));
   return (
-    <div class="menu" role="menu" ref={box} tabIndex={-1}>
+    <div class="menu" role="menu" ref={box} tabIndex={-1} aria-activedescendant={m.at >= 0 ? `menu-${depth}-${m.at}` : undefined}>
       {m.items.map((x, i) => x === "-" ? <hr key={i} /> : (
-        <div role={x.checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={x.checked} aria-disabled={!!x.off} aria-haspopup={x.items ? "menu" : undefined} key={i} data-menu={`${depth}-${i}`} title={x.off}
+        <div role={x.checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={x.checked} aria-disabled={!!x.off} aria-haspopup={x.items ? "menu" : undefined} key={i} id={`menu-${depth}-${i}`} data-menu={`${depth}-${i}`} title={x.off}
           class={`${i === m.at ? "sel" : ""}${x.off ? " off" : ""}${x.strong ? " strong" : ""}`}
           onMouseMove={() => { if (m.at !== i) { m.at = i; openSub(m, i, false); draw(); } }} onClick={() => choose(m, i, false)}>
           {icons && <span class="sign">{x.checked ? <Icon name="check" /> : x.icon && <Icon name={x.icon} />}</span>}

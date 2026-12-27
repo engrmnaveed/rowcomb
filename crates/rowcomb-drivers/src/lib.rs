@@ -96,6 +96,8 @@ pub struct Rows {
     pub rows: Vec<Vec<Option<String>>>,
     /// There are more than these.
     pub more: bool,
+    /// At least one value is so long that only its beginning is here.
+    pub cut: bool,
 }
 
 /// Which rows of a table are wanted.
@@ -249,6 +251,18 @@ pub trait Keep {
     fn set_counters(&mut self, counters: &[Counter]) -> Result<()>;
     /// Makes final what was written since `begin`.
     fn finish(&mut self) -> Result<()>;
+}
+
+/// For what can only be counted from the start: how many rows are left out, and how many are read, which is one more than wanted if they come
+/// from the start. `after` holds the place of the row to go on from.
+pub(crate) fn counted_window(w: &Window, all: impl FnOnce() -> Result<u64>) -> Result<(u64, u64)> {
+    let place = w.after.first().and_then(|n| n.parse::<u64>().ok());
+    if !w.back {
+        return Ok((place.unwrap_or(0), w.limit as u64 + 1));
+    }
+    let end = place.map_or_else(all, |n| Ok(n.saturating_sub(1)))?;
+    let first = end.saturating_sub(w.limit as u64);
+    Ok((first, end - first))
 }
 
 /// One family of databases: what the memory needs, and what people and agents look at.

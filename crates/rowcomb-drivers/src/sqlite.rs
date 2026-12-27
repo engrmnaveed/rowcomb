@@ -5,7 +5,7 @@
 mod memory;
 mod values;
 
-use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Window, edit};
+use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Window, counted_window, edit};
 use rusqlite::{
     Connection, OpenFlags,
     config::DbConfig,
@@ -298,6 +298,8 @@ impl Sqlite {
         let key: Vec<String> = if by_place { vec!["rowid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
         let affinity = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::Integer, |x| Affinity::of(&x.kind));
         let (mut wanted, mut given) = Self::wanted(t, w);
+        // What has neither a key nor places of its own, such as a view, is counted from the start.
+        let counted = t.key.is_empty() && !is_table && w.sort.is_none();
         let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
         let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
         let mut skip = String::new();
@@ -307,7 +309,7 @@ impl Sqlite {
             }
             order.insert(0, format!("{} {}", name(column), if *falling != w.back { "desc" } else { "asc" }));
             skip = format!(" offset {}", w.after.first().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0));
-        } else if !w.after.is_empty() {
+        } else if !w.after.is_empty() && !counted {
             if w.after.len() != key.len() {
                 return Err(format!("The key of {} has {} parts", t.name, key.len()));
             }
@@ -329,7 +331,13 @@ impl Sqlite {
         if !order.is_empty() {
             sql += &format!(" order by {}", order.join(", "));
         }
-        sql += &format!(" limit {}{skip}", w.limit + 1);
+        let (first, most) = if counted { counted_window(w, || self.matching(t, w))? } else { (0, w.limit as u64 + 1) };
+        if counted {
+            skip = format!(" offset {first}");
+        }
+        // As a value that has to be given. If a condition swallowed the end of all this, as with an open comment, that is an error.
+        given.push(Value::Integer(most as i64));
+        sql += &format!(" limit ?{}{skip}", given.len());
         let kinds: Vec<Affinity> = t.columns.iter().map(|c| Affinity::of(&c.kind)).chain([Affinity::Integer]).collect();
         self.carefully(w.condition().is_some(), |c| {
             let mut s = c.prepare(&sql).map_err(refused)?;
@@ -338,14 +346,20 @@ impl Sqlite {
             while let Some(r) = from.next().map_err(said)? {
                 let one = (0..columns.len()).map(|i| Ok(encode(r.get_ref(i)?, kinds[i]).map(|v| String::from_utf8_lossy(&v).into_owned())));
                 rows.push(one.collect::<rusqlite::Result<_>>().map_err(said)?);
+                // It can't come to this, and nobody's memory should depend on that.
+                if rows.len() > w.limit {
+                    break;
+                }
             }
-            let more = rows.len() > w.limit;
+            let more = if counted && w.back { first > 0 } else { rows.len() > w.limit };
             rows.truncate(w.limit);
-            if w.back {
+            if counted {
+                (first + 1..).zip(&mut rows).for_each(|(n, r)| r.push(Some(n.to_string())));
+            } else if w.back {
                 rows.reverse();
             }
             let names = |f: fn(&Column) -> &String| t.columns.iter().map(|c| f(c).clone()).collect();
-            Ok(Rows { columns: names(|c| &c.name), kinds: names(|c| &c.kind), rows, more })
+            Ok(Rows { columns: names(|c| &c.name), kinds: names(|c| &c.kind), rows, more, cut: false })
         })
     }
 
@@ -375,11 +389,11 @@ impl Sqlite {
                 let mut rows = vec![];
                 while let Some(r) = from.next().map_err(said)? {
                     if rows.len() == limit {
-                        return Ok(Rows { columns, kinds, rows, more: true });
+                        return Ok(Rows { columns, kinds, rows, more: true, cut: false });
                     }
                     rows.push((0..columns.len()).map(|i| r.get_ref(i).map(show)).collect::<rusqlite::Result<_>>().map_err(said)?);
                 }
-                Ok(Rows { columns, kinds, rows, more: false })
+                Ok(Rows { columns, kinds, rows, more: false, cut: false })
             })();
             c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).map_err(said)?;
             done

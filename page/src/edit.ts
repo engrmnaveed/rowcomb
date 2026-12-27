@@ -7,7 +7,8 @@ export interface Edit { key: string[]; was: Record<string, Value>; now: Record<s
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 /** Only local and development databases can be changed here. For the others there is the user's own terminal. */
-export const mayChange = (name: string) => { const d = db(name); return !!d && (d.label === "local" || d.label === "development") && d.remembers; };
+// These are functions and no constants, because the list of actions takes them while the modules are still being put together.
+export function mayChange(name: string) { const d = db(name); return !!d && (d.label === "local" || d.label === "development") && d.remembers; }
 
 function here() {
   const t = tab();
@@ -19,10 +20,10 @@ export function tableOf(name: string, table: string): Table | undefined {
   const all = state.tables[name];
   return Array.isArray(all) ? all.find((x) => x.name === table) : undefined;
 }
-export const canChange = () => { const h = here(); return !!h && !!h.g.key.length && !!h.row && state.focus === "middle"; };
-export const canAdd = () => { const h = here(); return !!h && ["table", "keys", "collection"].includes(h.table?.kind ?? ""); };
+export function canChange() { const h = here(); return !!h && !!h.g.key.length && !!h.row && state.focus === "middle"; }
+export function canAdd() { const h = here(); return !!h && ["table", "keys", "collection"].includes(h.table?.kind ?? ""); }
 export const pending = (g: GridState) => Object.values(g.edits);
-export const hasPending = () => { const t = tab(); return t.kind === "table" && pending(t.grid).length > 0; };
+export function hasPending() { const t = tab(); return t.kind === "table" && pending(t.grid).length > 0; }
 export const editOf = (g: GridState, row: Value[]): Edit | undefined => (g.key.length ? g.edits[JSON.stringify(keyOf(g, row))] : undefined);
 
 /** The value of a cell as it will be. */
@@ -37,6 +38,13 @@ export function startTyping() {
   if (h.table?.columns.find((c) => c.name === h.column)?.generated) return tell("The database works out this value itself");
   h.g.typing = cellOf(h.g, h.row, h.g.column) ?? "";
   draw();
+}
+/** Ends typing because the user does something else. What was typed waits with the other changes, and nothing is lost. */
+export function settle() {
+  const h = here(), typed = h?.g.typing;
+  if (!h || typed == null) return;
+  if (h.row && h.column && typed !== (cellOf(h.g, h.row, h.g.column) ?? "")) setCell(typed);
+  h.g.typing = null;
 }
 export function setCell(value: Value) {
   const h = here();

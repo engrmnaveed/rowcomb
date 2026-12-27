@@ -103,13 +103,14 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     let _open = Counted::new(&server.pages);
     let app = &server.app;
     let mut tell = |text: &str| stream.write_all(text.as_bytes()).and_then(|_| stream.flush()).is_ok();
-    let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
     let size = || std::fs::metadata(app.places.state.join("record.jsonl")).map(|m| (m.len(), m.modified().ok())).ok();
     let mut db = database.and_then(|n| app.database(n).ok()).filter(|d| !d.is_production()).and_then(|d| app.open(&d).ok());
     let (mut record, mut pulse, mut round) = (size(), db.as_mut().and_then(|d| d.pulse().ok()), 0u32);
     if let Some(d) = db.as_mut() {
         d.let_go();
     }
+    // Only now, because the page looks at everything again when this begins. So nothing is lost in between.
+    let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
     while going {
         std::thread::sleep(Duration::from_millis(500));
         round += 1;

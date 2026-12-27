@@ -103,7 +103,7 @@ export function QuestionTab({ t }: { t: Question }) {
         <Button a="Run the Question" name={t.busy ? "Running…" : t.cursor[0] !== t.cursor[1] ? "Run what is selected" : all > 1 ? "Run this one" : "Run"} go />
         <button class="btn" title={`Questions that you asked ${t.db} before (${keyOfAction("Earlier Questions")})`} onClick={() => actions.find((x) => x.name === "Earlier Questions")!.run()}><Icon name="clock" /> Earlier</button>
         <button class="btn" disabled={!t.text.trim() || own?.text === t.text} onClick={() => { if (t.name) keepQuestion(t, t.name); else actions.find((x) => x.name === "Keep This Question")!.run(); }}><Icon name="mark" /> {own ? (own.text === t.text ? "Kept" : "Keep the change") : "Keep…"}</button>
-        <span class="quiet push">Asks <b>{t.db}</b>. It can only read, and the database itself takes care of that.</span>
+        <span class="quiet push">Asks <b>{t.db}</b>. It can only read. The database itself takes care of that.</span>
       </div>
       <div class="editor" style={{ height: `${look.editor ?? 220}px` }}>
         <pre ref={paint} class="paint" aria-hidden="true"><Painted text={t.text} kind={kind} {...part} /></pre>

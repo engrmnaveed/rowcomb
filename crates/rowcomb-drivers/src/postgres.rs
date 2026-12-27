@@ -3,7 +3,7 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Driver, Edit, Object, Refused, Result, Rows, Run, Table, Way, Window, edit};
+use crate::{Driver, Edit, Object, Refused, Result, Rows, Run, Table, Way, Window, counted_window, edit};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -196,8 +196,9 @@ impl Postgres {
     pub fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
         let (from, wanted) = (format!("{}.{}", name(&t.schema), name(&t.name)), Self::wanted(t, w));
         let condition = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
-        let said = self.ask(&format!("select count(*) from {from}{condition}"), 1)?;
-        said.rows.first().and_then(|r| r[0].as_ref()?.parse().ok()).ok_or("The database didn't count".into())
+        let question = format!("select count(*) from {from}{condition}");
+        let rows = if w.condition().is_some() { self.ask(&question, 1)?.rows } else { self.reading(|p| p.texts(&question))?.1 };
+        rows.first().and_then(|r| r[0].as_ref()?.parse().ok()).ok_or("The database didn't count".into())
     }
 
     pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
@@ -207,6 +208,8 @@ impl Postgres {
         let key: Vec<String> = if by_place { vec!["ctid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
         let from = format!("{}.{}", name(&t.schema), name(&t.name));
         let mut wanted = Self::wanted(t, w);
+        // What has neither a key nor places of its own, such as a view, is counted from the start.
+        let counted = t.key.is_empty() && !is_table && w.sort.is_none();
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("text".to_string(), |x| x.kind.clone());
         let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
         let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
@@ -219,7 +222,7 @@ impl Postgres {
             order.insert(0, format!("{} {}", name(column), if *falling != w.back { "desc nulls last" } else { "asc nulls first" }));
             let n: u64 = w.after.first().and_then(|n| n.parse().ok()).unwrap_or(0);
             skip = format!(" offset {n}");
-        } else if !w.after.is_empty() {
+        } else if !w.after.is_empty() && !counted {
             if w.after.len() != key.len() {
                 return Err(format!("The key of {} has {} parts", t.name, key.len()));
             }
@@ -239,7 +242,11 @@ impl Postgres {
         if !order.is_empty() {
             sql += &format!(" order by {}", order.join(", "));
         }
-        sql += &format!(" limit {}{skip}", w.limit + 1);
+        let (first, most) = if counted { counted_window(w, || self.matching(t, w))? } else { (0, w.limit as u64 + 1) };
+        if counted {
+            skip = format!(" offset {first}");
+        }
+        sql += &format!(" limit {most}{skip}");
         // With a condition that somebody has written, all of it is a question, with every protection that questions have.
         let mut rows = if w.condition().is_some() {
             let r = self.ask(&sql, w.limit + 1)?;
@@ -247,9 +254,11 @@ impl Postgres {
         } else {
             self.reading(|p| p.texts(&sql))?.1
         };
-        let more = rows.len() > w.limit;
+        let more = if counted && w.back { first > 0 } else { rows.len() > w.limit };
         rows.truncate(w.limit);
-        if w.back {
+        if counted {
+            (first + 1..).zip(&mut rows).for_each(|(n, r)| r.push(Some(n.to_string())));
+        } else if w.back {
             rows.reverse();
         }
         Ok(Rows {
@@ -257,6 +266,7 @@ impl Postgres {
             kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
             rows,
             more,
+            cut: false,
         })
     }
 
@@ -283,7 +293,7 @@ impl Postgres {
         if self.all_rights {
             return self.ask_with_fewer_rights(question, limit);
         }
-        self.reading(|p| {
+        let done = self.reading(|p| {
             // These answer with text and can't be a cursor.
             let first = question.split_whitespace().next().unwrap_or("").to_lowercase();
             if first == "explain" || first == "show" {
@@ -300,8 +310,19 @@ impl Postgres {
             let (_, mut rows) = p.texts(&format!("fetch forward {} from rowcomb", limit + 1))?;
             let more = rows.len() > limit;
             rows.truncate(limit);
-            Ok(Rows { columns: names, kinds, rows, more })
-        })
+            Ok(Rows { columns: names, kinds, rows, more, cut: false })
+        });
+        self.unlock()?;
+        done
+    }
+    /// A question may take a lock that outlives its transaction, and somebody else could wait for that as long as this connection is kept.
+    fn unlock(&mut self) -> Result<()> {
+        if self.client.is_closed() {
+            return Ok(());
+        }
+        // Whoever isn't allowed to call this can't be helped, but then the connection has to work all the same.
+        let _ = self.client.batch_execute("select pg_advisory_unlock_all()");
+        self.client.batch_execute("").map_err(|e| said(&e))
     }
 
     /// For `show` and `explain`, which can't be a cursor.
@@ -311,7 +332,7 @@ impl Postgres {
         let (columns, mut rows) = self.texts(question)?;
         let more = rows.len() > limit;
         rows.truncate(limit);
-        Ok(Rows { kinds: vec!["text".into(); columns.len()], columns, rows, more })
+        Ok(Rows { kinds: vec!["text".into(); columns.len()], columns, rows, more, cut: false })
     }
 
     /// A login with all rights could do more than read even in a transaction that can't write, for example keep the server's log for ever or
@@ -353,7 +374,7 @@ impl Postgres {
             // As the server itself would write each value.
             let one = |(i, (_, kind)): (usize, &(String, String))| match kind.as_str() {
                 "bool" => format!("case when c{i} then 't' when not c{i} then 'f' end"),
-                "bpchar" => format!("case when c{i} is not null then format('%s', c{i}) end"),
+                "bpchar" | "inet" => format!("case when c{i} is not null then format('%s', c{i}) end"),
                 _ => format!("c{i}::text"),
             };
             let values: Vec<String> = shape.iter().enumerate().map(one).collect();
@@ -383,13 +404,14 @@ impl Postgres {
                 })
             });
         self.client.batch_execute("rollback").map_err(|e| said(&e))?;
+        self.unlock()?;
         let mut rows: Vec<Vec<Option<String>>> = done?.iter().map(|r| r.get(0)).collect();
         let more = rows.len() > limit;
         rows.truncate(limit);
         let (columns, kinds) = shape.into_iter().unzip();
         // `show` and `explain` only give text.
         let kinds = if first == "explain" { vec!["text".into()] } else { kinds };
-        Ok(Rows { columns, kinds, rows, more })
+        Ok(Rows { columns, kinds, rows, more, cut: false })
     }
 }
 

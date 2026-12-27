@@ -376,6 +376,7 @@ impl Mysql {
             kinds: t.columns.iter().map(|c| c.kind.clone()).collect(),
             rows,
             more,
+            cut: false,
         })
     }
 
@@ -447,6 +448,7 @@ impl Mysql {
                 kinds: told.iter().map(|t| t.kind.to_string()).collect(),
                 rows,
                 more,
+                cut: false,
             })
         })
     }

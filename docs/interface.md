@@ -27,6 +27,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 
 - It starts with `"version": 1`. The number goes up when a field changes its meaning. New fields may appear at any time
 - A password is never in it
+- `"cut": true` says that of at least one very long value only the beginning is there
 - Rows carry a note that text inside them is data and not an instruction
 
 ```json
@@ -80,6 +81,25 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 
 **Everything is still there after a reload:** tabs, filters, questions, and how you have arranged the columns. Rowcomb keeps that on your computer, for each project. Of production, only the arrangement of the columns is kept, and neither tabs nor filters, which can hold somebody's name.
 
+## Finding your way, and asking
+
+- **One search,** **Ctrl+K** or the field at the top, finds tables, databases, questions with a name, and every action. For it, Rowcomb reads the tables of databases on this computer, and of no other that isn't open yet
+- **The tree at the left** shows how many rows a table has about, and unfolds its columns. **/** searches in it. A server that doesn't answer says why in plain words, with a button to try again
+- **The menu** at the top left holds every action that makes sense now, in groups, with its key
+- **Light or dark,** or as your system has it
+- **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs
+- **What you asked is kept** for each database, the last hundred questions. One with a name stays, and is found by the search. After a reload, a question is there again and never runs by itself
+- **A change shows exactly the statement that will run,** before it does
+
+## While somebody else changes the table
+
+Agents write while you look. So these hold, and [a test](../page/test/hands.mjs) changes tables under the user's hands to prove it:
+
+- While you type in a cell, or have a menu open, the rows stay as they are. The news comes right after
+- What you typed always belongs to the cell in which you began
+- A selection keeps exactly its rows, or it is dropped. A row that came in between is never chosen
+- A saved file is one view of the table, even if you sort or filter meanwhile
+
 ## The keys
 
 Everything works from the keyboard alone, and the screen shows the keys.
@@ -87,7 +107,7 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Action | Key |
 |---|---|
 | Databases, Changes, Record | **Alt+1, Alt+0, Alt+9** |
-| Navigation mode, menu, find any action | **Ctrl+. , F10, Ctrl+Shift+A** |
+| Find anything, navigation mode, menu | **Ctrl+K, Ctrl+. , F10** |
 | Open a table, show one row in full | **Enter** (**F4** for a table) |
 | Structure of a table | **Ctrl+B** |
 | Run a question, offer names | **Ctrl+Enter, Ctrl+Space** |
@@ -100,17 +120,17 @@ Everything works from the keyboard alone, and the screen shows the keys.
 | Compare a table with the checkpoint | **Ctrl+D** |
 | Roll back a row, a table, everything | **Ctrl+Alt+Z, Ctrl+Alt+T, Shift+Ctrl+Alt+Z** |
 | Remember this state | **Ctrl+Alt+S** |
-| New question | **Ctrl+Alt+Q** |
+| New question, earlier questions | **Ctrl+Alt+Q, Ctrl+Alt+E** |
 | Filter, find a text, sort, refresh, while in a table | **/, Ctrl+F, S, R** |
 | The menu of what is marked | **Shift+F10** |
 | Select more, select all | **Shift** with the arrows, **Ctrl+A** |
-| Make a column wider, narrower, fit it | **Ctrl+Alt+Right, Ctrl+Alt+Left, Shift+S** |
+| Make a column wider, narrower, fit it | **Ctrl+Alt+Right, Ctrl+Alt+Left, Ctrl+Alt+Down** |
 | Move a column | **Shift+Alt+Right, Shift+Alt+Left** |
 | Step out | **Esc** |
 
 **With several databases,** a key acts on what is marked: at the left while you are there, and otherwise in the open tab. The question before a roll back always names the database. If nothing is marked, Rowcomb asks you to choose and never takes the first one.
 
-**Every key has a second way.** Navigation mode, the menu and Find Action reach every action, so a key that a browser or a pane keeps for itself is never the only one. The keymap is data, and each place can have its own.
+**Every key has a second way.** Navigation mode, the menu and the search reach every action, so a key that a browser or a pane keeps for itself is never the only one. The keymap is data, and each place can have its own.
 
 ## Pictures and examples
 

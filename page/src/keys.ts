@@ -148,15 +148,15 @@ export const actions: Action[] = [
   { name: "Previous Tab", key: "Alt+Left", letter: "P", menu: "Go to", when: () => state.tabs.length > 1, run: () => goTab(state.tab - 1) },
   { name: "Close Tab", key: "Alt+W", letter: "W", menu: "Go to", when: () => state.tabs.length > 1, run: closeTab },
 
-  { name: "Filter Rows", key: "/", letter: "F", menu: "Table", when: () => inTable() || inTree(), run: () => { const t = tab(); if (inTree()) { document.querySelector<HTMLInputElement>(".treefind input")?.focus(); return; } if (t.kind === "table") { t.finding = "where"; draw(); } } },
-  { name: "Find a Text in the Rows", key: "Ctrl+F", also: ["Cmd+F"], menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.finding = "find"; draw(); } } },
+  { name: "Filter Rows", key: "/", letter: "F", menu: "Table", when: () => inTable() || inTree(), run: () => { const t = tab(); if (inTree()) { document.querySelector<HTMLInputElement>(".treefind input")?.focus(); return; } state.focus = "middle"; if (t.kind === "table") { t.finding = "where"; draw(); } } },
+  { name: "Find a Text in the Rows", key: "Ctrl+F", also: ["Cmd+F"], menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { state.focus = "middle"; t.finding = "find"; draw(); } } },
   { name: "Sort by This Column", key: "S", letter: "S", menu: "Table", when: inGrid, run: sort },
   { name: "Whole Row", key: "Enter", letter: "E", menu: "Table", when: () => inTable() && state.focus === "middle", run: details },
   { name: "Select All Rows", key: "Ctrl+A", also: ["Cmd+A"], menu: "Table", when: () => inGrid() && state.focus === "middle", run: () => selectAll(grid()!.g) },
   { name: "First Row", key: "Ctrl+Home", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") void load(t, "start"); } },
   { name: "Last Row", key: "Ctrl+End", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table" && !t.grid.sort) void load(t, "end"); } },
   { name: "Hide or Show Gone Rows", key: "G", letter: "G", menu: "Table", when: inTable, run: () => { look.noGone = !look.noGone; keep(); draw(); } },
-  { name: "Fit This Column", key: "Shift+S", menu: "Table", when: inGrid, run: () => column("fit") },
+  { name: "Fit This Column", key: "Ctrl+Alt+Down", menu: "Table", when: inGrid, run: () => column("fit") },
   { name: "Make This Column Wider", key: "Ctrl+Alt+Right", menu: "Table", when: inGrid, run: () => column("wider") },
   { name: "Make This Column Narrower", key: "Ctrl+Alt+Left", menu: "Table", when: inGrid, run: () => column("narrower") },
   { name: "Move This Column Right", key: "Shift+Alt+Right", menu: "Table", when: inGrid, run: () => column("right") },
@@ -184,7 +184,7 @@ export const actions: Action[] = [
   { name: "Roll Back Everything", key: "Shift+Ctrl+Alt+Z", letter: "X", menu: "Changes", when: remembers, run: () => askRollBack("everything") },
   { name: "Remember This State", key: "Ctrl+Alt+S", letter: "M", menu: "Changes", when: remembers, run: () => void takeCheckpoint() },
 
-  { name: "Earlier Questions", key: "Ctrl+Alt+E", letter: "B", menu: "Question", when: () => !!current(), run: () => openPalette("asked") },
+  { name: "Earlier Questions", key: "Ctrl+Alt+E", menu: "Question", when: () => !!current(), run: () => openPalette("asked") },
   { name: "Keep This Question", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim(); }, run: () => { const t = tab(); if (t.kind === "question") { state.overlay = "name"; state.overlayText = t.name ?? ""; draw(); } } },
   { name: "New Question", key: "Ctrl+Alt+Q", letter: "Q", menu: "Question", run: () => newQuestion() },
   { name: "Run the Question", key: "Ctrl+Enter", also: ["Cmd+Enter"], letter: "I", menu: "Question", when: inQuestion, run: () => void runQuestion() },
@@ -201,6 +201,9 @@ export const actions: Action[] = [
   { name: "Navigate", key: "Ctrl+.", also: ["Cmd+."], menu: "Page", run: () => { state.overlay = "navigate"; draw(); } },
   { name: "Step Out", key: "Esc", menu: "Page", run: back },
 ];
+// These modules know each other, so one of them can be asked for something before it has it. An action whose guard got lost that way would
+// be offered always, also in production. Then nothing at all is better.
+for (const a of actions) if (typeof a.run !== "function" || ("when" in a && typeof a.when !== "function")) throw new Error(`The action ${a.name} isn't whole`);
 export const usable = () => actions.filter((a) => !a.when || a.when());
 
 /** A key press as it is written in the list. */

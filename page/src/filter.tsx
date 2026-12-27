@@ -124,7 +124,7 @@ export function FilterBar({ t }: { t: TableTab }) {
       <div class={`where${g.filter ? " on" : ""}${bad ? " bad" : ""}`}>
         <Icon name="filter" />
         <input ref={box} spellcheck={false} autocomplete="off" aria-label={`${name}, in the language of the database`} placeholder={`${name}, such as ${example(t)}`} value={g.where}
-          onFocus={() => { if (t.finding !== "where") { t.finding = "where"; draw(); } }} onBlur={() => { setOpen(null); if (t.finding === "where") { t.finding = false; draw(); } }}
+          onFocus={() => { state.focus = "middle"; if (t.finding !== "where") { t.finding = "where"; draw(); } }} onBlur={() => { setOpen(null); if (t.finding === "where") { t.finding = false; draw(); } }}
           onInput={(e) => { g.where = e.currentTarget.value; suggest(false); draw(); }} onClick={() => suggest(false)} onKeyDown={key} />
         {waits && <button class="only go" title="Use this filter (Enter)" aria-label="Use this filter" onMouseDown={(e) => { e.preventDefault(); go(); }}><Icon name="run" /></button>}
         {(g.where || g.filter) && <button class="only" title="Show all rows again" aria-label="Clear the filter" onMouseDown={(e) => { e.preventDefault(); g.where = ""; if (g.filter) go(); else draw(); }}><Icon name="close" /></button>}
@@ -138,7 +138,7 @@ export function FilterBar({ t }: { t: TableTab }) {
       </div>
       <div class={`where text${g.find ? " on" : ""}`}>
         <Icon name="search" />
-        <input ref={find} spellcheck={false} autocomplete="off" aria-label="Show only rows that hold this text" placeholder="Text in any column" value={g.typed} onFocus={() => { if (t.finding !== "find") { t.finding = "find"; draw(); } }} onBlur={() => { if (t.finding === "find") { t.finding = false; draw(); } }}
+        <input ref={find} spellcheck={false} autocomplete="off" aria-label="Show only rows that hold this text" placeholder="Text in any column" value={g.typed} onFocus={() => { state.focus = "middle"; if (t.finding !== "find") { t.finding = "find"; draw(); } }} onBlur={() => { if (t.finding === "find") { t.finding = false; draw(); } }}
           onInput={(e) => { g.typed = e.currentTarget.value; draw(); }}
           onKeyDown={(e) => { if (e.key !== "Enter" && e.key !== "Escape") return; e.preventDefault(); e.stopPropagation(); find.current?.blur(); state.focus = "middle"; if (e.key === "Escape") { g.typed = g.find; t.finding = false; draw(); } else void apply(t, { find: g.typed }); }} />
         {(g.typed || g.find) && <button class="only" title="Clear" aria-label="Clear the text" onMouseDown={(e) => { e.preventDefault(); g.typed = ""; if (g.find) void apply(t, { find: "" }); else draw(); }}><Icon name="close" /></button>}
