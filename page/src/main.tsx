@@ -352,7 +352,7 @@ function App() {
   return (
     <div class={`app${now?.treated_as_production ? " live" : ""}`}>
       <header class="top">
-        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={() => { state.overlay = "menu"; state.overlayText = ""; draw(); }}>☰</button><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
+        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={() => { state.overlay = "menu"; state.overlayText = ""; draw(); }}>☰</button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
         <span class="right">{now && <Label d={now} />}<span class="hint"><kbd>F10</kbd> <span>Menu</span></span><span class="hint"><kbd>Ctrl+.</kbd> <span>Navigate</span></span></span>
       </header>
       <div class={`main${state.shown ? " shown" : ""}`}>

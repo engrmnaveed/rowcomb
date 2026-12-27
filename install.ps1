@@ -1,4 +1,4 @@
-# Installs Rowcomb for the user who runs this. It asks for no rights, and changes no settings.
+# Installs Rowcomb for the user who runs this. It needs no administrator rights, and changes no settings.
 #
 #   irm https://github.com/engrmnaveed/rowcomb/releases/latest/download/install.ps1 | iex
 #

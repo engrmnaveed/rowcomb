@@ -89,7 +89,7 @@ pub fn judge(
     if let Some(why) = found.own {
         return Verdict::new(
             Answer::Refuse,
-            format!("Refused by Rowcomb: {why}\nNothing was run. If this is needed, ask the user to do it in their own terminal."),
+            format!("Blocked by Rowcomb: {why}\nNothing was run. If this is needed, ask the user to do it in their own terminal."),
         );
     }
     if found.hits.is_empty() {
@@ -112,7 +112,7 @@ pub fn judge(
                 Err(why) => {
                     return Verdict::new(
                         Answer::Refuse,
-                        format!("Refused by Rowcomb: this command would destroy data, and Rowcomb can't check where.\n{why}"),
+                        format!("Blocked by Rowcomb: this command would destroy data, and Rowcomb can't check where.\n{why}"),
                     );
                 }
             }
@@ -156,7 +156,7 @@ pub fn judge_question(text: &str, dir: &Path, look: &dyn Fn(&Path) -> Result<Rea
             decide(&hit, &Landing::Unknown("It goes through the connection of another program.".into()), &reach)
         }
         Err(why) => {
-            Verdict::new(Answer::Refuse, format!("Refused by Rowcomb: this would destroy data, and Rowcomb can't check where.\n{why}"))
+            Verdict::new(Answer::Refuse, format!("Blocked by Rowcomb: this would destroy data, and Rowcomb can't check where.\n{why}"))
         }
     }
 }

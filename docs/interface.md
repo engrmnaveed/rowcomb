@@ -55,7 +55,7 @@ Name the database in the command, or ask the user.
 
 ## The page
 
-The layout follows a JetBrains IDE, so that people who use one find every window where they expect it. The look is our own: ink and honey, square corners, and honey only for what waits for the user. A label is always a word and a sign, never a colour alone.
+The layout follows a JetBrains IDE, so that people who use one find every window where they expect it. [The look](brand.md) is our own: ink and honey, square corners, and honey only for what waits for the user. A label is always a word and a sign, never a colour alone.
 
 | Where | What |
 |---|---|
