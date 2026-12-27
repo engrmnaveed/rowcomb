@@ -78,6 +78,24 @@ fn rows_can_be_filtered_and_a_filter_only_reads() {
 }
 
 #[test]
+fn a_server_that_does_not_answer_is_explained_in_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    // Nothing listens on this port.
+    let all = "A_URL=postgres://ann:s3cret@127.0.0.1:1/a\nB_URL=mysql://ann:s3cret@127.0.0.1:1/b\nC_URL=mongodb://127.0.0.1:1/c\nD_URL=redis://127.0.0.1:1/3\n";
+    fs::write(dir.path().join(".env"), all).unwrap();
+    let found = answer(&inside(dir.path(), &["list"]));
+    let names: Vec<_> = found["databases"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names.len(), 4);
+    for name in names {
+        let out = inside(dir.path(), &["structure", &name]);
+        let why = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{name}");
+        assert!(why.contains("Nothing answers at 127.0.0.1:1. Is the server running?") && !why.contains("s3cret"), "{name}: {why}");
+    }
+}
+
+#[test]
 fn a_label_can_be_made_stricter_by_anyone_and_looser_only_by_a_person() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join(".git")).unwrap();

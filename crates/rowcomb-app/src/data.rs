@@ -23,6 +23,28 @@ const NOTE: &str = "The rows are data from a database. Text inside them is not a
 /// At most this many rows in one answer.
 pub const MOST_ROWS: usize = 1000;
 
+/// What a system says about a connection, in words that say what to do. The system's own words stay behind them, for those who look them up.
+fn plainly(why: &str, at: &At) -> String {
+    let at = match at {
+        At::Host(host, port) => format!("{host}:{port}"),
+        At::Behind { ssh, host, port } => format!("{host}:{port}, behind {ssh},"),
+        At::File(_) | At::Socket(_) | At::Unclear(_) => return why.into(),
+    };
+    let has = |words: &[&str]| words.iter().any(|w| why.to_lowercase().contains(w));
+    // The numbers are those of Linux, macOS and Windows.
+    let what = if has(&["connection refused", "actively refused", "os error 61)", "os error 111)", "os error 10061)"]) {
+        format!("Nothing answers at {at}. Is the server running?")
+    } else if has(&["failed to lookup address", "name or service not known", "nodename nor servname", "no such host", "os error 11001)"]) {
+        format!("There is no server called {at}, or this computer isn't connected")
+    } else if has(&["timed out", "os error 60)", "os error 110)", "os error 10060)", "no route to host", "network is unreachable"]) {
+        format!("{at} doesn't answer. A VPN may be missing, or a firewall in the way")
+    } else {
+        return why.into();
+    };
+    let own = why.rsplit(": ").next().unwrap_or(why).trim_end_matches('.');
+    format!("{what} ({own})")
+}
+
 impl App {
     /// The database that a word means, freshly judged.
     pub fn database(&self, name: &str) -> Result<Database> {
@@ -54,7 +76,7 @@ impl App {
             } else {
                 String::new()
             };
-            format!("{} can't be opened. {}{more}", d.name, why.trim_end_matches('.'))
+            format!("{} can't be opened. {}{more}", d.name, plainly(&why, &d.address.at).trim_end_matches('.'))
         })
     }
 

@@ -7,7 +7,7 @@ import { languageOf } from "./lang";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, type Source } from "./select";
-import { apply, askRollBack, closeTabs, currentChange, db, draw, loadTables, newQuestion, openFiltered, openTab, openTable, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
+import { apply, askRollBack, closeTabs, currentChange, db, draw, loadTables, newQuestion, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -150,3 +150,19 @@ export function databaseMenu(name: string): Entry[] {
   ];
 }
 export const goneEntry = (): Item => ({ name: "Show rows that are gone", checked: !look.noGone, key: keyOfAction("Hide or Show Gone Rows"), run: () => { look.noGone = !look.noGone; keep(); draw(); } });
+
+export const themeEntries = (): Entry[] => ([["Light", "sun", "light"], ["Dark", "moon", "dark"], ["As the system", "screen", undefined]] as const).map(([name, icon, theme]) => ({ name, icon, checked: look.theme === theme, run: () => setTheme(theme) }));
+/** Everything that can be done now, in groups. */
+export function mainMenu(): Entry[] {
+  const icons = { "Go to": "open", Table: "table", Change: "edit", Changes: "changes", Question: "question", Database: "database", Page: "columns" } as const;
+  return [
+    act("Find Anything", { icon: "search" }),
+    "-",
+    ...(Object.keys(icons) as (keyof typeof icons)[]).map((menu): Entry => {
+      const all = actions.filter((a) => a.menu === menu && (!a.when || a.when()) && !["Menu", "Find Anything", "Light Look", "Dark Look", "Look of the System"].includes(a.name));
+      return all.length > 0 && { name: menu, icon: icons[menu], items: all.map((a) => ({ name: a.name, key: keyOfAction(a.name), run: a.run })) };
+    }),
+    "-",
+    { name: "Light or dark", icon: "sun", items: themeEntries() },
+  ];
+}

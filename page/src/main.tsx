@@ -1,23 +1,21 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Change, TableChanges, Value } from "./api";
-import { Details, dragEdge, Grid, plain, widths } from "./grid";
+import { Details, Grid, plain, widths } from "./grid";
 import { canAdd, mayChange, openForm, pending, tableOf, writeForm } from "./edit";
 import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
-import { actions, back, compare, find, grid, named, show, usable, type Action } from "./keys";
-import { Count, eventName, Label, Left, openItem } from "./left";
+import { actions, back, compare, find, grid, named, show, usable } from "./keys";
+import { Count, eventName, Label, Left, openItem, unfold } from "./left";
 import { keepNow, look } from "./look";
 import { menuKey, Menus, openMenu, openMenuAt } from "./menu";
-import { columnsMenu, goneEntry, keyOfAction, saveMenu, tabMenu } from "./menus";
+import { parts, statements } from "./parts";
+import { found, openPalette, Palette } from "./palette";
+import { keepQuestion, QuestionTab } from "./question";
+import { Button, Key, Tool } from "./small";
+import { columnsMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, themeEntries } from "./menus";
 import { chosen, shown, unselect, type Source } from "./select";
-import { activate, begin, changesOf, closeTabs, db, documents, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
-
-const Key = ({ k }: { k: string }) => <kbd>{k}</kbd>;
-function Button({ a, name, go }: { a: string; name?: string; go?: boolean }) {
-  const action = actions.find((x) => x.name === a)!;
-  return <button class={`btn${go ? " go" : ""}`} onClick={action.run}>{action.key && <Key k={keyOfAction(a)!} />} {name ?? action.name}</button>;
-}
+import { activate, begin, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
 
 function StartTab() {
   const dbs = state.start?.databases ?? [];
@@ -45,12 +43,11 @@ function StartTab() {
         </tbody>
       </table>
       <p class="quiet">To add another one, in your own terminal: <code>rowcomb connect {"<name> <address>"}</code>. With <code>--ssh {"<server>"}</code> it goes through your own ssh.</p>
-      <p class="quiet keys"><Key k="↑ ↓" /> move <Key k="Enter" /> open <Key k="Ctrl+Shift+A" /> find any action</p>
+      <p class="quiet keys"><Key k="↑ ↓" /> move <Key k="Enter" /> open <Key k={keyOfAction("Find Anything")!} /> find a table or an action</p>
     </div>
   );
 }
 
-const Tool = ({ icon, name, run, children }: { icon: Name; name: string; run: (e: MouseEvent) => void; children?: preact.ComponentChildren }) => <button class="tool-btn" title={name} aria-label={name} onClick={run}><Icon name={icon} />{children}</button>;
 
 function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
   const g = t.grid, c = changesOf(t.db, t.table), d = db(t.db), since = state.changes[t.db], s: Source = { db: t.db, table: t.table };
@@ -148,78 +145,6 @@ function Comparison({ c, at, wide, since, pick }: { c: TableChanges; at: number;
   return wide ? <div class="halves">{table("before", `At the checkpoint, ${since}`)}{table("now", "Now")}</div> : table("both", `Before, at ${since}, and now`);
 }
 
-/** The names of tables and columns that fit what is being typed. */
-function namesFor(name: string, text: string, at: number): { from: number; names: { name: string; what: string }[] } {
-  const from = at - (text.slice(0, at).match(/[\w$]*$/)?.[0].length ?? 0), typed = text.slice(from, at).toLowerCase();
-  const tables = state.tables[name];
-  if (!Array.isArray(tables)) return { from, names: [] };
-  const words = new Set(text.toLowerCase().match(/[\w$]+/g));
-  // After `t.`, only the columns of the table that `t` stands for.
-  const front = text.slice(0, from).match(/([\w$]+)\.$/)?.[1]?.toLowerCase();
-  const meant = front && (text.toLowerCase().match(new RegExp(`(?:from|join|,)\\s+"?([\\w$.]+)"?\\s+(?:as\\s+)?${front.replace(/\$/g, "\\$")}\\b`))?.[1] ?? front);
-  const used = tables.filter((t) => (meant ? t.name.toLowerCase() === meant : words.has(t.name.toLowerCase())));
-  const columns = used.flatMap((t) => t.columns.map((c) => ({ name: c.name, what: `${c.kind}${t.key.includes(c.name) ? ", key" : ""}` })));
-  // After `db.` stand the collections, and after one of them what can be asked.
-  const asks = ["find", "findOne", "aggregate", "countDocuments", "distinct", "getIndexes"].map((n) => ({ name: n, what: "question" }));
-  const names = tables.map((t) => ({ name: t.name, what: t.kind }));
-  const all = documents() && front ? (front === "db" ? names : asks) : front ? columns : [...columns, ...names];
-  const seen = new Set<string>();
-  return { from, names: all.filter((n) => n.name.toLowerCase().startsWith(typed) && n.name.toLowerCase() !== typed && !seen.has(n.name) && seen.add(n.name)).slice(0, 8) };
-}
-
-function QuestionTab({ t }: { t: Extract<Tab, { kind: "question" }> }) {
-  const box = useRef<HTMLTextAreaElement>(null), ghost = useRef<HTMLPreElement>(null);
-  const [offer, setOffer] = useState<{ from: number; names: { name: string; what: string }[]; at: number; x: number; y: number } | null>(null);
-  // At once, or the first letters go elsewhere.
-  useLayoutEffect(() => { if (state.focus === "middle" && !state.overlay) box.current?.focus(); }, [t.number, state.focus, state.overlay]);
-  const suggest = (always: boolean) => {
-    const b = box.current!, n = namesFor(t.db, b.value, b.selectionStart);
-    if (!n.names.length || (!always && b.selectionStart - n.from < 2 && b.value[n.from - 1] !== ".")) return setOffer(null);
-    // Where the cursor is on the screen: the same text in an element that can be measured.
-    const g = ghost.current!;
-    g.textContent = b.value.slice(0, n.from);
-    const mark = document.createElement("span");
-    mark.textContent = ".";
-    g.append(mark);
-    setOffer({ ...n, at: 0, x: Math.min(mark.offsetLeft, b.clientWidth - 240), y: mark.offsetTop + 20 - b.scrollTop });
-  };
-  const take = (name: string) => {
-    const b = box.current!, quoted = (documents() ? /^[a-z_$][\w$]*$/i : /^[a-z_][a-z0-9_$]*$/).test(name) ? name : `"${name.replace(/"/g, '""')}"`;
-    b.setRangeText(quoted, offer!.from, b.selectionStart, "end");
-    t.text = b.value;
-    setOffer(null);
-    draw();
-  };
-  const key = (e: KeyboardEvent) => {
-    if (e.ctrlKey && e.key === " ") { e.preventDefault(); e.stopPropagation(); return suggest(true); }
-    if (!offer) return;
-    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (step) setOffer({ ...offer, at: (offer.at + step + offer.names.length) % offer.names.length });
-    else if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.metaKey) take(offer.names[offer.at]!.name);
-    else if (e.key === "Escape") setOffer(null);
-    else return;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-  const a = t.answer, s: Source = { db: t.db, table: null };
-  return (
-    <>
-      <div class="bar"><span class="quiet">Asks <b>{t.db}</b></span><Button a="Run the Question" name={t.busy ? "Running…" : "Run"} go /><span class="quiet push">It can only read. The database itself takes care of that.</span></div>
-      <div class="editor" style={{ height: `${look.editor ?? 220}px` }}>
-        <textarea ref={box} spellcheck={false} autocomplete="off" aria-label={`A question to ${t.db}`} placeholder={{ mongodb: 'db.trees.find({kind: "Apple"})', redis: "GET …" }[db(t.db)?.kind ?? ""] ?? "select …"} value={t.text} onKeyDown={key} onInput={(e) => { t.text = e.currentTarget.value; suggest(false); keepTabs(); }} onBlur={() => setOffer(null)} onFocus={() => { state.focus = "middle"; }} />
-        <pre ref={ghost} class="ghost" aria-hidden="true" />
-        {offer && <div class="offer" role="listbox" style={{ left: `${offer.x}px`, top: `${offer.y}px` }}>{offer.names.map((n, i) => <div role="option" aria-selected={i === offer.at} class={i === offer.at ? "sel" : ""} key={n.name} onMouseDown={(e) => { e.preventDefault(); take(n.name); }}><b>{n.name}</b><span class="quiet">{n.what}</span></div>)}</div>}
-      </div>
-      <div class="seam" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.editor ?? 220, 1, (n) => { look.editor = Math.max(80, Math.min(innerHeight - 260, n)); }, true)} />
-      {t.why && <p class="pad gone wrap">{t.why}</p>}
-      {t.why && mayChange(t.db) && <p class="pad quiet">Is it meant to change data? <Button a="Run It as a Change" name="Look at what it changes…" /></p>}
-      {a && <div class="bar quiet">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{t.more ? ", and there are more" : ""} in {t.milliseconds} ms
-        <span class="tools"><Tool icon="columns" name="Columns" run={(e) => openMenuAt(e.currentTarget as Element, columnsMenu(a, s, true))} /><Tool icon="save" name="Save the answer" run={(e) => openMenuAt(e.currentTarget as Element, saveMenu(a, s))} /></span></div>}
-      {a && <div class="split"><Grid t={null} g={a} s={s} key={`${t.number} ${a.columns.join()}`} /></div>}
-    </>
-  );
-}
-
 function StructureTab({ t }: { t: Extract<Tab, { kind: "structure" }> }) {
   const all = state.tables[t.db], table = Array.isArray(all) ? all.find((x) => x.name === t.table) : undefined, c = changesOf(t.db, t.table);
   if (!table) return <p class="pad quiet">{typeof all === "string" ? all : "This table isn't there any more."}</p>;
@@ -284,7 +209,7 @@ function Tabs() {
     <div class="tabs" role="tablist" ref={box} onWheel={(e) => { if (!e.deltaX) box.current!.scrollLeft += e.deltaY; }}>
       {state.tabs.map((t, i) => (
         <div role="tab" tabIndex={i === state.tab ? 0 : -1} aria-selected={i === state.tab} class={`${i === state.tab ? "on" : ""}${land === i ? " before" : ""}${land === state.tabs.length && i === land - 1 ? " after" : ""}`} key={`${t.kind} ${"db" in t ? t.db : ""} ${"table" in t ? t.table : ""} ${t.kind === "question" ? t.number : ""}`}
-          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onAuxClick={(e) => e.preventDefault()} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tabMenu(i)); }}>
+          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onAuxClick={(e) => e.preventDefault()} onDblClick={() => { if (t.kind === "question" && t.text.trim()) actions.find((a) => a.name === "Keep This Question")!.run(); }} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tabMenu(i)); }}>
           <Icon name={signOf(t)} /><span>{nameOf(t)}</span>{many && "db" in t && <small>{t.db}</small>}{t.kind === "table" && pending(t.grid).length > 0 && <b class="honey" title="Not written yet">✎</b>}
           {t.kind !== "start" && <button class="only" tabIndex={-1} title={`Close (${keyOfAction("Close Tab")})`} aria-label={`Close ${nameOf(t)}`} onClick={() => closeTabs([t])}><Icon name="close" /></button>}
         </div>
@@ -316,10 +241,6 @@ function Toast() {
   );
 }
 
-function matching(): Action[] {
-  const typed = state.overlayText.toLowerCase().split(/\s+/).filter(Boolean);
-  return usable().filter((a) => typed.every((w) => a.name.toLowerCase().includes(w)));
-}
 function Overlay() {
   const box = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => { box.current?.focus(); }, [state.overlay]);
@@ -327,7 +248,7 @@ function Overlay() {
     const c = state.confirm;
     return (
       <div class="shade"><div class="box wait dialog" role="alertdialog" aria-label={c.title}>
-        <h2>{c.title}</h2><ul>{c.points.map((p) => <li key={p}>{p}</li>)}</ul>
+        <h2>{c.title}</h2>{c.text && <pre class="words">{c.text}</pre>}<ul>{c.points.map((p) => <li key={p}>{p}</li>)}</ul>
         {c.why && <p class="gone">{c.why}</p>}
         <button class="btn go" disabled={c.busy} onClick={() => void confirm()}><Key k="Enter" /> {c.busy ? (c.doing ?? "Rolling back…") : c.yes}</button><button class="btn" onClick={back}><Key k="Esc" /> Cancel</button>
       </div></div>
@@ -352,15 +273,18 @@ function Overlay() {
       </div></div>
     );
   }
-  if (state.overlay === "menu" || state.overlay === "find") {
-    const all = matching(), at = Math.min(state.overlayCursor, Math.max(0, all.length - 1));
+  if (state.overlay === "name") {
+    const t = tab();
     return (
-      <div class="shade top-shade" onClick={back}><div class="box dialog list" role="dialog" aria-label="Every action" onClick={(e) => e.stopPropagation()}>
-        <input ref={box} class="field" placeholder="Find an action" aria-label="Find an action" value={state.overlayText} onInput={(e) => { state.overlayText = e.currentTarget.value; state.overlayCursor = 0; draw(); }} />
-        <div role="listbox" class="actions">{all.map((a, i) => <div role="option" aria-selected={i === at} key={a.name} class={i === at ? "sel" : ""} ref={(e) => { if (e && i === at) e.scrollIntoView({ block: "nearest" }); }} onClick={() => { state.overlay = null; a.run(); draw(); }}><span>{state.overlay === "menu" && <small class="faint">{a.menu} › </small>}{a.name}</span>{a.key && <kbd>{keyOfAction(a.name)}</kbd>}</div>)}{!all.length && <p class="quiet">No action has this name</p>}</div>
-      </div></div>
+      <div class="shade" onClick={back}><form class="box dialog" aria-label="Keep this question" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); const n = state.overlayText.trim(); if (!n || t.kind !== "question") return; state.overlay = null; keepQuestion(t, n); }}>
+        <h2>Keep this question</h2>
+        <p class="quiet">Under a name you find it again with one search, and in the list of earlier questions.</p>
+        <input ref={box} class="field" spellcheck={false} autocomplete="off" aria-label="Its name" placeholder="Kilos by picker" value={state.overlayText} onInput={(e) => { state.overlayText = e.currentTarget.value; draw(); }} />
+        <p><button class="btn go" type="submit" disabled={!state.overlayText.trim()}><Key k="Enter" /> Keep</button><button class="btn" type="button" onClick={back}><Key k="Esc" /> Cancel</button></p>
+      </form></div>
     );
   }
+  if (state.overlay === "find" || state.overlay === "asked") return <Palette />;
   return null;
 }
 function NewRow() {
@@ -395,13 +319,13 @@ function App() {
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;
-  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Any Action"]).map((n) => actions.find((a) => a.name === n)!);
+  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Anything"]).map((n) => actions.find((a) => a.name === n)!);
   document.title = [t.kind === "start" ? "" : nameOf(t), now?.name, state.start?.project].filter(Boolean).join(" · ") || "Rowcomb";
   return (
     <div class={`app${now?.treated_as_production ? " live" : ""}`}>
       <header class="top">
-        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={() => { state.overlay = "menu"; state.overlayText = ""; draw(); }}><Icon name="menu" /></button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
-        <span class="right">{now && <Label d={now} />}<span class="hint"><kbd>F10</kbd> <span>Menu</span></span><span class="hint"><kbd>Ctrl+.</kbd> <span>Navigate</span></span></span>
+        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={(e) => openMenuAt(e.currentTarget, mainMenu())}><Icon name="menu" /></button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
+        <button class="seek" title="Find a table, a question or an action" onClick={() => openPalette("find")}><Icon name="search" /><span>Find a table or an action</span><kbd>{keyOfAction("Find Anything")}</kbd></button><span class="right">{now && <Label d={now} />}<Tool icon={look.theme === "light" ? "sun" : look.theme === "dark" ? "moon" : "screen"} name="Light or dark" run={(e) => openMenuAt(e.currentTarget as Element, themeEntries())} /></span>
       </header>
       <div class={`main${state.shown ? " shown" : ""}`}>
         <nav class="strip" aria-label="Windows">{strip.map(([w, sign, n, dot], i) => <>{i === 2 && <span class="gap" />}<button key={w} class={state.shown && state.left === w ? "on" : ""} title={`${w[0]!.toUpperCase()}${w.slice(1)} (Alt+${n})`} aria-label={w} onClick={() => show(w)}><Icon name={sign} /><small>{n}</small>{dot && <span class="dot" title="Something waits here" />}</button></>)}</nav>
@@ -429,8 +353,14 @@ function move(pressed: string): boolean {
       state.cursor[state.left] = next;
       queueMicrotask(() => document.getElementById(`item-${next}`)?.scrollIntoView({ block: "nearest" }));
     } else if (pressed === "Enter" || pressed === "F4") openItem(items[at]);
-    else if (pressed === "Right") { const i = items[at]; if (i?.kind === "db" && !state.open.has(i.db!)) openItem(i); else if (i?.kind === "db") state.cursor[state.left] = Math.min(items.length - 1, at + 1); }
-    else if (pressed === "Left") { const i = items[at]; if (i?.kind === "db" && state.open.has(i.db!)) openItem(i); else if (i?.db) state.cursor[state.left] = Math.max(0, items.findIndex((x) => x.kind === "db" && x.db === i.db)); }
+    else if (pressed === "Right") { const i = items[at]; if (i?.kind === "db" && !state.open.has(i.db!)) openItem(i); else if (i?.kind === "table" && !state.unfolded.has(`${i.db}\n${i.table}`)) unfold(i); else if (i?.kind === "db" || i?.kind === "table") state.cursor[state.left] = Math.min(items.length - 1, at + 1); }
+    else if (pressed === "Left") {
+      const i = items[at];
+      if (i?.kind === "db" && state.open.has(i.db!)) openItem(i);
+      else if (i?.kind === "table" && state.unfolded.has(`${i.db}\n${i.table}`)) unfold(i);
+      else if (i?.kind === "column") state.cursor[state.left] = Math.max(0, items.findIndex((x) => x.kind === "table" && x.db === i.db && x.table === i.table));
+      else if (i?.db) state.cursor[state.left] = Math.max(0, items.findIndex((x) => x.kind === "db" && x.db === i.db));
+    }
     else if (pressed === "Tab") state.focus = "middle";
     else return false;
     draw();
@@ -478,6 +408,11 @@ addEventListener("keydown", (e) => {
     if (pressed === "Esc") { done(); back(); }
     return;
   }
+  // A name is typed like in every form.
+  if (state.overlay === "name") {
+    if (pressed === "Esc") { done(); back(); }
+    return;
+  }
   // A form is filled with the keys that a browser has for forms.
   if (state.form && !state.overlay) {
     if (pressed === "Esc") { done(); back(); }
@@ -492,10 +427,10 @@ addEventListener("keydown", (e) => {
     return draw();
   }
   if (state.overlay) {
-    const all = matching(), step = { Down: 1, Up: -1, PageDown: 10, PageUp: -10 }[pressed];
+    const all = found(), step = { Down: 1, Up: -1, PageDown: 10, PageUp: -10 }[pressed];
     if (step) { done(); state.overlayCursor = Math.max(0, Math.min(all.length - 1, state.overlayCursor + step)); return draw(); }
-    if (pressed === "Enter") { done(); state.overlay = null; all[Math.min(state.overlayCursor, all.length - 1)]?.run(); return draw(); }
-    if (pressed === "Esc" || pressed === "F10") { done(); back(); }
+    if (pressed === "Enter") { done(); state.overlay = null; const f = all[Math.min(state.overlayCursor, all.length - 1)]; f?.run(); return draw(); }
+    if (pressed === "Esc") { done(); back(); }
     return;
   }
   // In a text field, only keys that can't be typed count.
@@ -520,10 +455,10 @@ onDraw(() => {
   render(<App />, root);
   // The keys go where the mark is, and not into a field that is still open in the middle.
   const at = document.activeElement;
-  if (state.focus === "left" && !state.overlay && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement)) at.blur();
+  if (state.focus === "left" && !state.overlay && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) && !at.closest(".tool")) at.blur();
 });
 measure();
 draw();
 void begin();
 // For tests, which can't see what is in a module.
-Object.assign(window, { rowcomb: { state, actions, draw } });
+Object.assign(window, { rowcomb: { state, actions, draw, statements, parts } });

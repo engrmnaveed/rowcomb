@@ -1,4 +1,5 @@
 // Changing rows by hand. Nothing is written until the user has seen all of it once more.
+import { meantText, remember } from "./question";
 import { ask, type Table, type Value } from "./api";
 import { db, draw, keyOf, loadChanges, loadTables, nothing, refreshStart, reload, state, tab, tell, type GridState } from "./state";
 
@@ -143,18 +144,22 @@ export function takeBack() {
 export async function runChange() {
   const t = tab();
   if (t.kind !== "question" || t.busy || !t.text.trim() || !mayChange(t.db)) return;
+  // The same text is tried, shown and written, whatever happens to the field in the meantime.
+  const statement = meantText(t);
   t.busy = true;
   draw();
   let rows: number | null = null, large: string[] = [];
-  try { ({ rows, too_large: large } = await ask<{ rows: number | null; too_large: string[] }>("try", { database: t.db, statement: t.text })); t.why = ""; } catch (e) { t.why = e instanceof Error ? e.message : String(e); }
+  try { ({ rows, too_large: large } = await ask<{ rows: number | null; too_large: string[] }>("try", { database: t.db, statement })); t.why = ""; } catch (e) { t.why = e instanceof Error ? e.message : String(e); }
   t.busy = false;
   if (t.why) return draw();
   if (rows === 0) { t.why = "It would change no row, so nothing was written."; return draw(); }
   state.confirm = {
     title: rows === null ? `Run this in ${t.db}?` : `Change ${plural(rows, "row")} in ${t.db}?`, yes: "Run", doing: "Running…", since: Date.now(), why: "", busy: false,
+    text: statement,
     points: [rows === null ? "This database can't try it without doing it, so how much it changes isn't known." : "It was tried, and taken back again. If it is about another number of rows now, nothing is written.", FIRST, ...(large.length ? [`But not there, because it is too large to copy: ${large.join(", ")}.`] : [])],
     go: async () => {
-      await ask("change", { database: t.db, statement: t.text, rows });
+      await ask("change", { database: t.db, statement, rows });
+      remember(t.db, statement);
       t.answer = null;
       await Promise.all([refreshStart(), loadChanges(t.db), loadTables(t.db)]);
       for (const o of state.tabs) if (o.kind === "table" && o.db === t.db) void reload(o);

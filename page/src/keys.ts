@@ -1,12 +1,13 @@
 // Every action with its key. This is data, so another place can bring other keys, and each action can be found without one.
 import {
   apply, askRollBack, changesOf, closeTab, current, currentChange, db, draw, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
-  activate, refreshStart, reload, review, reviewTable, runQuestion, sortBy, state, stricter, tab, takeCheckpoint, tell, load, type Window3,
+  activate, refreshStart, reload, review, reviewTable, runQuestion, setTheme, sortBy, state, stricter, tab, takeCheckpoint, tell, load, type Window3,
 } from "./state";
 import { moveColumn, setWidth, widthOf } from "./grid";
 import { keep, look } from "./look";
+import { openPalette } from "./palette";
 import { openMenuAt } from "./menu";
-import { cellMenu, databaseMenu, headerMenu, tabMenu, tableEntries } from "./menus";
+import { cellMenu, databaseMenu, headerMenu, mainMenu, tabMenu, tableEntries } from "./menus";
 import { selectAll, shown, unselect, type Source } from "./select";
 import { canAdd, canChange, dropEdits, hasPending, mayChange, openForm, removeRow, runChange, setCell, startTyping, takeBack, write } from "./edit";
 
@@ -137,6 +138,7 @@ function refresh() {
 }
 const goTab = (i: number) => activate((i + state.tabs.length) % state.tabs.length);
 const inGrid = () => !!grid();
+const inTree = () => state.focus === "left" && state.shown && state.left === "databases";
 
 export const actions: Action[] = [
   { name: "Databases", key: "Alt+1", letter: "D", menu: "Go to", run: () => show("databases") },
@@ -146,7 +148,7 @@ export const actions: Action[] = [
   { name: "Previous Tab", key: "Alt+Left", letter: "P", menu: "Go to", when: () => state.tabs.length > 1, run: () => goTab(state.tab - 1) },
   { name: "Close Tab", key: "Alt+W", letter: "W", menu: "Go to", when: () => state.tabs.length > 1, run: closeTab },
 
-  { name: "Filter Rows", key: "/", letter: "F", menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.finding = "where"; draw(); } } },
+  { name: "Filter Rows", key: "/", letter: "F", menu: "Table", when: () => inTable() || inTree(), run: () => { const t = tab(); if (inTree()) { document.querySelector<HTMLInputElement>(".treefind input")?.focus(); return; } if (t.kind === "table") { t.finding = "where"; draw(); } } },
   { name: "Find a Text in the Rows", key: "Ctrl+F", also: ["Cmd+F"], menu: "Table", when: inTable, run: () => { const t = tab(); if (t.kind === "table") { t.finding = "find"; draw(); } } },
   { name: "Sort by This Column", key: "S", letter: "S", menu: "Table", when: inGrid, run: sort },
   { name: "Whole Row", key: "Enter", letter: "E", menu: "Table", when: () => inTable() && state.focus === "middle", run: details },
@@ -182,6 +184,8 @@ export const actions: Action[] = [
   { name: "Roll Back Everything", key: "Shift+Ctrl+Alt+Z", letter: "X", menu: "Changes", when: remembers, run: () => askRollBack("everything") },
   { name: "Remember This State", key: "Ctrl+Alt+S", letter: "M", menu: "Changes", when: remembers, run: () => void takeCheckpoint() },
 
+  { name: "Earlier Questions", key: "Ctrl+Alt+E", letter: "B", menu: "Question", when: () => !!current(), run: () => openPalette("asked") },
+  { name: "Keep This Question", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim(); }, run: () => { const t = tab(); if (t.kind === "question") { state.overlay = "name"; state.overlayText = t.name ?? ""; draw(); } } },
   { name: "New Question", key: "Ctrl+Alt+Q", letter: "Q", menu: "Question", run: () => newQuestion() },
   { name: "Run the Question", key: "Ctrl+Enter", also: ["Cmd+Enter"], letter: "I", menu: "Question", when: inQuestion, run: () => void runQuestion() },
   { name: "Run It as a Change", key: "Ctrl+Shift+Enter", also: ["Cmd+Shift+Enter"], menu: "Question", when: () => { const t = tab(); return t.kind === "question" && mayChange(t.db); }, run: () => void runChange() },
@@ -189,8 +193,11 @@ export const actions: Action[] = [
   { name: "Call It Production", key: "P", menu: "Database", when: () => state.focus === "left" && state.left === "databases" && leftItems()[state.cursor.databases]?.kind === "db", run: () => { const i = leftItems()[state.cursor.databases]; if (i?.db) void stricter(i.db); } },
 
   { name: "Menu of What Is Marked", key: "Shift+F10", also: ["ContextMenu"], menu: "Page", run: menuHere },
-  { name: "Menu", key: "F10", menu: "Page", run: () => { state.overlay = "menu"; state.overlayCursor = 0; state.overlayText = ""; draw(); } },
-  { name: "Find Any Action", key: "Ctrl+Shift+A", also: ["Cmd+Shift+A"], letter: "A", menu: "Page", run: () => { state.overlay = "find"; state.overlayCursor = 0; state.overlayText = ""; draw(); } },
+  { name: "Menu", key: "F10", menu: "Page", run: () => openMenuAt(document.querySelector(".top button"), mainMenu(), true) },
+  { name: "Find Anything", key: "Ctrl+K", also: ["Cmd+K", "Ctrl+Shift+A", "Cmd+Shift+A"], letter: "A", menu: "Page", run: () => openPalette("find") },
+  { name: "Light Look", menu: "Page", when: () => look.theme !== "light", run: () => setTheme("light") },
+  { name: "Dark Look", menu: "Page", when: () => look.theme !== "dark", run: () => setTheme("dark") },
+  { name: "Look of the System", menu: "Page", when: () => !!look.theme, run: () => setTheme(undefined) },
   { name: "Navigate", key: "Ctrl+.", also: ["Cmd+."], menu: "Page", run: () => { state.overlay = "navigate"; draw(); } },
   { name: "Step Out", key: "Esc", menu: "Page", run: back },
 ];

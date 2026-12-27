@@ -5,7 +5,7 @@ import { draw, state } from "./state";
 
 export interface Item { name: string; key?: string; icon?: Name; run?: () => void; items?: Entry[]; /** Why it can't be used right now. */ off?: string; checked?: boolean; strong?: boolean }
 export type Entry = Item | "-" | false | null | undefined;
-export interface MenuState { x: number; y: number; items: (Item | "-")[]; at: number; /** The one that is open beside it. */ sub: MenuState | null; back: Element | null }
+export interface MenuState { x: number; y: number; items: (Item | "-")[]; at: number; /** The one that is open beside it. */ sub: MenuState | null; /** Where the keys go afterwards, if that isn't the table. */ back: Element | null }
 
 const clean = (all: Entry[]) => {
   const kept = all.filter((i): i is Item | "-" => !!i);
@@ -15,7 +15,7 @@ const clean = (all: Entry[]) => {
 export function openMenu(x: number, y: number, items: Entry[], byKey = false) {
   const all = clean(items);
   if (!all.length) return;
-  state.menu = { x, y, items: all, at: byKey ? next(all, -1, 1) : -1, sub: null, back: document.activeElement };
+  state.menu = { x, y, items: all, at: byKey ? next(all, -1, 1) : -1, sub: null, back: byKey || document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null };
   draw();
 }
 /** Opens it below something, such as a button or the marked cell. */

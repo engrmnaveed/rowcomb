@@ -2,6 +2,7 @@
 import type { Edit } from "./edit";
 import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab } from "./look";
 import type { MenuState } from "./menu";
+import { meantText, remember } from "./question";
 import { ask, listen, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
@@ -35,10 +36,10 @@ export type Tab =
   | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; /** Which field is being typed in. */ finding: false | "where" | "find" }
   | { kind: "structure"; db: string; table: string }
   | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean }
-  | { kind: "question"; db: string; number: number; name?: string; text: string; answer: GridState | null; milliseconds: number; more: boolean; why: string; busy: boolean }
+  | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; milliseconds: number; more: boolean; why: string; busy: boolean }
   | { kind: "event"; entry: Entry };
 export type Window3 = "databases" | "changes" | "record";
-export interface Confirm { title: string; points: string[]; yes: string; doing?: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
+export interface Confirm { title: string; /** What will run, as it stands. */ text?: string; points: string[]; yes: string; doing?: string; go: () => Promise<void>; since: number; why: string; busy: boolean }
 
 export interface Told { text: string; action?: { name: string; run: () => void }; bad?: boolean; until: number }
 
@@ -59,7 +60,7 @@ export const state = {
   heardUpTo: 0,
   tabs: [{ kind: "start" }] as Tab[],
   tab: 0,
-  overlay: null as null | "menu" | "find" | "navigate" | "production",
+  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production",
   overlayCursor: 0,
   overlayText: "",
   confirm: null as Confirm | null,
@@ -69,6 +70,10 @@ export const state = {
   last: null as { db: string; table: string; since: string; keys: Value[][]; written: object } | null,
   told: null as Told | null,
   menu: null as MenuState | null,
+  /** What is looked for in the tree, and the tables in it that show their columns. */
+  treeFind: "", unfolded: new Set<string>(),
+  /** A database that the cursor goes to as soon as it is there. */
+  markDatabase: null as string | null,
   narrow: false,
   /** Production rows can be read by an agent that shares this page. The user has been told so. */
   warned: new Set<string>(),
@@ -90,7 +95,7 @@ export const documents = () => { const t = tab(); return "db" in t && db(t.db)?.
 /** The word for a value that isn't there. In a document, `null` is a value like others. */
 export const nothing = () => (documents() ? "no field" : "NULL");
 export const tab = (): Tab => state.tabs[state.tab] ?? { kind: "start" };
-export interface Item { kind: "db" | "table" | "change" | "point" | "entry" | "note"; db?: string; table?: string; id?: string; index?: number; text?: string }
+export interface Item { kind: "db" | "table" | "column" | "change" | "point" | "entry" | "note"; db?: string; table?: string; id?: string; index?: number; text?: string }
 
 /** What stands in the window, line by line, as the cursor goes through it. */
 export function leftItems(): Item[] {
@@ -99,15 +104,26 @@ export function leftItems(): Item[] {
   if (state.left === "databases") {
     // Those of the project first, and then those that the user has added.
     dbs.sort((a, b) => Number(a.added) - Number(b.added));
+    const typed = state.treeFind.trim().toLowerCase(), fits = (n: string) => n.toLowerCase().includes(typed);
     for (const d of dbs) {
-      all.push({ kind: "db", db: d.name });
-      if (!state.open.has(d.name)) continue;
       const tables = state.tables[d.name];
-      if (typeof tables === "string") all.push({ kind: "note", text: tables });
+      // What is looked for shows up although its database is closed, as long as its tables are known.
+      if (typed && !fits(d.name) && !(Array.isArray(tables) && tables.some((t) => fits(t.name)))) continue;
+      all.push({ kind: "db", db: d.name });
+      if (!state.open.has(d.name) && !(typed && Array.isArray(tables))) continue;
+      if (typeof tables === "string") all.push({ kind: "note", db: d.name, text: tables });
       else if (!tables) all.push({ kind: "note", text: "Opening…" });
       else if (!tables.length) all.push({ kind: "note", text: "There is no table in it" });
-      else for (const t of tables) all.push({ kind: "table", db: d.name, table: t.name });
+      else for (const t of tables) {
+        if (!fits(t.name) && !fits(d.name)) continue;
+        all.push({ kind: "table", db: d.name, table: t.name });
+        if (state.unfolded.has(`${d.name}\n${t.name}`)) for (const c of t.columns) all.push({ kind: "column", db: d.name, table: t.name, text: c.name });
+      }
     }
+  }
+  if (state.markDatabase !== null && state.left === "databases") {
+    const at = all.findIndex((i) => i.kind === "db" && i.db === state.markDatabase);
+    if (at >= 0) { state.cursor.databases = at; state.markDatabase = null; }
   }
   if (state.left === "changes") {
     for (const d of dbs.filter((d) => d.remembers)) {
@@ -167,6 +183,12 @@ export async function refreshStart() {
 
 /** Whether the rows of a database may be read again without asking, as when the page is loaded again. */
 const mayRestore = (name: string) => { const d = db(name); return !!d && !d.treated_as_production; };
+export function setTheme(theme: "light" | "dark" | undefined) {
+  look.theme = theme;
+  document.documentElement.dataset.theme = theme ?? "";
+  keep();
+  draw();
+}
 setPrivate((name) => !mayRestore(name));
 /** Brings back what was open. Rows of production only come back when somebody opens them. */
 function restore() {
@@ -174,7 +196,7 @@ function restore() {
   for (const name of look.open ?? []) if (mayRestore(name)) { state.open.add(name); void loadTables(name); }
   for (const k of look.tabs ?? []) {
     if (!mayRestore(k.db)) continue;
-    if (k.kind === "question") { questions++; state.tabs.push({ kind: "question", db: k.db, number: questions, name: k.name, text: k.text ?? "", answer: null, milliseconds: 0, more: false, why: "", busy: false }); }
+    if (k.kind === "question") { questions++; state.tabs.push({ kind: "question", db: k.db, number: questions, name: k.name, text: k.text ?? "", cursor: [0, 0], asked: "", answer: null, milliseconds: 0, more: false, why: "", busy: false }); }
     else if (k.table && k.kind === "table") state.tabs.push({ kind: "table", db: k.db, table: k.table, details: false, finding: false, grid: { ...emptyGrid(), filter: k.filter ?? "", where: k.filter ?? "", find: k.find ?? "", typed: k.find ?? "", sort: k.sort ?? null, down: !!k.down } });
     else if (k.table && k.kind === "structure") state.tabs.push({ kind: "structure", db: k.db, table: k.table });
     else if (k.table && k.kind === "changes") state.tabs.push({ kind: "changes", db: k.db, table: k.table, row: 0, wide: null });
@@ -439,18 +461,21 @@ export async function reload(t: TableTab) {
 }
 
 let questions = 0;
-export function newQuestion(text = "", name = current()) {
+export function newQuestion(text = "", name = current(), own?: string) {
   if (!name) return tell("Choose a database at the left first");
   if (!Array.isArray(state.tables[name])) void loadTables(name);
-  openTab({ kind: "question", db: name, number: ++questions, text, answer: null, milliseconds: 0, more: false, why: "", busy: false });
+  openTab({ kind: "question", db: name, number: ++questions, name: own, text, cursor: [text.length, text.length], asked: "", answer: null, milliseconds: 0, more: false, why: "", busy: false });
 }
 export async function runQuestion() {
   const t = tab();
   if (t.kind !== "question" || t.busy || !t.text.trim()) return;
+  const question = meantText(t);
   t.busy = true;
   draw();
-  try { const r = await ask<Rows>("ask", { database: t.db, question: t.text }); t.answer = gridOf(r); t.milliseconds = r.milliseconds ?? 0; t.more = r.more; t.why = ""; } catch (e) { t.why = why(e); t.answer = null; }
+  try { const r = await ask<Rows>("ask", { database: t.db, question }); t.answer = gridOf(r); t.milliseconds = r.milliseconds ?? 0; t.more = r.more; t.why = ""; } catch (e) { t.why = why(e); t.answer = null; }
+  t.asked = question;
   t.busy = false;
+  remember(t.db, question);
   keepTabs();
   draw();
 }

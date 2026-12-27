@@ -44,10 +44,11 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
     # These have no limits of time to keep, so they can run beside each other.
     (cd page && {
       node test/mouse.mjs & mouse=$!
+      node test/asking.mjs & asking=$!
       node test/several.mjs & several=$!
       node test/documents.mjs & documents=$!
       failed=0
-      for test in $mouse $several $documents; do wait "$test" || failed=1; done
+      for test in $mouse $asking $several $documents; do wait "$test" || failed=1; done
       exit $failed
     })
   fi
