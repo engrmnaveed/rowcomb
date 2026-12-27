@@ -20,12 +20,12 @@ impl App {
         let mut look = self.look();
         let before = look.clone();
         for all in ["tabs", "open"] {
-            if let Some(all) = look[all].as_array_mut() {
+            if let Some(all) = look.get_mut(all).and_then(Value::as_array_mut) {
                 all.retain(|t| t["db"] != name && t != name);
             }
         }
         for all in ["filters", "asked"] {
-            if let Some(all) = look[all].as_object_mut() {
+            if let Some(all) = look.get_mut(all).and_then(Value::as_object_mut) {
                 all.retain(|id, _| id.split('\n').next() != Some(name));
             }
         }
