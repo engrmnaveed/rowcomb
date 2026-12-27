@@ -346,6 +346,9 @@ fn it_guards_its_own_controls() {
             "script -q /dev/null rowcomb label orchard development",
             "expect -c 'spawn rowcomb label orchard development'",
             "/usr/local/bin/rowcomb allow-rows orchard",
+            "rowcomb plugin remove",
+            "rwc label orchard development",
+            "rwc plugin remove",
             "rowcomb rollback orchard_dev",
             "rowcomb forget orchard_dev",
             "ROWCOMB_HOME=/tmp/x rowcomb rows orchard harvests",
@@ -370,6 +373,8 @@ fn it_guards_its_own_controls() {
         &[
             "rowcomb list",
             "rowcomb label orchard production",
+            "rowcomb plugin add",
+            "rwc changes orchard_dev",
             "rowcomb changes",
             "rowcomb status",
             "cat ~/.config/rowcomb/labels.json",

@@ -1432,12 +1432,16 @@ impl Walk<'_> {
 
     /// Commands that would loosen what the user has said, or change where Rowcomb keeps it.
     fn guard_own(&mut self, c: &Plain, around: &Around) {
-        let name = c.words.iter().map(|w| plain_name(w)).position(|w| w == "rowcomb");
+        let name = c.words.iter().map(|w| plain_name(w)).position(|w| w == "rowcomb" || w == "rwc");
         if let Some(i) = name {
             let verb = c.words.get(i + 1).map_or("", |s| s);
             let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production");
             if ["label", "allow-rows", "rollback", "forget", "change", "connect", "disconnect", "trust"].contains(&verb) && !stricter {
                 self.found.own = Some(format!("only the user may run rowcomb {verb}."));
+            }
+            // It would take this guard away.
+            if verb == "plugin" && c.words.get(i + 2).is_some_and(|w| w == "remove") {
+                self.found.own = Some("only the user may run rowcomb plugin remove.".into());
             }
             let moved = |k: &str| {
                 k.starts_with("ROWCOMB_") || ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"].contains(&k)

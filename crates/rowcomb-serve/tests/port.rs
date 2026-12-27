@@ -240,3 +240,36 @@ fn it_ends_when_nobody_needs_it() {
     assert!(Server::running(&app(&p.dir), Who::Somebody).is_none());
     assert_eq!(fs::read_dir(p.dir.path().join("home/state/serve")).unwrap().count(), 0);
 }
+
+/// Only Rowcomb itself may end the server, and what is in the note about it leads nowhere afterwards.
+#[test]
+fn it_ends_when_rowcomb_says_so_and_for_nobody_else() {
+    let (p, run) = Place::new(Duration::from_secs(600));
+    let (cookie, page) = p.enter();
+    for headers in [vec![], vec![("Cookie", cookie.as_str()), ("X-Rowcomb", page.as_str())], vec![("X-Rowcomb-Key", "0000")]] {
+        assert_eq!(p.send("POST /stop", &headers, "{}").0, 403, "{headers:?}");
+    }
+    assert!(!run.is_finished());
+    let app = app(&p.dir);
+    assert_eq!(Server::stop_all(&app), 1);
+    run.join().unwrap().unwrap();
+    assert!(Server::running(&app, Who::Somebody).is_none());
+    assert_eq!(fs::read_dir(p.dir.path().join("home/state/serve")).unwrap().count(), 0);
+    assert_eq!(Server::stop_all(&app), 0, "nothing is left to end");
+}
+
+/// After an update, the page comes from the new program and not from one that still runs.
+#[test]
+fn a_server_of_another_version_ends_and_is_not_used() {
+    let (p, run) = Place::new(Duration::from_secs(600));
+    let app = app(&p.dir);
+    assert!(Server::running(&app, Who::Somebody).is_some());
+    let note = fs::read_dir(p.dir.path().join("home/state/serve")).unwrap().next().unwrap().unwrap().path();
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, text.replace(env!("CARGO_PKG_VERSION"), "0.0.1")).unwrap();
+    assert!(Server::running(&app, Who::Somebody).is_none());
+    run.join().unwrap().unwrap();
+    // A note that leads nowhere goes as well.
+    fs::write(&note, r#"{"port": 1, "key": "x", "version": "0.0.1"}"#).unwrap();
+    assert!(Server::running(&app, Who::Somebody).is_none() && !note.exists());
+}

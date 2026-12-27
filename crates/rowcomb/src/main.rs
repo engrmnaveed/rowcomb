@@ -2,6 +2,8 @@
 //!
 //! It reads the arguments and hands them on. It must never hold behaviour of its own: that belongs in the crates below it,
 //! where the page and the commands share it.
+mod plugin;
+
 use rowcomb_app::{Answer, App, Result, Window, data::Who, labels::Person};
 use rowcomb_serve::Server;
 use serde_json::json;
@@ -23,6 +25,7 @@ Without a command, it opens its page in your browser. In the same way:
 
   page [--link]                   Opens the page. --link only prints a link, which works once
   serve [--port <n>]              Serves the page until nobody needs it any more
+  stop                            Ends the servers of all pages, once nothing is in work any more
 
   list                            The databases that this project's settings lead to
   structure <database> [table]    Its tables and columns
@@ -45,8 +48,11 @@ Only for you, in your own terminal:
   rollback <database> [table]     Put back what changed. --since <checkpoint>
   forget <database>               Delete its checkpoints
 
-For the hooks of coding agents:
+For coding agents:
 
+  plugin add [agent]              Adds Rowcomb's plugin to the coding agents on this computer, or to one of them
+  plugin remove [agent]           Takes it out again
+  plugin offer                    Asks once whether to add it. For the installer
   guard --event [--can-ask]       Answers an event from the standard input. With --can-ask, the agent can ask its user
 
   -h, --help                      Show this help
@@ -134,6 +140,8 @@ fn main() -> ExitCode {
         }
     };
     match done {
+        // What it had to say, it has said already.
+        Ok(Answer { text, .. }) if std::io::stdout().is_terminal() && text.is_empty() => ExitCode::SUCCESS,
         Ok(Answer { text, .. }) if std::io::stdout().is_terminal() => say(&text),
         Ok(Answer { json, .. }) => say(&json.to_string()),
         Err(why) => {
@@ -152,13 +160,35 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
     Ok(match name {
         "page" => {
             let w = read(&[], &["--link"])?;
-            app().and_then(|a| open_page(&a, who, w.has("--link")))
+            app().and_then(|a| {
+                // Whoever has installed Rowcomb without its script hasn't been asked yet.
+                if who == Who::Person && !w.has("--link") {
+                    plugin::offer(&a);
+                }
+                open_page(&a, who, w.has("--link"))
+            })
         }
         "serve" => {
             let w = read(&["--port"], &["--quiet"])?;
             let port = w.get("--port").map(|p| p.parse::<u16>().map_err(|_| "--port needs a number")).transpose()?;
             app().and_then(|a| serve(a, who, port, w.has("--quiet")))
         }
+        "stop" if rest.is_empty() => app().map(|a| {
+            let n = Server::stop_all(&a);
+            let text = if n == 0 { "No page was being served".into() } else { format!("Ended: {n}") };
+            Answer { json: json!({"version": 1, "ended": n}), text }
+        }),
+        "plugin" => match rest {
+            ["add"] => app().and_then(|a| plugin::add(&a, None)),
+            ["add", one] => app().and_then(|a| plugin::add(&a, Some(one))),
+            ["remove"] => app().and_then(|a| plugin::remove(&a, None)),
+            ["remove", one] => app().and_then(|a| plugin::remove(&a, Some(one))),
+            ["offer"] => app().map(|a| {
+                plugin::offer(&a);
+                Answer { json: json!({"version": 1}), text: String::new() }
+            }),
+            _ => return Err("Say what to do with it: rowcomb plugin add, or rowcomb plugin remove".into()),
+        },
         "list" if rest.is_empty() => app().and_then(|a| a.list()),
         "status" if rest.is_empty() => app().and_then(|a| a.status()),
         "structure" => {

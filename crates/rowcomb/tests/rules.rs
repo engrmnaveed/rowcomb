@@ -10,8 +10,14 @@ use std::{
 };
 
 /// The systems Rowcomb is made for.
-const SYSTEMS: [&str; 5] =
-    ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc"];
+const SYSTEMS: [&str; 6] = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+];
 
 /// The crates that may know about the page and about HTTP: the one that serves it, and the command on top of everything.
 const ABOVE: [&str; 2] = ["rowcomb-serve", "rowcomb"];
@@ -37,11 +43,13 @@ const PAGE: [&str; 13] = [
 const AGENTS: [&str; 4] = ["claude", "codex", "copilot", "gemini"];
 
 /// The files that may start another program, each with its reason. Opening a project must never run anything from it.
-const STARTS_PROGRAMS: [(&str, &str); 5] = [
+const STARTS_PROGRAMS: [(&str, &str); 6] = [
     // Only Docker and Podman know which image is behind a port. They are found through PATH, never in the project.
     ("crates/rowcomb-reach/src/listening.rs", "asks which container listens on a port"),
     // Only for a database that the user has added by hand, never for one that a project's file names.
     ("crates/rowcomb-app/src/tunnel.rs", "starts the user's own ssh"),
+    // Only after a yes, or when the user calls it. It is found through PATH and in the usual places, and never in the project.
+    ("crates/rowcomb-app/src/beside.rs", "runs an agent's own command for plugins"),
     ("crates/rowcomb-app/src/vault.rs", "asks the keychain of a Linux desktop"),
     ("crates/rowcomb/src/main.rs", "starts itself once more, for checkpoints in the background and for the page, and opens the browser"),
     ("crates/rowcomb-testing/src/lib.rs", "starts servers for tests, and is part of nothing that people get"),

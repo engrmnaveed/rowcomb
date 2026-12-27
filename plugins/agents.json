@@ -1,0 +1,45 @@
+[
+  {
+    "name": "Claude",
+    "program": "claude",
+    "settings": { "var": "CLAUDE_CONFIG_DIR", "folder": "~/.claude" },
+    "programs": {
+      "macos": ["~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
+      "linux": ["~/.local/bin/claude", "~/.claude/local/claude", "/usr/local/bin/claude"],
+      "windows": ["~/.local/bin/claude.exe", "~/.claude/local/claude.exe"]
+    },
+    "newest_in": {
+      "macos": "~/Library/Application Support/Claude/claude-code",
+      "linux": "~/.config/Claude/claude-code",
+      "windows": "%APPDATA%/Claude/claude-code"
+    },
+    "added": { "file": "settings.json", "within": "enabledPlugins" },
+    "add": [["plugin", "marketplace", "add", "{source}"], ["plugin", "install", "rowcomb@rowcomb"]],
+    "remove": [["plugin", "uninstall", "rowcomb@rowcomb"]],
+    "next": "Quit Claude completely, open it again and start a new chat.\nFrom then on, Rowcomb is asked before each command that Claude wants to run."
+  },
+  {
+    "name": "Codex",
+    "program": "codex",
+    "settings": { "var": "CODEX_HOME", "folder": "~/.codex" },
+    "programs": {
+      "macos": [
+        "~/.local/bin/codex",
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex",
+        "/Applications/Codex.app/Contents/Resources/codex",
+        "~/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        "~/Applications/ChatGPT.app/Contents/Resources/codex"
+      ],
+      "linux": ["~/.local/bin/codex", "/usr/local/bin/codex"],
+      "windows": ["%CODEX_CLI_PATH%", "%LOCALAPPDATA%/Programs/OpenAI/Codex/bin/codex.exe"]
+    },
+    "added": { "file": "config.toml", "line": "[plugins.\"rowcomb@" },
+    "allowed": { "file": "config.toml", "line": "[hooks.state.\"rowcomb@" },
+    "add": [["plugin", "marketplace", "add", "{source}"], ["plugin", "add", "rowcomb@rowcomb"]],
+    "remove": [["plugin", "remove", "rowcomb@rowcomb"]],
+    "next": "Codex runs nothing from a plugin before you allow it, so two steps are left:\n1. Quit ChatGPT completely and open it again.\n2. In a new chat, choose Review hooks, or open Settings › Hooks, and trust Rowcomb. In a terminal, Codex asks when it starts.\nUntil then, Rowcomb guards nothing there."
+  }
+]
