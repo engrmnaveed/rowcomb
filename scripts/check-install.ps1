@@ -14,7 +14,7 @@ $original = Read-UserPath
 $script = Invoke-RestMethod "$From/install.ps1"
 function Invoke-Installer([hashtable]$With = @{}, [string]$Source = $From, [string]$Where = $to) {
     $env:ROWCOMB_FROM = $Source
-    & ([scriptblock]::Create($script)) -To $Where @With 6>&1 | Out-String
+    & ([scriptblock]::Create($script)) -To $Where @With 6>&1 | Out-String -Width 4096
 }
 function Assert($What, $Good, $Said) {
     if ($Good) { Write-Host "  ok    $What" } else { Write-Host "  FAIL  $What`n$Said"; throw $What }
