@@ -25,11 +25,12 @@ Put back one row, one table or everything, with its structure. A dropped table c
 
 ## Keep agents away from production
 
-With [the plugin](docs/beside-your-agent.md) for Claude Code or Codex, Rowcomb looks at each command before your agent runs it. A destructive one never reaches production:
+With [the plugin](docs/beside-your-agent.md) for Claude Code or Codex, Rowcomb looks at each command before your agent runs it, and stops those that would destroy data in production:
 
 ```text
-Blocked by Rowcomb: this command would empty tables in "orchard" at
-postgresql://db.orchard.example:5432/orchard, which is labelled production.
+Blocked by Rowcomb: this command would empty tables in "orchard"
+at postgresql://db.orchard.example:5432/orchard, which is
+labelled production.
 Nothing was run. Do not try another way to run it.
 If the user wants this on production, they will run it themselves.
 ```
