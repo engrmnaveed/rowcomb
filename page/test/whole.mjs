@@ -43,8 +43,8 @@ async function walk(p, width, height) {
   page.on("requestfinished", (r) => { if (r.url().endsWith("/api/rows")) took.push(r.timing().responseEnd); });
   page.on("request", (r) => { if (!r.url().startsWith("http://127.0.0.1:")) elsewhere.push(r.url()); });
   // Comparing goes through whole tables. Twice at the same time would only take the memory twice.
-  let comparing = 0, most = 0;
-  page.on("request", (r) => { if (r.url().endsWith("/api/changes")) most = Math.max(most, ++comparing); });
+  let comparing = 0, most = 0, compared = 0;
+  page.on("request", (r) => { if (r.url().endsWith("/api/changes")) { most = Math.max(most, ++comparing); compared++; } });
   for (const over of ["requestfinished", "requestfailed"]) page.on(over, (r) => { if (r.url().endsWith("/api/changes")) comparing--; });
   page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("400")) faults.push(m.text()); });
   page.on("pageerror", (e) => faults.push(String(e)));
@@ -84,6 +84,8 @@ async function walk(p, width, height) {
   for (let i = 0; i < 25; i++) { await press("PageUp"); await until("more rows", loaded); }
   await until("rows before", async () => (await cursor()) === "999500", cursor);
   await see("Row 501 from the end");
+  // Opening a table and scrolling through it is no reason to compare once more.
+  assert.equal(compared, 1, `compared ${compared} times although nothing has changed`);
   // What changes far away from the start shows up as well, and nothing moves meanwhile.
   psql(p.name, "update harvests set picker = 'Zoe' where id = 999500");
   await until("a change far down", () => page.evaluate(() => document.querySelector(".row.cur")?.textContent.includes("Zoe")), text);

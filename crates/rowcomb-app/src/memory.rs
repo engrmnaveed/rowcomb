@@ -146,6 +146,8 @@ impl App {
         if since.is_none() && self.store(&d).start().is_none() {
             self.take(&d, Kind::Start, "When it was opened for the first time", false, &mut |_, _, _| {})?;
         }
+        // Before comparing, so that whatever comes meanwhile has another one.
+        let pulse = self.open(&d)?.pulse().ok();
         let (c, changes) = self.changes_of(&d, table, since, most)?;
         let seen = self.reviewed(&d);
         let mut tables = vec![];
@@ -161,7 +163,7 @@ impl App {
             tables.push(one);
         }
         Ok(
-            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful}),
+            json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful, "pulse": pulse}),
         )
     }
 

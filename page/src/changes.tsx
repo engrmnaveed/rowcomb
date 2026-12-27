@@ -9,12 +9,14 @@ import { keep, look } from "./look";
 import { openMenu } from "./menu";
 import { changeMenu, checkpointMenu, keyOfAction, tableEntries } from "./menus";
 import { Button, Tool } from "./small";
-import { askRollBack, changesOf, compareSince, db, draw, openTab, review, shownChanges, state, takeCheckpoint, ticked, time, type Tab } from "./state";
+import { askRollBack, changesOf, compareSince, db, draw, isComparing, openTab, review, shownChanges, state, takeCheckpoint, ticked, time, type Tab } from "./state";
 
 type ChangesTab_ = Extract<Tab, { kind: "changes" }>;
 const n = (x: number) => x.toLocaleString("en"), plural = (x: number, one: string) => `${n(x)} ${one}${x === 1 ? "" : "s"}`;
 export const kindOf = (r: Change) => (!r.before ? "new" : !r.now ? "gone" : "changed");
 
+/** Says that what stands here is being looked at again, once that takes long enough to be noticed. */
+export const Again = ({ name }: { name: string }) => (isComparing(name) ? <span class="again quiet" role="status">Comparing again…</span> : null);
 export function OverviewTab({ t }: { t: Extract<Tab, { kind: "overview" }> }) {
   const d = db(t.db), c = state.changes[t.db];
   if (!d?.remembers) return <p class="pad quiet">Checkpoints are for local and development databases.</p>;
@@ -25,6 +27,7 @@ export function OverviewTab({ t }: { t: Extract<Tab, { kind: "overview" }> }) {
     <>
       <div class="bar">
         <span class="quiet">Since <b>{time(c.since.taken)}</b>, {c.since.why.toLowerCase()}</span>
+        <Again name={t.db} />
         {!nothing && <Count n={sum((x) => x.new)} c={sum((x) => x.changed)} g={sum((x) => x.gone)} words />}
         <span class="push"><button class="btn" onClick={() => void takeCheckpoint(t.db)}><Icon name="clock" /> Remember it as it is now</button>{!nothing && <button class="btn" onClick={() => askRollBack("everything", { db: t.db })}><Icon name="undo" /> Roll back everything…</button>}</span>
       </div>
@@ -90,6 +93,7 @@ export function ChangesTab({ t }: { t: ChangesTab_ }) {
       <div class="bar">
         <span class="kinds" role="group" aria-label="Which rows are shown">{kinds.filter((k) => k[1] > 0).map(([k, x, sign, cls]) => <button key={k} class={`${cls}${t.without?.includes(k) ? " off" : ""}`} aria-pressed={!t.without?.includes(k)} title={t.without?.includes(k) ? `Show the ${k} rows` : `Hide the ${k} rows`} onClick={() => flip(k)}>{sign}{n(x)} {k}</button>)}</span>
         {c.changed > 0 && <label class="check"><input type="checkbox" checked={!!look.onlyDifferent} onChange={() => { look.onlyDifferent = !look.onlyDifferent; keep(); draw(); }} /> only what differs{look.onlyDifferent && left > 0 && <span class="faint"> ({plural(left, "column")} left out)</span>}</label>}
+        <Again name={t.db} />
         <Tool icon="columns" name={wide ? "Show both in one table (U)" : "Show them side by side (U)"} run={() => { t.wide = !wide; draw(); }} />
         <span class="push">{c.rows.length > 0 && <Button a="Mark as Reviewed" name="Reviewed" />}<button class="btn" onClick={() => askRollBack("table", { db: t.db, table: t.table })}><kbd>{keyOfAction("Roll Back This Table")}</kbd> Roll back the table…</button></span>
       </div>

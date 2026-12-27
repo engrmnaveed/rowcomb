@@ -239,29 +239,41 @@ export function activate(i: number) {
 }
 
 let heard: string | null | undefined;
+/** What each database had counted when the page last heard of it, and when it was last compared. */
+const heardOf: Record<string, string | null> = {}, comparedAt: Record<string, string | null> = {};
 /** Hears about the database that is on the screen. */
 export function hear() {
   const now = onScreen();
   if (now === heard) return;
   heard = now;
-  listen(now, (what) => {
+  listen(now, (what, pulse) => {
     if (what === "record") void loadRecord();
-    else if (now) void changed(now);
+    else if (now && what === "changed") { heardOf[now] = pulse; void changed(now); }
+    // What this page knows is from then or newer, if the database hasn't counted anything since.
+    else if (now && pulse !== null && (heardOf[now] !== pulse || missed.has(now))) { heardOf[now] = pulse; void changed(now, pulse); }
   });
 }
-let looking = false, missed = false;
+let looking = false;
+/** Databases of which something came while the page was looking at one. */
+const missed = new Set<string>();
 /** Something changed in a database. While an agent writes without a pause, looking at it may take a quarter of the time and not all of it. */
-async function changed(name: string) {
-  if (looking) { missed = true; return; }
+/** `since` is what the database had counted then. A comparison that is newer doesn't have to be made again. */
+async function changed(name: string, since?: string) {
+  if (looking) { missed.add(name); return; }
+  missed.delete(name);
   // Tabs that aren't in front read their rows again when somebody comes back to them.
   for (const o of state.tabs) if (o.kind === "table" && o.db === name && o !== tab() && o.grid.rows.length) o.grid.stale = true;
   looking = true;
   const start = Date.now(), t = tab();
   if (t.kind === "table" && t.db === name) await reload(t);
-  await loadChanges(name);
+  // One may be on its way that knows it already.
+  if (since !== undefined) await comparing[name]?.now;
+  if (since === undefined || comparedAt[name] !== since) await loadChanges(name);
   await new Promise((go) => setTimeout(go, Math.max(300, 3 * (Date.now() - start))));
   looking = false;
-  if (missed) { missed = false; if (onScreen() === name) void changed(name); }
+  // The one that is on the screen now, which can be another one than before. The rest waits until somebody comes back to it.
+  const now = onScreen();
+  if (now !== null && missed.has(now)) void changed(now);
 }
 
 export async function loadRecord() {
@@ -286,10 +298,18 @@ export function loadChanges(name: string): Promise<void> {
   const begin = () => {
     const mine: { now: Promise<void>; next?: Promise<void> } = { now: Promise.resolve() };
     comparing[name] = mine;
-    return (mine.now = compareNow(name).then(() => { if (!mine.next) comparing[name] = undefined; }));
+    return (mine.now = compareNow(name).then(() => { if (!mine.next) { comparing[name] = undefined; draw(); } }));
   };
   const on = comparing[name];
   return on ? (on.next ??= on.now.then(begin)) : begin();
+}
+/** Whether what is on the screen about changes is being looked at again. */
+export function isComparing(name: string) { return !!comparing[name]; }
+/** Reads again what is on the screen after something was written. Only comparing takes long in a large table, so nobody waits for that. */
+export async function catchUpWith(name: string, structure = false) {
+  void loadChanges(name);
+  await Promise.all([refreshStart(), structure && loadTables(name)]);
+  await Promise.all(state.tabs.flatMap((o) => (o.kind === "table" && o.db === name ? [reload(o)] : [])));
 }
 async function compareNow(name: string) {
   const since = state.since[name];
@@ -300,6 +320,7 @@ async function compareNow(name: string) {
     // The cursor stays on its row, whatever comes before it now.
     const marks = state.tabs.flatMap((t) => (t.kind === "changes" && t.db === name ? [{ t, key: rowName(shownChanges(t)[t.row]) }] : []));
     state.changes[name] = now;
+    comparedAt[name] = now.pulse;
     for (const { t, key } of marks) { const at = key === undefined ? -1 : shownChanges(t).findIndex((r) => rowName(r) === key); if (at >= 0) t.row = at; }
     // A tick was for what stood there then. Once that is gone, it doesn't come back by itself.
     for (const t of state.tabs) if (t.kind === "changes" && t.db === name && t.ticks?.length) { const there = new Set(changesOf(name, t.table)?.rows.map((r) => r.id)); t.ticks = t.ticks.filter((x) => there.has(x)); }
@@ -645,8 +666,7 @@ export function askRollBack(what: "row" | "table" | "everything", which?: { db: 
     go: async () => {
       // The database's changes as they were on the screen, all of them and not only those that are listed.
       try { await ask("rollback", { database: name, since: c.since.id, seen: what === "everything" ? c.seen : one!.seen, ...(what === "everything" ? {} : { table }), ...(keys ? { keys } : {}) }); } catch (e) { void loadChanges(name); throw e; }
-      await Promise.all([refreshStart(), loadChanges(name), loadTables(name)]);
-      for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
+      await catchUpWith(name, true);
       tell(`Rolled back in ${name}`);
     },
   };

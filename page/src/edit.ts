@@ -1,7 +1,7 @@
 // Changing rows by hand. Nothing is written until the user has seen all of it once more.
 import { meantText, remember } from "./question";
 import { ask, type Table, type Value } from "./api";
-import { db, draw, keyOf, loadChanges, loadTables, nothing, refreshStart, reload, state, tab, tell, type GridState } from "./state";
+import { db, draw, keyOf, catchUpWith, nothing, openTab, state, tab, tell, type GridState } from "./state";
 
 export interface Edit { key: string[]; was: Record<string, Value>; now: Record<string, Value>; remove: boolean }
 
@@ -81,8 +81,7 @@ async function send(name: string, table: string, edits: object[], keys: Value[][
   const done = await ask<{ before: { id: string }; written: object }>("edit", { database: name, table, edits });
   const lost = tableOf(name, table)?.too_large;
   state.last = lost ? null : { db: name, table, since: done.before.id, keys, written: done.written };
-  await Promise.all([refreshStart(), loadChanges(name)]);
-  for (const o of state.tabs) if (o.kind === "table" && o.db === name) void reload(o);
+  await catchUpWith(name);
   tell("Written", lost ? {} : { action: { name: "Take back", run: takeBack } });
 }
 const first = (name: string, table: string) => (tableOf(name, table)?.too_large ? `${table} is too large to copy, so this can't be taken back.` : FIRST);
@@ -139,8 +138,7 @@ export function takeBack() {
     go: async () => {
       await ask("take-back", { database: l.db, table: l.table, since: l.since, keys: l.keys, written: l.written });
       state.last = null;
-      await Promise.all([refreshStart(), loadChanges(l.db)]);
-      for (const o of state.tabs) if (o.kind === "table" && o.db === l.db) void reload(o);
+      await catchUpWith(l.db);
       tell("Taken back");
     },
   };
@@ -168,10 +166,8 @@ export async function runChange() {
       await ask("change", { database: t.db, statement, rows });
       remember(t.db, statement);
       t.answer = null;
-      await Promise.all([refreshStart(), loadChanges(t.db), loadTables(t.db)]);
-      for (const o of state.tabs) if (o.kind === "table" && o.db === t.db) void reload(o);
-      const c = state.changes[t.db];
-      tell(`Written${typeof c === "object" && c.tables.length ? ". Alt+0 shows what is different" : ""}`);
+      await catchUpWith(t.db, true);
+      tell("Written", { action: { name: "Show what changed", run: () => openTab({ kind: "overview", db: t.db }) } });
     },
   };
   draw();

@@ -182,7 +182,6 @@ impl Postgres {
         structure::objects(self)
     }
 
-    /// One window of a table's rows.
     /// What a row has to fulfil. A condition can end with a comment, so its bracket stands on a line of its own.
     fn wanted(t: &Table, w: &Window) -> Vec<String> {
         let mut wanted: Vec<String> = w.condition().map(|c| format!("(\n{c}\n)")).into_iter().collect();

@@ -123,6 +123,23 @@ try {
   await press("Alt+1");
   console.log("  a button in a tab means that tab");
 
+  // Somebody changes a database that isn't on the screen. Whoever goes there sees it, however quickly they go to and fro.
+  const kilos = () => page.evaluate(() => { const s = window.rowcomb.state, t = s.tabs[s.tab]; return t.kind === "table" ? `${t.db} ${t.grid.rows.map((r) => r[1]).join(" ")}` : ""; });
+  for (const n of ["north.db", "river.db"]) { await mark(n, "harvests"); await press("Enter"); await until(n, async () => (await kilos()).startsWith(n)); }
+  for (const [i, value] of [[1, 41], [2, 42], [3, 43], [4, 44]]) {
+    const [here, there] = i % 2 ? ["river.db", "north.db"] : ["north.db", "river.db"];
+    sql(here, `update harvests set kilos = ${value} where id = 1`);
+    if (i > 2) await sleep(150 * i);
+    sql(there, `update harvests set kilos = ${value + 10} where id = 1`);
+    await page.getByTitle(`harvests in ${there}`, { exact: true }).click();
+    await until(`the new rows of ${there}`, async () => (await kilos()).startsWith(`${there} ${value + 10}.0`));
+    await until("its changes", () => page.evaluate(([name, v]) => window.rowcomb.state.changes[name].tables.find((t) => t.table === "harvests")?.rows.find((r) => r.key[0] === "1")?.now[1] === v, [there, `${value + 10}.0`]));
+  }
+  for (const n of ["north.db", "river.db"]) sql(n, "update harvests set kilos = 1.5 where id = 1");
+  await until("as before", () => page.evaluate(() => { const c = window.rowcomb.state.changes["river.db"]; return !c.tables.some((t) => t.table === "harvests" && t.rows.some((r) => r.key[0] === "1")); }));
+  await press("Alt+1");
+  console.log("  news of the other database isn't lost");
+
   // A question and a checkpoint are for the marked one, too.
   await mark("south.db");
   await press("Control+Alt+q");

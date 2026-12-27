@@ -15,7 +15,7 @@ export interface Change { id: string; key: Value[]; before: Value[] | null; now:
 export interface TableChanges {
   table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean; /** Tells these changes from all others, also those that aren't listed. */ seen: string;
 }
-export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
+export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null; /** What the database counted when this was compared. */ pulse: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }
 export interface Start { project: string; folder: string; databases: Db[]; person: boolean; now: number; version: string }
 
@@ -45,11 +45,12 @@ export async function ask<T>(what: string, body: object = {}): Promise<T> {
 
 let news: EventSource | null = null;
 /** Hears when something happens in the record or in the given database. */
-export function listen(database: string | null, heard: (what: "record" | "changed") => void) {
+export function listen(database: string | null, heard: (what: "record" | "here" | "changed", pulse: string | null) => void) {
   news?.close();
   news = new EventSource(`/api/news?page=${secret}${database ? `&db=${encodeURIComponent(database)}` : ""}`);
+  const pulse = (e: MessageEvent) => (JSON.parse(e.data) as { pulse: string | null }).pulse;
   // Nobody listened a moment ago, neither before the first time nor while the connection was gone.
-  news.addEventListener("open", () => { heard("record"); heard("changed"); });
-  news.addEventListener("record", () => heard("record"));
-  news.addEventListener("changed", () => heard("changed"));
+  news.addEventListener("here", (e) => { heard("record", null); heard("here", pulse(e)); });
+  news.addEventListener("record", () => heard("record", null));
+  news.addEventListener("changed", (e) => heard("changed", pulse(e)));
 }

@@ -2,7 +2,7 @@ import { render } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Details, Grid, plain } from "./grid";
 import { canAdd, mayChange, openForm, pending, settle, tableOf, writeForm } from "./edit";
-import { ChangesTab, OverviewTab } from "./changes";
+import { Again, ChangesTab, OverviewTab } from "./changes";
 import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
@@ -72,7 +72,7 @@ function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
           <span class="quiet">Since {typeof since === "object" ? time(since.since.taken) : "the checkpoint"}</span>
           <Count n={c.new} c={c.changed} g={c.gone} words /> {c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>its structure</span>}
           {c.gone > 0 && !g.filter && !g.find && <label class="check"><input type="checkbox" checked={!look.noGone} onChange={() => goneEntry().run!()} /> show the {n(c.gone)} gone</label>}
-          <span class="push"><button class="btn" onClick={compare}><Icon name="changes" /> Compare</button><Button a="Roll Back This Table" name="Roll back…" /></span>
+          <Again name={t.db} /><span class="push"><button class="btn" onClick={compare}><Icon name="changes" /> Compare</button><Button a="Roll Back This Table" name="Roll back…" /></span>
         </div>
       )}
       <div class="split"><Grid t={t} g={g} s={s} key={`${t.db} ${t.table}`} />{t.details && <Details t={t} />}</div>

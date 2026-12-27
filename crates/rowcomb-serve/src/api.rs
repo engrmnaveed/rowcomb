@@ -109,8 +109,10 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     if let Some(d) = db.as_mut() {
         d.let_go();
     }
-    // Only now, because the page looks at everything again when this begins. So nothing is lost in between.
+    let said = |event: &str, pulse: &Option<String>| format!("event: {event}\ndata: {}\n\n", json!({"pulse": pulse}));
     let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
+    // From where on this stream hears. The page looks again at what is older than that, so nothing is lost in between.
+    going = going && tell(&said("here", &pulse));
     while going {
         std::thread::sleep(Duration::from_millis(500));
         round += 1;
@@ -124,7 +126,7 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
             let next = d.pulse().ok();
             if next.is_some() && next != pulse {
                 pulse = next;
-                going = going && tell("event: changed\ndata: {}\n\n");
+                going = going && tell(&said("changed", &pulse));
             }
         }
         // Whether the page is still there only shows when something is sent.
