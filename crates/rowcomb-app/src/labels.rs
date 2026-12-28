@@ -83,7 +83,12 @@ impl App {
             Some(label) => labels
                 .0
                 .insert(d.identity.clone(), Said { label, rows: false, copies: false, behind: d.listener.as_ref().and_then(behind) }),
-            None => labels.0.remove(&d.identity),
+            None => {
+                // What was said about one of its servers counts for it, too. That goes as well, unless it is about a database of its own.
+                let own = |id: &String| reach.databases.iter().any(|o| o.identity == *id);
+                reach.one_by_one(&d.address).iter().filter(|id| !own(id)).for_each(|id| drop(labels.0.remove(id)));
+                labels.0.remove(&d.identity)
+            }
         };
         labels.write(&self.places.labels()).map_err(|e| format!("The label can't be saved: {e}"))?;
         self.note("label", Some(&d.name), None, word);

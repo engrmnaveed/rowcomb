@@ -3,13 +3,24 @@ use super::{Aim, Around, Hit, clients::UNSEEN, covers, file_of, plain_path, read
 use crate::Landing;
 use rowcomb_reach::{
     Database, Reach,
-    address::{Address, At, Kind, is_this_computer},
+    address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
     listening::Listening,
     project::{Tool, databases_in, is_sqlite, stage_of},
     text::{Vars, env_file, fill},
 };
 use std::path::{Path, PathBuf};
+
+/// The variables that the databases' own programs read, without anybody writing them out.
+pub(super) const UNSAID: [&str; 7] = ["PGHOST", "PGHOSTADDR", "PGPORT", "PGSERVICE", "PGDATABASE", "MYSQL_HOST", "MYSQL_TCP_PORT"];
+
+/// `orchard/a:27017,b:27017`: MongoDB's programs take the name of the group in front.
+fn without_group(kind: Kind, host: &str) -> &str {
+    match host.split_once('/') {
+        Some((group, hosts)) if kind == Kind::Mongo && !group.is_empty() => hosts,
+        _ => host,
+    }
+}
 
 /// The value of a variable, for a folder and a part of the settings such as `production`.
 type Lookup<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<String> + 'a;
@@ -27,16 +38,14 @@ impl Hit {
         }
         // Nobody listens yet on a port that the same line is about to open, so it can't be judged by who does.
         let through = |l: Landing| match &l {
-            Landing::On(d) => match &d.address.at {
-                At::Host(h, port) if is_this_computer(h) => {
-                    let opens = |t: &&(Vec<String>, String)| t.0.is_empty() || t.0.contains(&port.to_string());
-                    match self.around.tunnels.iter().find(opens) {
-                        Some((_, name)) => Landing::Hidden(format!("{name} in the same line opens a way to another computer.")),
-                        None => l,
-                    }
+            Landing::On(d) if matches!(d.address.at, At::Host(..)) => {
+                let ports: Vec<String> = d.address.servers().iter().filter(|s| is_this_computer(&s.0)).map(|s| s.1.to_string()).collect();
+                let opens = |t: &&(Vec<String>, String)| !ports.is_empty() && (t.0.is_empty() || t.0.iter().any(|p| ports.contains(p)));
+                match self.around.tunnels.iter().find(opens) {
+                    Some((_, name)) => Landing::Hidden(format!("{name} in the same line opens a way to another computer.")),
+                    None => l,
                 }
-                _ => l,
-            },
+            }
             _ => l,
         };
         all.into_iter().map(through).collect()
@@ -53,10 +62,14 @@ impl Hit {
         }
         // On another computer, the files, the ports and the variables are others than here.
         if let Some(why) = &a.elsewhere {
-            let far = |h: &str| !h.contains('$') && !h.starts_with('/') && !is_this_computer(h);
+            let far = |h: &str| !h.contains(['$', '/']) && !is_this_computer(bare(h));
             let named = match &self.aim {
-                Aim::Address(t) => Address::read(t).is_some_and(|a| matches!(&a.at, At::Host(h, _) if far(h))),
-                Aim::Parts { kind, host: Some(h), .. } => *kind != Kind::Sqlite && far(h),
+                Aim::Address(t) => {
+                    Address::read(t).is_some_and(|a| matches!(a.at, At::Host(..)) && a.servers().iter().all(|(h, _)| far(h)))
+                }
+                Aim::Parts { kind, host: Some(h), .. } => {
+                    *kind != Kind::Sqlite && without_group(*kind, h).split(',').all(|h| far(h.trim()))
+                }
                 Aim::Files(gone) => {
                     let is_one = |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3"].iter().any(|x| e == *x));
                     if !gone.iter().any(is_one) {
@@ -74,6 +87,8 @@ impl Hit {
         if let Aim::Address(text) = &self.aim {
             let text = self.shell(text, reach);
             return match Address::read(&text) {
+                // PostgreSQL's library takes from the shell what an address leaves out, and one variable even counts more than its host.
+                Some(address) if address.kind == Kind::Postgres && a.elsewhere.is_none() => self.completed(address, reach, here),
                 Some(address) if !matches!(address.at, At::Unclear(_)) => on(&address),
                 _ if text.contains('$') => vec![Landing::Hidden("The address comes from a variable that isn't set here.".into())],
                 _ => vec![Landing::Hidden("The address in it can't be read with certainty.".into())],
@@ -133,7 +148,8 @@ impl Hit {
             w.match_indices(h).any(|(i, _)| !part(w[..i].chars().next_back()) && !part(w[i + h.len()..].chars().next()))
         };
         let named = |d: &&Database| {
-            let host = matches!(&d.address.at, At::Host(h, _) if !is_this_computer(h) && words.iter().any(|w| names(w, h)));
+            let host = matches!(d.address.at, At::Host(..))
+                && d.address.servers().iter().any(|(h, _)| !is_this_computer(h) && words.iter().any(|w| names(w, h)));
             // A file with settings for production.
             let file = |f: &(String, String)| {
                 let own = f.0.rsplit('/').next().unwrap_or(&f.0);
@@ -162,8 +178,11 @@ impl Hit {
 
     /// A variable from the files with settings that the command brings.
     fn env_file(&self, name: &str) -> Option<String> {
+        self.value_in(&self.around.env_files, name)
+    }
+    fn value_in(&self, files: &[PathBuf], name: &str) -> Option<String> {
         let one = |f: &PathBuf| self.around.text_of(f).and_then(|t| env_file(&t, &self.around.set).into_iter().find(|v| v.name == name));
-        self.around.env_files.iter().rev().find_map(one).map(|v| v.value)
+        files.iter().rev().find_map(one).map(|v| v.value)
     }
 
     /// The folder whose project this is about. A command can go to the project next door, or name a file there.
@@ -181,6 +200,68 @@ impl Hit {
         fill(text, &|n| self.around.set.get(n).or_else(|| outside(n)).cloned())
     }
 
+    /// What the command has set, or the shell.
+    fn known(&self, names: &[&str], reach: &Reach) -> Option<String> {
+        let a = &self.around;
+        // A container only knows what it is given, and another computer nothing of this shell.
+        let value = |n: &&str| match &a.container {
+            Some(_) => a.given.get(*n).cloned().or_else(|| self.value_in(&a.handed, n)),
+            // What `dotenv -e` and others load is there as well, but it doesn't replace what is there already.
+            None => {
+                let outside = || reach.project.outside.get(*n).filter(|_| a.elsewhere.is_none()).cloned();
+                a.set.get(*n).cloned().or_else(outside).or_else(|| self.env_file(n))
+            }
+        };
+        // An empty one is as good as none.
+        names.iter().filter_map(value).find(|v| !v.is_empty())
+    }
+
+    /// Where an address for PostgreSQL leads, with everything that its library adds.
+    fn completed(&self, address: Address, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+        let inside = self.around.container.is_some();
+        if matches!(&address.at, At::Socket(s) if s.is_empty()) && !inside {
+            return self.client(Kind::Postgres, None, None, &address.database, reach, here);
+        }
+        if let At::Unclear(_) = &address.at {
+            return vec![Landing::Hidden("The address in it can't be read with certainty.".into())];
+        }
+        let address = match self.known(&["PGPORT"], reach) {
+            Some(port) => address.with_usual_port(&port),
+            None => address,
+        };
+        if let At::Unclear(why) = &address.at {
+            return vec![Landing::Hidden(format!("{why}."))];
+        }
+        let port = address.servers().first().map(|s| s.1.to_string());
+        let mut all = self.besides(port.as_deref(), &address.database, reach, here);
+        all.push(Landing::On(Box::new(reach.of(&address, here, inside))));
+        all
+    }
+
+    /// Where two of PostgreSQL's variables lead, although the command names a host itself.
+    fn besides(&self, port: Option<&str>, database: &str, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+        if self.known(&["PGSERVICE"], reach).is_some() {
+            return vec![Landing::Hidden("It uses a service that is defined somewhere else.".into())];
+        }
+        let Some(host) = self.known(&["PGHOSTADDR"], reach) else { return vec![] };
+        let address = Address::from_parts(Kind::Postgres, &host, port, database, None, None);
+        match &address.at {
+            At::Unclear(why) => vec![Landing::Hidden(format!("{why}."))],
+            _ => vec![Landing::On(Box::new(reach.of(&address, here, self.around.container.is_some())))],
+        }
+    }
+
+    /// The container itself. If it is a service of the project, its database has a name, and can be remembered.
+    fn within(&self, container: &str, kind: Kind, database: &str, reach: &Reach, here: &dyn Listening) -> Landing {
+        let service = container.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
+        let known = service.map(|s| reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true));
+        // Who holds its port on this computer makes no difference in here. With Colima, for example, that is `ssh`.
+        match known.filter(|d| d.label.is_some()) {
+            Some(d) => Landing::On(Box::new(d)),
+            None => Landing::Container(container.to_string()),
+        }
+    }
+
     fn client(
         &self,
         kind: Kind,
@@ -191,28 +272,29 @@ impl Hit {
         here: &dyn Listening,
     ) -> Vec<Landing> {
         let a = &self.around;
-        let set = |names: &[&str]| {
-            names.iter().find_map(|n| a.set.get(*n).cloned().or_else(|| reach.project.outside.get(*n).cloned())).filter(|v| !v.is_empty())
-        };
+        let set = |names: &[&str]| self.known(names, reach);
         let (hosts, ports, names): (&[&str], &[&str], &[&str]) = match kind {
             Kind::Postgres => (&["PGHOSTADDR", "PGHOST"], &["PGPORT"], &["PGDATABASE"]),
             Kind::MySql => (&["MYSQL_HOST"], &["MYSQL_TCP_PORT"], &[]),
             _ => (&[], &[], &[]),
         };
-        let Some(host) = host.map(|h| self.shell(&h, reach)).or_else(|| if a.container.is_some() { None } else { set(hosts) }) else {
+        let Some(host) = host.map(|h| self.shell(&h, reach)).or_else(|| set(hosts)) else {
             // Without a host, a program talks to the computer or the container that it runs on.
             if let Some(why) = &a.unseen {
                 return vec![Landing::Hidden(format!("{why}."))];
             }
-            if let Some(c) = &a.container {
-                let known = c.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
-                return match known {
-                    Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true)))],
-                    None => vec![Landing::Container(c.clone())],
-                };
-            }
             if kind == Kind::Postgres && set(&["PGSERVICE"]).is_some() {
                 return vec![Landing::Hidden("It uses a service that is defined somewhere else.".into())];
+            }
+            // What a container is given can name a server.
+            if a.container.is_some()
+                && !hosts.is_empty()
+                && let Some(f) = a.handed.iter().find(|f| a.text_of(f).is_none())
+            {
+                return vec![Landing::Hidden(format!("The server may stand in {}, which can't be read.", f.display()))];
+            }
+            if let Some(c) = &a.container {
+                return vec![self.within(c, kind, database, reach, here)];
             }
             if kind == Kind::MySql
                 && set(&["HOME"])
@@ -232,15 +314,35 @@ impl Hit {
                 false,
             )))];
         };
-        if a.container.is_some() && rowcomb_reach::address::is_this_computer(&host) && host != "host.docker.internal" {
-            return vec![Landing::Container(a.container.clone().unwrap())];
-        }
+        let host = without_group(kind, &host).to_string();
         let port = port.map(|p| self.shell(&p, reach)).or_else(|| set(ports));
-        let address = Address::from_parts(kind, &host, port.as_deref(), database, None, None);
-        match &address.at {
-            At::Unclear(why) => vec![Landing::Hidden(format!("{why}."))],
-            _ => vec![Landing::On(Box::new(reach.of(&address, here, a.container.is_some())))],
+        let mut all = if kind == Kind::Postgres { self.besides(port.as_deref(), database, reach, here) } else { vec![] };
+        // The container itself is one place, and whoever else is named beside it is another one.
+        let itself = |h: &str| is_this_computer(bare(h)) && bare(h) != "host.docker.internal";
+        // SQL Server's comma stands before a port.
+        let hosts: Vec<&str> = if kind == Kind::SqlServer { vec![&host] } else { host.split(',').map(str::trim).collect() };
+        let itself = |h: &str| itself(if kind == Kind::SqlServer { h.split(',').next().unwrap_or(h) } else { h });
+        let (mut host, mut port) = (host.clone(), port);
+        if let Some(c) = &a.container
+            && hosts.iter().any(|h| itself(h))
+        {
+            all.push(self.within(c, kind, database, reach, here));
+            let given: Vec<String> = port.as_deref().map_or(vec![], |p| p.split(',').map(String::from).collect());
+            let others: Vec<usize> = (0..hosts.len()).filter(|i| !itself(hosts[*i])).collect();
+            if others.is_empty() {
+                return all;
+            }
+            host = others.iter().map(|i| hosts[*i]).collect::<Vec<_>>().join(",");
+            if given.len() == hosts.len() && given.len() > 1 {
+                port = Some(others.iter().map(|i| given[*i].clone()).collect::<Vec<_>>().join(","));
+            }
         }
+        let address = Address::from_parts(kind, &host, port.as_deref(), database, None, None);
+        all.push(match &address.at {
+            At::Unclear(why) => Landing::Hidden(format!("{why}.")),
+            _ => Landing::On(Box::new(reach.of(&address, here, a.container.is_some()))),
+        });
+        all
     }
 
     fn tool(&self, tool: &str, file: Option<&str>, stage: Option<&str>, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {

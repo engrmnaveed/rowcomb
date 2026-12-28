@@ -81,7 +81,8 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Where an address leads, as far as its text says.
+/// Where an address leads, as far as its text says. It can name several servers, and then this is the one that is furthest away. Everybody who
+/// decides something has to look at all of them, with [`Address::servers`].
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum At {
     /// A database that is a file.
@@ -182,6 +183,9 @@ impl Address {
                     if value.contains("cloudsql") {
                         return unclear("It goes through a cloud provider's proxy");
                     }
+                    if value.contains(',') {
+                        return unclear(SEVERAL_WAYS);
+                    }
                     at = At::Socket(value);
                 }
                 "host" | "hostaddr" if matches!(&at, At::Host(h, _) if *h == value.to_ascii_lowercase()) => {}
@@ -196,31 +200,35 @@ impl Address {
 
     /// From single settings, such as `DB_HOST` and `DB_PORT`.
     pub fn from_parts(kind: Kind, host: &str, port: Option<&str>, database: &str, user: Option<&str>, password: Option<&str>) -> Address {
+        // `tcp:server\\name,1433`, as SQL Server's own programs take it. There, a comma never means a second server.
+        let (host, port) = match host.trim().strip_prefix("tcp:").unwrap_or(host.trim()).split_once(',') {
+            Some((h, p)) if kind == Kind::SqlServer => (h.split('\\').next().unwrap_or(h), Some(p)),
+            _ => (host, port),
+        };
         let port = port.map(str::trim).filter(|p| !p.is_empty());
+        let mut hosts = String::new();
         let at = match host.trim() {
             "" => At::Socket(String::new()),
             h if h.starts_with('/') && h.contains("cloudsql") => At::Unclear("It goes through a cloud provider's proxy".into()),
+            h if h.starts_with('/') && h.contains(',') => At::Unclear(SEVERAL_WAYS.into()),
             h if h.starts_with('/') => At::Socket(h.to_string()),
             h if h.contains(['@', '/', '?']) => At::Unclear("Its host holds more than a name".into()),
-            h => {
-                let joined = match port {
-                    Some(p) if !h.starts_with('[') && h.matches(':').count() > 1 => format!("[{h}]:{p}"),
-                    Some(p) if !h.ends_with(|c: char| c.is_ascii_digit()) || !h.contains(':') => format!("{h}:{p}"),
-                    _ => h.to_string(),
-                };
-                read_hosts(kind, false, &joined).unwrap_or_else(At::Unclear)
-            }
-        };
-        let escape = |s: &str| {
-            s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()
+            h => match with_ports(h, port).and_then(|all| Ok((read_hosts(kind, false, &all)?, all))) {
+                Ok((at, all)) => {
+                    hosts = all;
+                    at
+                }
+                Err(why) => At::Unclear(why),
+            },
         };
         let who = user.filter(|u| !u.is_empty()).map(|u| match password {
             Some(p) if !p.is_empty() => format!("{}:{}@", escape(u), escape(p)),
             _ => format!("{}@", escape(u)),
         });
         let place = match &at {
-            At::Host(h, p) if h.contains(':') => format!("[{h}]:{p}"),
-            At::Host(h, p) => format!("{h}:{p}"),
+            // All of them stay, because a client can go to any.
+            At::Host(..) if hosts.contains(',') => places(&all_of(kind, &hosts)),
+            At::Host(h, p) => place(h, *p),
             _ => String::new(),
         };
         let query = if let At::Socket(s) = &at
@@ -236,6 +244,70 @@ impl Address {
 
     pub fn file(path: &str) -> Address {
         Address { kind: Kind::Sqlite, at: file(path), database: String::new(), user: None, whole: Secret::new(path) }
+    }
+
+    /// Whether the network says which servers it means, as with `mongodb+srv`.
+    pub fn is_looked_up(&self) -> bool {
+        self.whole.reveal().split_once("://").is_some_and(|w| w.0.to_ascii_lowercase().ends_with("+srv"))
+    }
+
+    /// Every server that it names. A library goes on to the next one when the first doesn't answer.
+    pub fn servers(&self) -> Vec<(String, u16)> {
+        let one = match &self.at {
+            At::Host(h, p) => (h.clone(), *p),
+            At::Behind { host, port, .. } => (host.clone(), *port),
+            _ => return vec![],
+        };
+        let whole = self.whole.reveal();
+        let front = whole.split_once("://").map_or("", |w| w.1).split(['/', '?', '#']).next().unwrap_or("");
+        let hosts = front.rsplit('@').next().unwrap_or("");
+        // Of SQL Server's own way to write it, nothing but the first part is a host.
+        if !hosts.contains(',') || self.kind == Kind::SqlServer {
+            return vec![one];
+        }
+        let all = all_of(self.kind, hosts);
+        if all.is_empty() { vec![one] } else { all }
+    }
+
+    /// The same database on exactly these servers, with everything else that the address says. `more` are settings that count where it says
+    /// nothing itself.
+    pub fn on(&self, servers: &[(String, u16)], more: &[(String, String)]) -> Address {
+        let whole = self.whole.reveal();
+        let rest = whole.split_once("://").map_or("", |w| w.1);
+        let (front, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let who = front.rsplit_once('@').map_or(String::new(), |f| format!("{}@", f.0));
+        let mut tail = tail.split('#').next().unwrap_or("").to_string();
+        for (name, value) in more.iter().filter(|m| self.setting(&m.0).is_none()) {
+            tail += &format!("{}{name}={}", if tail.contains('?') { "&" } else { "?" }, escape(value));
+        }
+        let hosts: Vec<String> = servers.iter().map(|(h, p)| place(h, *p)).collect();
+        let at = read_hosts(self.kind, false, &hosts.join(",")).unwrap_or_else(At::Unclear);
+        let whole = Secret::new(format!("{}://{who}{}{tail}", self.kind.word(), hosts.join(",")));
+        let one = Address { at, whole, ..self.clone() };
+        if let At::Behind { ssh, .. } = &self.at { one.behind(ssh) } else { one }
+    }
+
+    /// The same address, with this port if it names none. PostgreSQL's library takes it from the shell, but only for a single server. With
+    /// several, those without a port have the usual one.
+    pub fn with_usual_port(&self, port: &str) -> Address {
+        let whole = self.whole.reveal();
+        let Some((scheme, rest)) = whole.split_once("://") else { return self.clone() };
+        let (front, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let (who, hosts) = front.rsplit_once('@').map_or((String::new(), front), |f| (format!("{}@", f.0), f.1));
+        if hosts.is_empty() || hosts.contains(',') || !matches!(self.at, At::Host(..)) {
+            return self.clone();
+        }
+        let read = with_ports(hosts, Some(port)).ok().and_then(|h| Address::read(&format!("{scheme}://{who}{h}{tail}")));
+        read.unwrap_or_else(|| Address { at: At::Unclear("Its port can't be read".into()), ..self.clone() })
+    }
+
+    /// The same servers, and another database there.
+    pub fn naming(&self, database: &str) -> Address {
+        let whole = self.whole.reveal();
+        let Some((scheme, rest)) = whole.split_once("://") else { return self.clone() };
+        let (front, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let query = tail.split_once('?').map_or(String::new(), |q| format!("?{}", q.1));
+        Address::read(&format!("{scheme}://{front}/{}{query}", escape(database))).unwrap_or_else(|| self.clone())
     }
 
     /// The name and the password for connecting.
@@ -295,12 +367,30 @@ impl Address {
             At::File(path) => path.clone(),
             At::Socket(path) if path.is_empty() => format!("{}://{name}", self.kind.word()),
             At::Socket(path) => format!("{}://{path}{name}", self.kind.word()),
-            At::Host(h, p) if h.contains(':') => format!("{}://[{h}]:{p}{name}", self.kind.word()),
-            At::Host(h, p) => format!("{}://{h}:{p}{name}", self.kind.word()),
-            At::Behind { ssh, host, port } => format!("{}://{host}:{port}{name} through {ssh}", self.kind.word()),
+            At::Host(..) => format!("{}://{}{name}", self.kind.word(), places(&self.servers())),
+            At::Behind { ssh, .. } => format!("{}://{}{name} through {ssh}", self.kind.word(), places(&self.servers())),
             At::Unclear(_) => format!("{}://…{name}", self.kind.word()),
         }
     }
+}
+
+fn escape(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+/// A host as somebody has written it, without its port: `localhost` of `localhost:27017`, and `::1` of `[::1]:27017`.
+pub fn bare(host: &str) -> &str {
+    match host.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((ip, _)) => ip,
+        None if host.matches(':').count() == 1 => host.split(':').next().unwrap_or(host),
+        None => host,
+    }
+}
+/// A host and its port, as addresses write them.
+pub fn place(host: &str, port: u16) -> String {
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+pub fn places(all: &[(String, u16)]) -> String {
+    all.iter().map(|(h, p)| place(h, *p)).collect::<Vec<_>>().join(",")
 }
 
 /// Whether this name always means the computer that Rowcomb runs on. Odd spellings of the same address are not on the list, on purpose.
@@ -343,17 +433,43 @@ fn semicolons(rest: &str, whole: Secret) -> Address {
     Address { kind: Kind::SqlServer, at, database, user, whole }
 }
 
+const SEVERAL_WAYS: &str = "It names several ways to a server";
+
+/// `a,b` and a port, as PostgreSQL's own programs take them: one port for all of them, or one for each.
+fn with_ports(hosts: &str, port: Option<&str>) -> Result<String, String> {
+    let hosts: Vec<&str> = hosts.split(',').map(str::trim).collect();
+    let ports: Vec<&str> = port.map_or(vec![], |p| p.split(',').map(str::trim).collect());
+    if ports.len() > 1 && ports.len() != hosts.len() {
+        return Err("It doesn't name as many ports as servers".into());
+    }
+    let one = |(i, h): (usize, &&str)| match ports.get(if ports.len() == 1 { 0 } else { i }).filter(|p| !p.is_empty()) {
+        Some(p) if !h.starts_with('[') && h.matches(':').count() > 1 => format!("[{h}]:{p}"),
+        Some(p) if !h.ends_with(|c: char| c.is_ascii_digit()) || !h.contains(':') => format!("{h}:{p}"),
+        _ => h.to_string(),
+    };
+    Ok(hosts.iter().enumerate().map(one).collect::<Vec<_>>().join(","))
+}
+
+/// Every host of a list that can be read already, each once.
+fn all_of(kind: Kind, hosts: &str) -> Vec<(String, u16)> {
+    let mut all: Vec<(String, u16)> = vec![];
+    for h in hosts.split(',') {
+        if let Ok(At::Host(h, p)) = read_hosts(kind, false, h)
+            && !all.contains(&(h.clone(), p))
+        {
+            all.push((h, p));
+        }
+    }
+    all
+}
+
 /// One host or several. With several, the one furthest away counts.
 fn read_hosts(kind: Kind, looked_up: bool, hosts: &str) -> Result<At, String> {
     let mut found: Option<(String, u16)> = None;
     for one in hosts.split(',') {
         let one = decode(one).ok_or("Its host can't be read")?;
         if one.starts_with('/') {
-            return if hosts.contains(',') || one.contains("cloudsql") {
-                Err("It names several ways to a server".into())
-            } else {
-                Ok(At::Socket(one))
-            };
+            return if hosts.contains(',') || one.contains("cloudsql") { Err(SEVERAL_WAYS.into()) } else { Ok(At::Socket(one)) };
         }
         let (name, port) = match one.strip_prefix('[').and_then(|r| r.split_once(']')) {
             Some((ip, port)) => (ip.to_string(), port.strip_prefix(':').unwrap_or(port).to_string()),
@@ -377,6 +493,9 @@ fn read_hosts(kind: Kind, looked_up: bool, hosts: &str) -> Result<At, String> {
     let (name, port) = found.ok_or("It names no host")?;
     if looked_up && is_this_computer(&name) {
         return Err("Its hosts are looked up on the network".into());
+    }
+    if looked_up && (hosts.contains(',') || port != kind.port()) {
+        return Err("With mongodb+srv it has to name a single host, and no port".into());
     }
     Ok(At::Host(name, port))
 }
@@ -468,6 +587,62 @@ mod tests {
                 At::Host(h, _) => assert!(!is_this_computer(&h), "{text} was read as {h}"),
                 other => panic!("{text} was read as {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn hosts_are_read_as_each_program_writes_them() {
+        for (text, is) in
+            [("localhost", "localhost"), ("localhost:27017", "localhost"), ("[::1]:27017", "::1"), ("[::1]", "::1"), ("::1", "::1")]
+        {
+            assert_eq!(bare(text), is);
+        }
+        let parts = |kind, host, port| Address::from_parts(kind, host, port, "orchard", None, None);
+        let several = parts(Kind::Postgres, "localhost, db.orchard.example,::1", Some("5433"));
+        assert_eq!(several.servers(), [("localhost", 5433), ("db.orchard.example", 5433), ("::1", 5433)].map(|(h, p)| (h.to_string(), p)));
+        assert_eq!(parts(Kind::Postgres, "a,b", Some("1,2")).shown(), "postgresql://a:1,b:2/orchard");
+        for (host, port) in [("a,b,c", "1,2"), ("a,,b", "1"), ("/tmp,a", "1"), ("a,/tmp", "1")] {
+            assert!(matches!(parts(Kind::Postgres, host, Some(port)).at, At::Unclear(_)), "{host} {port}");
+        }
+        // SQL Server's comma stands before a port.
+        for (text, port) in [("localhost,1500", 1500), ("tcp:localhost,1500", 1500), ("localhost\\\\EXPRESS,1500", 1500)] {
+            assert_eq!(parts(Kind::SqlServer, text, None).at, host("localhost", port), "{text}");
+        }
+        let with = |text: &str| Address::read(text).unwrap().with_usual_port("5499").shown();
+        assert_eq!(with("postgres://ann@a/orchard"), "postgresql://a:5499/orchard");
+        assert_eq!(with("postgres://ann@a:5433/orchard"), "postgresql://a:5433/orchard");
+        assert_eq!(with("postgres://ann@a,b:5433/orchard"), "postgresql://a:5432,b:5433/orchard", "as PostgreSQL's library does it");
+        let other = Address::read("postgres://ann:s3cret@a,b:5433/orchard?sslmode=require").unwrap().naming("a b/c");
+        assert_eq!((other.database.as_str(), other.servers().len()), ("a b/c", 2));
+        assert_eq!((other.login().1.unwrap().reveal(), other.setting("sslmode").as_deref()), ("s3cret", Some("require")));
+        assert_eq!(with("postgres://ann@[::1]/orchard"), "postgresql://[::1]:5499/orchard");
+        assert_eq!(with("postgres:///orchard"), "postgresql:///orchard");
+    }
+
+    #[test]
+    fn several_servers_are_all_kept() {
+        let read = |t: &str| Address::read(t).unwrap();
+        let three =
+            read("mongodb://ann:s3cr%40t@A.orchard.example,b.orchard.example:27018,[::1]:27019,a.orchard.example/orchard?replicaSet=rs0");
+        let want = [("a.orchard.example", 27017), ("b.orchard.example", 27018), ("::1", 27019)].map(|(h, p)| (h.to_string(), p));
+        assert_eq!(three.servers(), want);
+        assert_eq!(three.shown(), "mongodb://a.orchard.example:27017,b.orchard.example:27018,[::1]:27019/orchard");
+        // One of them, with the login and the settings of the whole.
+        let more = [("authSource", "admin"), ("replicaSet", "other")].map(|(n, v)| (n.to_string(), v.to_string()));
+        let one = three.on(&want[1..2], &more);
+        assert_eq!((one.at.clone(), one.servers()), (host("b.orchard.example", 27018), want[1..2].to_vec()));
+        assert_eq!(one.login().1.unwrap().reveal(), "s3cr@t");
+        assert_eq!((one.setting("replicaSet").as_deref(), one.setting("authSource").as_deref()), (Some("rs0"), Some("admin")));
+        assert_eq!((one.database.as_str(), one.whole.reveal().contains("other")), ("orchard", false));
+        let far = three.clone().behind("gate").on(&want[..1], &[]);
+        assert_eq!(far.at, At::Behind { ssh: "gate".into(), host: "a.orchard.example".into(), port: 27017 });
+        // The network says where this leads.
+        let found = read("mongodb+srv://ann@cluster0.orchard.example/orchard?retryWrites=true");
+        assert!(found.is_looked_up() && !three.is_looked_up());
+        let on = found.on(&want[..2], &more);
+        assert!(!on.is_looked_up() && on.servers().len() == 2 && on.setting("retryWrites").as_deref() == Some("true"));
+        for bad in ["mongodb+srv://a.orchard.example,b.orchard.example/orchard", "mongodb+srv://a.orchard.example:27018/orchard"] {
+            assert!(matches!(at(bad), At::Unclear(_)), "{bad}");
         }
     }
 

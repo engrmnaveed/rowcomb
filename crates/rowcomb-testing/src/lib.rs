@@ -2,6 +2,8 @@
 //!
 //! Every container is called `rowcomb-test-…`, has a limit on its memory, and goes when the test ends, also when it fails.
 //! It must never touch a container that it didn't start.
+pub mod dns;
+
 use std::{
     process::{Command, Stdio},
     sync::{
@@ -174,6 +176,34 @@ impl Container {
         };
         wait_for("MongoDB", || c.try_mongo("admin", ready).is_ok_and(|t| t.ends_with("true")));
         c
+    }
+    /// Three servers of MongoDB that belong together, in one container. They know each other as `a`, `b` and `c.orchard.example`, and stand
+    /// at the ports 27017 to 27019. The first one is written to. The ports on this computer come in the same order. `before` is done before
+    /// they start, and `more` are options of the servers themselves.
+    pub fn mongo_group(image: &str, options: &[&str], before: &str, more: &str) -> (Container, [u16; 3]) {
+        let names = ["a", "b", "c"].map(|n| format!("{n}.orchard.example:127.0.0.1"));
+        let hosts = names.iter().flat_map(|n| ["--add-host", n]);
+        let ports = ["-p", "127.0.0.1::27018", "-p", "127.0.0.1::27019", "--memory", "1500m", "--tmpfs", "/data/db"];
+        let all: Vec<&str> = hosts.chain(ports).chain(options.iter().copied()).collect();
+        let run = format!(
+            "{before} for p in 27017 27018 27019; do mkdir /data/db/$p; mongod --port $p --dbpath /data/db/$p --bind_ip_all --replSet orchard --wiredTigerCacheSizeGB 0.25 {more} --logpath /tmp/$p.log & done; sleep 100000"
+        );
+        let place = Place::new();
+        let mut c = Container::start("group", image, 27017, &all, &["bash", "-c", &run]);
+        c.place = Some(place);
+        let make = "try { rs.status() } catch (e) { rs.initiate({_id: 'orchard', settings: {electionTimeoutMillis: 2000}, members: [{_id: 0, host: 'a.orchard.example:27017', priority: 2}, {_id: 1, host: 'b.orchard.example:27018'}, {_id: 2, host: 'c.orchard.example:27019'}]}) }; db.hello().isWritablePrimary && rs.status().members.every((m) => m.state < 3)";
+        wait_for("a group of MongoDB", || c.try_mongo("admin", make).is_ok_and(|t| t.ends_with("true")));
+        let port = |inside: &str| docker(&["port", &c.name, inside]).lines().next().unwrap().rsplit(':').next().unwrap().parse().unwrap();
+        let ports = [c.port, port("27018"), port("27019")];
+        (c, ports)
+    }
+    /// The same as `mongo_ask`, at one of the servers of a group.
+    pub fn mongo_at(&self, inside: u16, database: &str, script: &str) -> Result<String, String> {
+        let port = inside.to_string();
+        let ask = ["exec", &self.name, "mongosh", "--quiet", "--norc", "--port", &port, database, "--eval", script];
+        let out = Command::new("docker").args(ask).stdin(Stdio::null()).output().expect("these tests need Docker");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end_matches('\n').to_string();
+        if out.status.success() { Ok(text(&out.stdout)) } else { Err(text(&out.stdout) + &text(&out.stderr)) }
     }
     /// Runs a program in the server's own shell, and returns what it prints.
     pub fn mongo_ask(&self, database: &str, script: &str) -> String {

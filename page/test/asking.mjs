@@ -18,7 +18,7 @@ async function use(browser, width) {
   const at = join(dir, String(width), "orchard"), env = { ...process.env, ROWCOMB_HOME: join(dir, String(width), "home") };
   const run = (...a) => JSON.parse(execFileSync(rowcomb, a, { cwd: at, env, encoding: "utf8" }));
   mkdirSync(join(at, ".git"), { recursive: true });
-  const sql = (name, text) => execFileSync("sqlite3", [join(at, name), text], { encoding: "utf8" }).trim();
+  const sql = (name, text) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", join(at, name), text], { encoding: "utf8" }).trim();
   sql("orchard.db", "create table trees (id integer primary key, kind text); insert into trees values (1, 'Apple'), (2, 'Pear'), (3, 'Apple'); create table harvests (id integer primary key, tree integer, kilos real); insert into harvests values (1, 1, 2.5), (2, 3, 4.0); create view heavy as select * from harvests where kilos > 3");
   sql("notes.db", "create table notes (id integer primary key, words text)");
   sql("live.db", "create table people (id integer primary key, name text)");
@@ -28,8 +28,10 @@ async function use(browser, width) {
   const server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
   servers.push(server);
 
-  const page = await (await browser.newContext({ viewport: { width, height: 800 }, colorScheme: "dark" })).newPage(), faults = [];
+  const page = await (await browser.newContext({ viewport: { width, height: 800 }, colorScheme: "dark" })).newPage(), faults = [], asked = [], lost = [];
   page.setDefaultTimeout(15_000);
+  page.on("response", (r) => asked.push(`${new URL(r.url()).pathname.replace(/^.open.*/, "/open/…")} ${r.status()}`));
+  page.on("requestfailed", (r) => lost.push(`${new URL(r.url()).pathname}: ${r.failure()?.errorText}`));
   page.on("pageerror", (e) => faults.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("400")) faults.push(m.text()); });
   const press = async (...keys) => { for (const k of keys) await page.keyboard.press(k); };
@@ -40,7 +42,7 @@ async function use(browser, width) {
       let r = false;
       try { r = await f(); } catch { /* Not yet. */ }
       if (r) return r;
-      if (Date.now() - start > 15_000) throw new Error(`${width}: never came: ${what}\n${(await text()).replace(/\s*\n\s*/g, " | ").slice(-900)}`);
+      if (Date.now() - start > 15_000) throw new Error(`${width}: never came: ${what}\n${(await text()).replace(/\s*\n\s*/g, " | ").slice(-900)}\nThe browser said: ${[...faults, ...lost].join(" | ") || "nothing"}. It is at ${page.url().replace(/#.*/, "")}, and has asked for: ${asked.slice(0, 12).join(", ")}`);
     }
   };
   let last;

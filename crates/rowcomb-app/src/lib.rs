@@ -91,6 +91,8 @@ pub struct App {
     pub here: Box<dyn Listening + Send + Sync>,
     /// For how long what was found in the project counts. The page asks often, and a command only once.
     pub patience: Duration,
+    /// Whom to ask for the servers behind `mongodb+srv`. Empty for those that this computer asks anyway.
+    pub names: Vec<std::net::SocketAddr>,
     /// Tables that take more bytes are only copied into a checkpoint if the user has said so.
     pub large_from: i64,
     found: Mutex<Option<Found>>,
@@ -176,6 +178,7 @@ impl App {
             places,
             here,
             patience: Duration::ZERO,
+            names: vec![],
             large_from: rowcomb_memory::LARGE,
             found: Mutex::default(),
             idle: Mutex::default(),

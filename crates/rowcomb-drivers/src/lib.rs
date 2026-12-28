@@ -6,6 +6,7 @@ pub mod edit;
 pub mod lines;
 pub mod mongo;
 pub mod mysql;
+pub mod names;
 pub mod postgres;
 pub mod redis;
 pub mod sqlite;
@@ -288,4 +289,12 @@ pub trait Driver: Keep + Send {
     }
     /// Lets go of what others may need, until the next use.
     fn let_go(&mut self) {}
+    /// What it can't be used for, if there is anything.
+    fn lack(&self) -> Option<String> {
+        None
+    }
+    /// Whether it still leads to the right server, after a rest.
+    fn still_fits(&mut self) -> bool {
+        true
+    }
 }

@@ -2,6 +2,20 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **MongoDB as hosting companies give it:** addresses that begin with `mongodb+srv`, and those that name several servers. Rowcomb takes the one that is written to, and follows when the group chooses another one. It works through `ssh` as well. Tested against groups of three servers in containers, not yet with a real company's
+- **The guard was too trusting with some commands, and these are closed.** Until now, a command that destroys data could go through to production
+  - when it named several ports of this computer, and a tunnel was behind one of them: `postgres://localhost:5432,localhost:5499/orchard`
+  - when a port stood where the guard didn't look: `mongosh localhost:5499`, `mongorestore --host localhost --port 5499`, `PGPORT=5499 psql postgres://localhost/orchard`
+  - when `PGHOSTADDR`, `PGSERVICE`, `mysql --dns-srv-name` or spaces in `host = …` led somewhere else
+  - when `localhost:27017` was meant on another computer
+  - when a container was given the server, with `docker run -e PGHOST=…` or `--env-file`, or had no network of its own, with `--network host`
+- **If one of your databases has an address with several servers,** Rowcomb takes it for a new one: say its label again. Its earlier checkpoints aren't found any more. If you called it production, that still counts, and now for each of its servers
+- When `ssh` can't get through, the message names the server that is the trouble: the one for `ssh`, or the database behind it
+- One server of a MongoDB group that isn't written to can be looked at
+- Copying never takes the keys away from a field in which you already type. Where the browser doesn't let a page copy at once, that could happen
+
 ## 0.2.0
 
 The page is new. It does what a page can do and a terminal can't, and every key from before still works.

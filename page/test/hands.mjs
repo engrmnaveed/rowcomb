@@ -82,6 +82,25 @@ try {
   await until("the rows are fresh again", async () => { const [faded, why, rows] = await old(); return !faded && !why && rows; });
   console.log("  rows of a database that is gone are marked");
 
+  // The browser says late that it won't let the page copy. The page has another way, but by then the user types somewhere else.
+  await page.evaluate(() => { window.asked = 0; navigator.clipboard.writeText = () => { window.asked++; return new Promise((_, no) => setTimeout(() => no(new Error("Not allowed")), 500)); }; });
+  await cell(2, 1).click({ button: "right" });
+  await page.locator(".menu .what", { hasText: /^Copy/ }).first().click();
+  await until("the page to ask for the clipboard", () => page.evaluate(() => window.asked === 1));
+  const where = page.locator(".where input").first();
+  await where.click();
+  await page.keyboard.type("id 20");
+  await press("ArrowLeft", "ArrowLeft");
+  assert.ok(!(await text()).includes("copied"), "the browser's answer came too early for this test");
+  await until("the other way", async () => /copied|doesn't let the page copy/.test(await text()));
+  await page.keyboard.type("> ");
+  assert.equal(await where.inputValue(), "id > 20", "the letters went somewhere else");
+  await press("Enter");
+  await until("the filter", async () => (await cell(0, 0).innerText()) === "30");
+  await page.locator("[aria-label='Clear the filter']").click();
+  await until("all rows", async () => (await cell(0, 0).innerText()) !== "30");
+  console.log("  a late copy doesn't take the keys away");
+
   // Whatever ends the typing, what was typed belongs to that cell.
   const typed = async (row, what, then) => { await cell(row, 1).dblclick(); await page.keyboard.type(what); const id = await page.evaluate((row) => { const s = window.rowcomb.state; return s.tabs[s.tab].grid.rows[row][0]; }, row); await then(); await until(what, async () => { assert.deepEqual(await waits(), [[id, { kind: what }]]); return true; }); await drop(); };
   await typed(6, "by a header", () => page.locator(".headline [data-h='3']").click());

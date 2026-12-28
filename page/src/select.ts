@@ -87,12 +87,16 @@ export function chosen(g: GridState, s: Source, form: Form): { text: string; wha
 }
 export async function copyText(text: string, what: string) {
   try { await navigator.clipboard.writeText(text); } catch {
-    // Some places keep the clipboard to themselves. The old way still works there.
+    // Some places keep the clipboard to themselves. The old way still works there. It needs the keys for a moment, and the answer that it is
+    // needed can come late. By then somebody may type somewhere else, so they get them back, with the cursor where it was.
+    const at = document.activeElement, field = at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement ? at : null, from = field?.selectionStart, to = field?.selectionEnd;
     const box = document.createElement("textarea");
     box.value = text; box.style.cssText = "position:fixed;opacity:0";
     document.body.append(box); box.select();
     const done = document.execCommand("copy");
     box.remove();
+    if (at instanceof HTMLElement && at !== document.body) at.focus({ preventScroll: true });
+    if (field && from != null) field.setSelectionRange(from, to ?? from);
     if (!done) return tell("This place doesn't let the page copy");
   }
   tell(`${what} copied`);

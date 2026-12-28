@@ -6,7 +6,7 @@ use crate::{
     tunnel::is_server,
     vault,
 };
-use rowcomb_drivers::Refused;
+use rowcomb_drivers::{Refused, names};
 use rowcomb_reach::{
     Added, Database,
     address::{Address, At, Kind, is_this_computer},
@@ -172,7 +172,7 @@ impl App {
         } else if [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
-                Ok(_) => text += "\nIt can be opened.",
+                Ok(db) => text += &db.lack().map_or("\nIt can be opened.".to_string(), |l| format!("\n{l}")),
                 Err(why) => text += &format!("\n{why}"),
             }
         }
@@ -209,38 +209,45 @@ impl App {
         if !matches!(&d.address.at, At::Host(h, _) if !is_this_computer(h)) {
             return Err(format!("{name} is reached without a certificate of its own, so there is nothing to accept"));
         }
-        let (refused, why) = self.try_out(&d);
-        let (what, now) = match refused {
-            None if why.is_none() => {
-                return Ok(Answer {
-                    json: json!({"version": VERSION, "database": name, "accepted": false}),
-                    text: format!("The certificate of {name} is fine, and nothing has to be accepted"),
-                });
-            }
-            None => return Err(why.unwrap_or_default()),
-            Some(Refused::Certificate { why, print }) => (
-                format!(
-                    "{} shows this certificate, and Rowcomb refuses it. {why}.\n  SHA-256 {print}\nCompare it with what the server's owner says. From now on only this one is accepted for this server.",
-                    Self::server(&d.address)
+        // Of several servers, each shows a certificate of its own, and is asked about on its own.
+        let servers = names::each(&d.address, &self.names)?;
+        let (many, mut accepted, mut silent) = (servers.len(), vec![], vec![]);
+        for address in servers {
+            let one = Database { address, ..d.clone() };
+            let (refused, why) = self.try_out(&one);
+            let server = Self::server(&one.address);
+            let (what, now) = match refused {
+                None => {
+                    silent.extend(why);
+                    continue;
+                }
+                Some(Refused::Certificate { why, print }) => (
+                    format!(
+                        "{server} shows this certificate, and Rowcomb refuses it. {why}.\n  SHA-256 {print}\nCompare it with what the server's owner says. From now on only this one is accepted for this server."
+                    ),
+                    Trusted { certificate: Some(print), unencrypted: false },
                 ),
-                Trusted { certificate: Some(print), unencrypted: false },
-            ),
-            Some(Refused::Unencrypted) => (
-                format!(
-                    "{} offers no encryption. Everybody on the way can read and change what is sent, also the password.",
-                    Self::server(&d.address)
+                Some(Refused::Unencrypted) => (
+                    format!("{server} offers no encryption. Everybody on the way can read and change what is sent, also the password."),
+                    Trusted { certificate: None, unencrypted: true },
                 ),
-                Trusted { certificate: None, unencrypted: true },
-            ),
+            };
+            confirm(person, &what, &d, &command)?;
+            let mut all = self.connections()?;
+            self.note("trusted", Some(name), None, now.certificate.as_deref().unwrap_or("no encryption"));
+            all.trusted.insert(server.clone(), now);
+            self.write_connections(&all)?;
+            accepted.push(server);
+        }
+        let mut text = match (accepted.is_empty(), silent.is_empty()) {
+            (false, _) => format!("Accepted, for {}", accepted.join(" and ")),
+            (true, true) => format!("The certificate of {name} is fine, and nothing has to be accepted"),
+            (true, false) if silent.len() == many => return Err(silent.swap_remove(0)),
+            (true, false) => "The other certificates are fine".to_string(),
         };
-        confirm(person, &what, &d, &command)?;
-        let mut all = self.connections()?;
-        self.note("trusted", Some(name), None, now.certificate.as_deref().unwrap_or("no encryption"));
-        all.trusted.insert(Self::server(&d.address), now);
-        self.write_connections(&all)?;
-        Ok(Answer {
-            json: json!({"version": VERSION, "database": name, "accepted": true}),
-            text: format!("Accepted, for {}", Self::server(&d.address)),
-        })
+        if !silent.is_empty() {
+            text += &format!(".\nNot every server could be looked at. {}", silent.join("\n"));
+        }
+        Ok(Answer { json: json!({"version": VERSION, "database": name, "accepted": !accepted.is_empty()}), text })
     }
 }

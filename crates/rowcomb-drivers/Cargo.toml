@@ -26,6 +26,10 @@ serde_json = "1.0.157"
 serde = { version = "1.0.230", features = ["derive"] }
 rowcomb-reach = { version = "0.2.0", path = "../rowcomb-reach" }
 
+# Windows tells nobody in a file which name servers it asks.
+[target.'cfg(windows)'.dependencies]
+ipconfig = { version = "0.3.5", default-features = false }
+
 [dev-dependencies]
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rowcomb-testing = { path = "../rowcomb-testing" }

@@ -15,9 +15,13 @@ const dir = mkdtempSync(join(tmpdir(), "rowcomb-mouse-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const servers = [];
 
+/** Both windows have one clipboard, so only one of them copies and pastes at a time. */
+let turn = Promise.resolve();
+const alone = (f) => { const mine = turn.then(f); turn = mine.catch(() => {}); return mine; };
+
 async function use(browser, width) {
   const at = join(dir, String(width), "orchard"), home = join(dir, String(width), "home"), env = { ...process.env, ROWCOMB_HOME: home };
-  const sql = (name, text) => execFileSync("sqlite3", [join(at, name), text], { encoding: "utf8" }).trim();
+  const sql = (name, text) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", join(at, name), text], { encoding: "utf8" }).trim();
   const run = (...a) => JSON.parse(execFileSync(rowcomb, a, { cwd: at, env, encoding: "utf8" }));
   mkdirSync(join(at, ".git"), { recursive: true });
   sql("orchard.db", `create table trees (id integer primary key, kind text, field text);
@@ -151,22 +155,29 @@ async function use(browser, width) {
     await page.keyboard.press("ControlOrMeta+v");
     return page.evaluate(() => { const t = document.getElementById("board"), v = t.value; t.remove(); return v; });
   };
-  await page.keyboard.press("ControlOrMeta+c");
-  await is("copied", board, "1.0\t3\n1.5\t4\n2.0\t5");
-  await cell(2, 1).click({ button: "right" });
-  await choose("Copy as", /^JSON$/);
-  await is("as JSON", async () => JSON.parse(await board()), [{ kilos: 1, tree: 3 }, { kilos: 1.5, tree: 4 }, { kilos: 2, tree: 5 }]);
-  await page.locator('.lines [data-r="3"] .mark').click();
-  await page.locator('.lines [data-r="4"] .mark').click({ modifiers: ["Shift"] });
-  await is("whole rows", async () => (await standing()).split(" · ")[0], "2 rows");
-  await page.locator('.lines [data-r="4"] .mark').click({ button: "right" });
-  await choose("Copy as", /^SQL insert$/);
-  await is("as SQL", board, `insert into harvests (id, kilos, tree, note) values (4, 2.0, 5, 'a, "b"');\ninsert into harvests (id, kilos, tree, note) values (5, 2.5, 6, null);\n`);
+  await alone(async () => {
+    await page.keyboard.press("ControlOrMeta+c");
+    await is("copied", board, "1.0\t3\n1.5\t4\n2.0\t5");
+    await cell(2, 1).click({ button: "right" });
+    await choose("Copy as", /^JSON$/);
+    await is("as JSON", async () => JSON.parse(await board()), [{ kilos: 1, tree: 3 }, { kilos: 1.5, tree: 4 }, { kilos: 2, tree: 5 }]);
+    await page.locator('.lines [data-r="3"] .mark').click();
+    await page.locator('.lines [data-r="4"] .mark').click({ modifiers: ["Shift"] });
+    await is("whole rows", async () => (await standing()).split(" · ")[0], "2 rows");
+    await page.locator('.lines [data-r="4"] .mark').click({ button: "right" });
+    await choose("Copy as", /^SQL insert$/);
+    await is("as SQL", board, `insert into harvests (id, kilos, tree, note) values (4, 2.0, 5, 'a, "b"');\ninsert into harvests (id, kilos, tree, note) values (5, 2.5, 6, null);\n`);
+  });
   did("selecting and copying");
 
   // Everything that a filter shows is saved, also what isn't on the page yet.
   await page.locator(".where input").first().fill("kilos > 1");
   await page.keyboard.press("Enter");
+  await see("2,820 rows");
+  // Somebody changes the table. The number is counted again, and doesn't become "many".
+  sql("orchard.db", "insert into harvests (id, kilos, tree) values (900001, 7, 3)");
+  await see("2,821 rows");
+  sql("orchard.db", "delete from harvests where id = 900001");
   await see("2,820 rows");
   await page.locator("[aria-label='Save the rows']").click();
   const [file] = await Promise.all([page.waitForEvent("download"), choose(/^Save as CSV$/)]);

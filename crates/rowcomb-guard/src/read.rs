@@ -15,7 +15,7 @@ use crate::{
 };
 use rowcomb_reach::{
     Reach,
-    address::{Address, Kind},
+    address::{Address, At, Kind},
     project::{is_sqlite, is_worth_a_look, top_of},
     text::{Vars, env_file, fill},
 };
@@ -68,6 +68,10 @@ struct Around {
     unseen: Option<String>,
     /// The container that the command runs in.
     container: Option<String>,
+    /// The variables that it is given, and those that are set inside of it. What was set in front of it stays outside.
+    given: Vars,
+    /// Files with variables that it is given.
+    handed: Vec<PathBuf>,
     /// Ways to other computers that the line itself has opened: the ports, as far as they are known, and the program.
     tunnels: Vec<(Vec<String>, String)>,
     /// Files that the line itself has written, with their text if it is known.
@@ -80,6 +84,14 @@ impl Around {
             Some(text) => Some(text.clone().unwrap_or(UNSEEN.into())),
             None => read_file(path),
         }
+    }
+    /// Sets a variable, from here on. Every place that does so goes through here, because a container knows only its own.
+    fn put(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        let (name, value) = (name.into(), value.into());
+        if self.container.is_some() {
+            self.given.insert(name.clone(), value.clone());
+        }
+        self.set.insert(name, value);
     }
     /// From here on, it runs on another computer.
     fn leave(&mut self, why: String) {
@@ -187,17 +199,19 @@ impl Walk<'_> {
                 let all = c.words.iter().chain(c.set.iter().map(|s| &s.1)).chain(&c.input).chain(&c.input_file);
                 all.into_iter().any(|w| w.contains(&format!("${name}")) || w.contains(&format!("${{{name}")))
             };
-            let looped = around.loops.iter().rev().find(|l| uses(&l.0)).cloned();
+            let unsaid = |name: &str| lands::UNSAID.contains(&name);
+            let looped = around.loops.iter().rev().find(|l| uses(&l.0) || unsaid(&l.0)).cloned();
             let out = match looped {
                 None => self.one(&c, input, around, deep),
                 Some((name, values)) => {
                     let mut all = vec![];
                     for v in values {
-                        around.set.insert(name.clone(), v);
+                        around.put(name.clone(), v);
                         let input = c.input.as_ref().map(|t| self.word(t, around)).or(input.clone());
                         all.push(self.one(&c, input, around, deep));
                     }
                     around.set.remove(&name);
+                    around.given.remove(&name);
                     all.into_iter().collect::<Option<Vec<_>>>().map(|a| a.join("\n"))
                 }
             };
@@ -227,7 +241,7 @@ impl Walk<'_> {
     fn load(&self, file: &str, around: &mut Around) -> bool {
         let Some(text) = self.file(&self.path(file, around), around).filter(|t| !t.contains(UNSEEN)) else { return false };
         let vars = env_file(&text, &around.set);
-        around.set.extend(vars.into_iter().map(|v| (v.name, v.value)));
+        vars.into_iter().for_each(|v| around.put(v.name, v.value));
         true
     }
 
@@ -243,7 +257,7 @@ impl Walk<'_> {
         let word = self.word(word, around);
         let name = |k: &str| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_');
         if let Some((k, v)) = word.split_once('=').filter(|(k, _)| name(k)) {
-            around.set.insert(k.to_string(), v.to_string());
+            around.put(k, v);
         } else if word.starts_with('$') {
             around.unseen = Some("It takes settings from somewhere that can't be seen here".into());
         } else {
@@ -277,7 +291,7 @@ impl Walk<'_> {
                 let to = self.path(more.first().unwrap_or(&".env.local"), around);
                 self.write(to, None, around);
             }
-            ("docker", ["context", "use", to]) => drop(around.set.insert("DOCKER_CONTEXT".into(), to.to_string())),
+            ("docker", ["context", "use", to]) => around.put("DOCKER_CONTEXT", *to),
             _ => {}
         }
         let opens = match name.as_str() {
@@ -388,8 +402,8 @@ impl Walk<'_> {
         let add = |around: &mut Around, set: Vars| {
             for (k, v) in set {
                 match k.strip_suffix('+') {
-                    Some(k) => around.set.entry(k.to_string()).or_default().push_str(&v),
-                    None => drop(around.set.insert(k, v)),
+                    Some(k) => around.put(k, around.set.get(k).cloned().unwrap_or_default() + &v),
+                    None => around.put(k, v),
                 }
             }
         };
@@ -405,7 +419,7 @@ impl Walk<'_> {
         if let Some(rest) = words[0].get(..5).filter(|f| f.eq_ignore_ascii_case("$env:")).map(|_| words.join(" ")[5..].to_string()) {
             if let Some((k, v)) = rest.split_once('=') {
                 let v = self.word(v.trim(), around);
-                around.set.insert(k.trim().to_string(), v);
+                around.put(k.trim(), v);
             }
             return silent;
         }
@@ -432,7 +446,7 @@ impl Walk<'_> {
             "read" => {
                 let o = Options::read(&words[1..], &["-d", "-p", "-t", "-n", "-N", "-u", "-a", "-i"]);
                 if let (Some(name), Some(text)) = (o.alone.last(), input) {
-                    around.set.insert(name.clone(), text);
+                    around.put(name.clone(), text);
                 }
                 return silent;
             }
@@ -455,7 +469,7 @@ impl Walk<'_> {
                 return silent;
             }
             "unset" => {
-                words.iter().skip(1).for_each(|w| drop(around.set.insert(w.clone(), String::new())));
+                words.iter().skip(1).for_each(|w| around.put(w.clone(), ""));
                 return silent;
             }
             "source" | "." => {
@@ -584,7 +598,16 @@ impl Walk<'_> {
         let mut rest = words.split_off(1);
         if ["node", "tsx", "ts-node", "bun", "deno", "uv", "docker", "podman", "docker-compose", "podman-compose"].contains(&name.as_str())
         {
+            // Behind the verb they are for the container. In front, they only fill in the settings of `compose`.
+            let compose = name.ends_with("-compose") || rest.iter().any(|w| w == "compose");
+            let verb = |w: &String| w == "run" || w == "exec" && !compose;
+            let behind = rest.split_off(rest.iter().position(verb).unwrap_or(rest.len()));
             rest = self.take_env_files(rest, around);
+            let known = around.env_files.len();
+            rest.extend(self.take_env_files(behind, around));
+            if name.starts_with("docker") || name.starts_with("podman") {
+                around.handed = around.env_files[known..].to_vec();
+            }
         }
         let first = rest.iter().find(|w| !w.starts_with('-')).cloned().unwrap_or_default();
         // What follows the first word that stands alone.
@@ -762,7 +785,7 @@ impl Walk<'_> {
                     } else if ["-v", "-r", "--environments"].contains(&flag.as_str()) && value.is_none() && !rest.is_empty() {
                         let set = rest.remove(0);
                         match set.split_once('=') {
-                            Some((k, v)) => drop(around.set.insert(k.into(), v.into())),
+                            Some((k, v)) => around.put(k, v),
                             None => around.unseen = Some(format!("{name} loads settings by a name of its own, which can't be seen here")),
                         }
                     }
@@ -910,8 +933,8 @@ impl Walk<'_> {
         let (mut left, mut rest) = (vec![], rest.into_iter());
         while let Some(w) = rest.next() {
             let file = match w.split_once('=') {
-                Some(("--env-file" | "--env-file-if-exists", f)) => Some(f.to_string()),
-                None if w == "--env-file" => rest.next(),
+                Some(("--env-file" | "--env-file-if-exists" | "--env-from-file", f)) => Some(f.to_string()),
+                None if w == "--env-file" || w == "--env-from-file" => rest.next(),
                 _ => {
                     left.push(w);
                     continue;
@@ -932,7 +955,7 @@ impl Walk<'_> {
         let Some(text) = names.iter().find_map(|n| read_file(&around.dir.join(n))) else { return };
         for (name, value) in text.lines().filter(|l| !l.starts_with([' ', '\t'])).filter_map(|l| l.split_once(":=")) {
             let value = value.trim().trim_matches(['"', '\'']).to_string();
-            around.set.insert(name.trim().trim_start_matches("export ").to_string(), value);
+            around.put(name.trim().trim_start_matches("export "), value);
         }
         // `{{name}}` is filled in by just itself.
         let text: String = text.replace("{{ ", "{{").replace(" }}", "}}").replace("{{", "${").replace("}}", "}");
@@ -1079,7 +1102,7 @@ impl Walk<'_> {
             let name = name.trim_end().trim_end_matches(['?', ':', '+']).trim().trim_start_matches("export ").to_string();
             if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !(only && self.set(&name, around).is_some()) {
                 let value = self.word(&make_variables(value.trim()), around);
-                around.set.insert(name, value);
+                around.put(name, value);
             }
         }
         around
@@ -1140,6 +1163,10 @@ impl Walk<'_> {
         words = skip_options(&words, &global);
         if compose && !name.ends_with("-compose") {
             words = skip_options(&words[1..], &global);
+        }
+        // `docker container exec` is the longer form of `docker exec`.
+        if words.first().is_some_and(|w| w == "container") {
+            words.remove(0);
         }
         let verb = words.first().cloned().unwrap_or_default();
         let tail = words.get(1..).unwrap_or(&[]).to_vec();
@@ -1202,22 +1229,26 @@ impl Walk<'_> {
         let o = Options::read(&tail, &valued);
         match verb.as_str() {
             "exec" | "run" => {
-                around.set.extend(
-                    o.values(&["-e", "--env"])
-                        .iter()
-                        .filter_map(|v| v.split_once('='))
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                        .collect::<Vec<_>>(),
-                );
+                // With a name alone, the shell's own value goes along.
+                let one = |v: &String| match v.split_once('=') {
+                    Some((k, v)) => Some((k.to_string(), self.word(v, around))),
+                    None => self.set(v, around).map(|value| (v.clone(), value)),
+                };
+                let given: Vars = o.values(&["-e", "--env"]).iter().filter_map(one).collect();
+                // Then it has no network of its own, and what it calls `localhost` is this computer.
+                let open = verb == "run" && o.values(&["--network", "--net"]).iter().any(|n| n == "host");
                 let mut inner = skip_options(&tail, &valued);
                 if inner.is_empty() {
                     return;
                 }
                 let which = inner.remove(0);
-                around.container = Some(if compose { format!("service {which}") } else { which });
+                around.container = (!open).then_some(if compose { format!("service {which}") } else { which });
                 if let Some(e) = o.value(&["--entrypoint"]) {
                     inner.insert(0, e);
                 }
+                // A container in a container begins with nothing, too.
+                around.given = Vars::new();
+                given.into_iter().for_each(|(k, v)| around.put(k, v));
                 self.program(inner, input, around, deep + 1);
             }
             "down" | "rm" if compose && o.has(&["-v", "--volumes"]) => {
@@ -1385,22 +1416,32 @@ impl Walk<'_> {
         if ["mongorestore", "mongoimport"].contains(&name) && rest.iter().any(|w| w == "--drop") {
             let o = Options::read(rest, &["-h", "--host", "--port", "-u", "-p", "-d", "--db", "--uri", "-c", "--collection"]);
             let given = o.value(&["--uri"]).or(rest.iter().find(|w| Address::read(w).is_some()).cloned());
-            let host = o.value(&["-h", "--host"]);
-            let aim = match (given, host) {
-                (Some(a), _) => Aim::Address(a),
-                (_, Some(host)) => {
-                    let (host, port) = host.split_once(':').map_or((host.clone(), None), |(h, p)| (h.into(), Some(p.into())));
-                    Aim::Parts { kind: Kind::Mongo, host: Some(host), port, database: String::new() }
-                }
-                _ => Aim::Nothing("It names no server.".into()),
+            let (host, port) = (o.value(&["-h", "--host"]), o.value(&["--port"]));
+            let aim = match given {
+                Some(a) => Aim::Address(a),
+                None if host.is_none() && port.is_none() => Aim::Nothing("It names no server.".into()),
+                None => Aim::Parts { kind: Kind::Mongo, host: host.or(Some("localhost".into())), port, database: String::new() },
             };
             self.hit("drop everything that the backup holds and put the backup in its place", aim, around);
         }
         if name == "dropdb" || ["mysqladmin", "mariadb-admin"].contains(&name) && rest.iter().any(|w| w == "drop") {
             let kind = if name == "dropdb" { Kind::Postgres } else { Kind::MySql };
             let o = Options::read(rest, &["-h", "--host", "-p", "--port", "-P", "-U", "-u", "--username", "--user", "--maintenance-db"]);
-            if let Some(a) = o.value(&["--maintenance-db"]).filter(|a| a.contains("://")) {
-                return self.hit("drop a whole database", Aim::Address(a), around);
+            if let Some(a) = o.value(&["--maintenance-db"]).filter(|a| a.contains('=') || a.contains("://")) {
+                // It only says how to get to the server. What goes is the other one.
+                let name = self.word(&o.alone.iter().rfind(|w| *w != "drop").cloned().unwrap_or_default(), around);
+                let aim = match Address::read(&a) {
+                    Some(server) if !matches!(server.at, At::Unclear(_)) => Aim::Address(server.naming(&name).whole.reveal().to_string()),
+                    _ if a.contains("://") => Aim::Address(a),
+                    _ => match clients::conninfo(&a, o.value(&["-h", "--host"]), o.value(&["-p", "--port"])) {
+                        Aim::Parts { kind, host, port, .. } => Aim::Parts { kind, host, port, database: name },
+                        other => other,
+                    },
+                };
+                return self.hit("drop a whole database", aim, around);
+            }
+            if rest.iter().any(|w| w.starts_with("--dns-srv-name")) {
+                return self.hit("drop a whole database", Aim::Hidden(clients::LOOKED_UP.into()), around);
             }
             let database = o.alone.iter().rfind(|w| *w != "drop").cloned().unwrap_or_default();
             let port = o.value(if name == "dropdb" { &["-p", "--port"] } else { &["-P", "--port"] });

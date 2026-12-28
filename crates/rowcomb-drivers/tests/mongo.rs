@@ -1,5 +1,8 @@
 //! Looking into MongoDB and asking it, on real servers.
-use rowcomb_drivers::{Do, Driver as _, Edit, Keep as _, Refused, Run, Way, Window, mongo::Mongo};
+use rowcomb_drivers::{
+    Do, Driver as _, Edit, Keep as _, Refused, Run, Way, Window,
+    mongo::{Candidate, Failure, Mongo},
+};
 use rowcomb_reach::address::Address;
 use rowcomb_testing::Container;
 use std::collections::BTreeSet;
@@ -403,4 +406,120 @@ fn with_docker_mongodb_is_changed_by_hand_all_or_nothing() {
                 .contains("doesn't know the option")
         );
     });
+}
+
+/// Three real servers that belong together. Whatever the order, whoever is silent and whoever is chosen next, Rowcomb is with the one that is
+/// written to, and says so when there is none.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_the_server_that_is_written_to_is_chosen() {
+    let (c, ports) = Container::mongo_group(SERVER, &["-p", "127.0.0.1::27020", "-p", "127.0.0.1::27021"], "", "");
+    c.mongo_ask("orchard", "db.trees.insertOne({_id: 1, kind: 'Apple'}, {writeConcern: {w: 3}})");
+    // Two that don't belong to them: one that runs alone, and one of another group.
+    for (port, more) in [(27020, ""), (27021, "--replSet meadow")] {
+        let run = format!(
+            "mkdir /data/db/{port}; mongod --port {port} --dbpath /data/db/{port} --bind_ip_all --wiredTigerCacheSizeGB 0.25 {more} --logpath /tmp/{port}.log --fork"
+        );
+        c.run(&["bash", "-c", &run]);
+    }
+    let ready = "try { rs.status() } catch (e) { rs.initiate({_id: 'meadow', members: [{_id: 0, host: 'localhost:27021'}]}) }; db.hello().isWritablePrimary";
+    rowcomb_testing::wait_for("another group", || c.mongo_at(27021, "admin", ready).is_ok_and(|t| t.ends_with("true")));
+    let also = |inside: &str| rowcomb_testing::docker(&["port", &c.name, inside]).rsplit(':').next().unwrap().parse().unwrap();
+    let ports = [ports[0], ports[1], ports[2], also("27020"), also("27021")];
+
+    // The name says which one it is, and the port leads there from here. Nobody but the test knows both.
+    let one = |i: usize, more: &str, port: u16| Candidate {
+        address: Address::read(&format!("mongodb://{}.orchard.example:{}/orchard{more}", ["a", "b", "c", "alone", "m"][i], 27017 + i))
+            .unwrap(),
+        open: Box::new(move || {
+            if port == 0 {
+                return Err("The connection failed: nobody is there".into());
+            }
+            Ok((Way { at: Some(([127, 0, 0, 1], port).into()), unencrypted: true, ..Way::default() }, i))
+        }),
+    };
+    let whys = |f: Vec<Failure<usize>>| f.into_iter().map(|f| f.why).collect::<Vec<_>>();
+    let pick = |all: Vec<Candidate<usize>>| Mongo::choose(all).map(|c| (c.mongo, c.kept)).map_err(whys);
+    let of = |which: &[usize], more: &str| pick(which.iter().map(|i| one(*i, more, ports[*i])).collect());
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        for more in ["", "?replicaSet=orchard"] {
+            assert_eq!(of(&order, more).map(|r| r.1), Ok(0), "{order:?} {more}");
+        }
+    }
+    assert!(of(&[0, 1, 2], "?replicaSet=meadow").err().unwrap().iter().all(|w| w.contains("the group orchard") && w.contains("meadow")));
+    // Both of the strangers say that they can be written to. One that runs alone is never meant beside others, and of two groups nobody knows
+    // which one is, unless the address says it.
+    for _ in 0..5 {
+        for more in ["", "?replicaSet=orchard"] {
+            assert_eq!(of(&[3, 1, 0], more).map(|r| r.1), Ok(0), "{more}");
+        }
+        assert_eq!(of(&[4, 0, 1], "?replicaSet=orchard").map(|r| r.1), Ok(0));
+        assert_eq!(of(&[0, 1, 4], "?replicaSet=meadow").map(|r| r.1), Ok(4));
+        assert!(of(&[4, 0, 1], "").err().unwrap().iter().all(|w| w.contains("meadow and orchard") && w.contains("?replicaSet=")));
+    }
+    assert!(of(&[3], "?replicaSet=orchard").err().unwrap()[0].contains("belongs to no group"));
+    assert_eq!(of(&[3], "").map(|r| r.1), Ok(3), "alone it is what is meant");
+
+    // One that never says a word doesn't hold up the others, and one that isn't there doesn't either.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mute = silent.local_addr().unwrap().port();
+    for (more, most) in [("?replicaSet=orchard", 2), ("", 5)] {
+        let start = std::time::Instant::now();
+        assert_eq!(pick(vec![one(1, more, mute), one(2, more, 0), one(0, more, ports[0])]).map(|r| r.1), Ok(0));
+        assert!(start.elapsed().as_secs() < most, "{more}: {:?}", start.elapsed());
+    }
+    assert_eq!(pick(vec![one(0, "", 0), one(1, "", 0)]).err().unwrap().len(), 2);
+
+    // Without the one that is written to, another one can be looked at, and says why it is good for nothing else.
+    let (mut second, i) = of(&[1, 2], "").unwrap();
+    assert!(i > 0 && second.ask("db.trees.find()", 5).unwrap().rows.len() == 1);
+    assert_eq!(second.tables().unwrap().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["trees"]);
+    assert_eq!(second.ask("db.trees.countDocuments({})", 5).unwrap().rows[0][0].as_deref(), Some("1"));
+    assert!(second.objects().is_ok() && second.pulse().is_ok() && second.still_fits());
+    let refused = second.run_one("db.trees.insertOne({_id: 2})", Run::Write(None)).unwrap_err();
+    assert!(refused.contains("isn't written to now"), "{refused}");
+    for refused in [second.hold_still().unwrap_err(), second.begin(&[]).unwrap_err(), second.lack().unwrap()] {
+        assert!(refused.contains("can only be looked at"), "{refused}");
+    }
+    assert!(connect_one(&ports, 0).lack().is_none() && connect_one(&ports, 1).hold_still().unwrap_err().contains("name all of them"));
+
+    // The one that is written to can't be reached, as without a VPN. It is named, and the others stay good for looking.
+    let choice = Mongo::choose(vec![one(0, "", mute), one(1, "", ports[1]), one(2, "", ports[2])]).map_err(whys).unwrap();
+    let (mut looked, failures) = (choice.mongo, choice.failures);
+    assert_eq!(failures.iter().map(|f| (f.address.servers()[0].1, f.why.as_str())).collect::<Vec<_>>(), [(27017, "It doesn't answer")]);
+    assert!(looked.still_fits() && looked.pulse().is_ok());
+    assert!(looked.hold_still().unwrap_err().contains("can only be looked at"));
+    // A single server has to belong to the group that the address names as well.
+    let single = |i: usize, more: &str| {
+        let way = Way { at: Some(([127, 0, 0, 1], ports[i]).into()), unencrypted: true, ..Way::default() };
+        Mongo::connect(&Address::read(&format!("mongodb://one.orchard.example/orchard{more}")).unwrap(), &way).map(|_| ())
+    };
+    assert_eq!((single(0, "?replicaSet=orchard"), single(3, "")), (Ok(()), Ok(())));
+    assert!(single(0, "?replicaSet=meadow").unwrap_err().contains("the group orchard"));
+    assert!(single(3, "?replicaSet=orchard").unwrap_err().contains("belongs to no group"));
+
+    // The group chooses another one. The old connection notices it, whatever is asked of it, and the next one is right.
+    let connect = || of(&[0, 1, 2], "").unwrap();
+    let (mut looks, mut works, mut rests, mut writes) = (connect().0, connect().0, connect().0, connect().0);
+    assert!(rests.still_fits() && looks.pulse().is_ok());
+    let _ = c.mongo_at(27017, "admin", "rs.stepDown(120, 10)");
+    rowcomb_testing::wait_for("another one to be chosen", || {
+        of(&[1, 2], "").is_ok_and(|(mut m, _)| m.run_one("db.trees.insertOne({})", Run::Write(None)).is_ok())
+    });
+    // One that could only be looked at is left as soon as there is one to write to again.
+    assert!(second.pulse().unwrap_err().contains("to write to again") && second.is_closed());
+    assert!(looks.pulse().is_err() && looks.is_closed());
+    assert!(works.hold_still().is_err() && works.is_closed());
+    assert!(!rests.still_fits());
+    assert!(writes.run_one("db.trees.insertOne({_id: 3})", Run::Write(None)).is_err() && writes.is_closed());
+    let (mut now, i) = connect();
+    assert!(i > 0);
+    now.run_one("db.trees.insertOne({_id: 4})", Run::Write(None)).unwrap();
+    assert!(now.pulse().is_ok() && now.still_fits());
+    let held = c.mongo_at(27017 + i as u16, "orchard", "db.trees.countDocuments({_id: {$in: [2, 3, 4]}})").unwrap();
+    assert_eq!(held, "1", "only what was said to be written is there");
+}
+fn connect_one(ports: &[u16], i: usize) -> Mongo {
+    let way = Way { at: Some(([127, 0, 0, 1], ports[i]).into()), unencrypted: true, ..Way::default() };
+    Mongo::connect(&Address::read("mongodb://one.orchard.example/orchard").unwrap(), &way).unwrap()
 }

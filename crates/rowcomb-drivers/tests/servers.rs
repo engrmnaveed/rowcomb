@@ -158,3 +158,62 @@ fn with_docker_a_mongodb_far_away_has_to_prove_its_name_as_well() {
     assert_eq!(open("localhost", "?tls=true", None, false).0, Ok(0));
     assert!(open("localhost", "", None, false).0.is_err_and(|e| e.contains("?tls=true")));
 }
+
+/// The way to a hosting company: the DNS names the servers, each one has to prove its name, and one of them is written to.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_every_server_of_a_group_has_to_prove_its_name() {
+    use rowcomb_drivers::{
+        Driver as _, Keep as _,
+        mongo::{Candidate, Mongo},
+        names,
+    };
+    use rowcomb_testing::dns::{Dns, srv, txt};
+    let (ours, key) = (authority(), KeyPair::generate().unwrap());
+    // The third one shows a certificate that wasn't made for it.
+    let its = ["a.orchard.example".to_string(), "b.orchard.example".to_string()];
+    let cert = CertificateParams::new(its.to_vec()).unwrap().signed_by(&key, &ours).unwrap();
+    let files = tempfile::tempdir().unwrap();
+    fs::write(files.path().join("ca.pem"), ours.pem()).unwrap();
+    let (pem, ca) = (format!("PEM={}{}", cert.pem(), key.serialize_pem()), format!("CA={}", ours.pem()));
+    let (c, ports) = Container::mongo_group(
+        "mongo:8.0",
+        &["-e", &pem, "-e", &ca],
+        "printf '%s' \"$PEM\" > /tmp/server.pem; printf '%s' \"$CA\" > /tmp/ca.pem;",
+        "--tlsMode preferTLS --tlsCertificateKeyFile /tmp/server.pem --tlsCAFile /tmp/ca.pem --tlsAllowConnectionsWithoutCertificates --tlsAllowInvalidHostnames",
+    );
+    c.mongo_ask("admin", "db.createUser({user: 'ann', pwd: 's3cret', roles: ['root']}, {w: 3})");
+    let name = "_mongodb._tcp.cluster0.orchard.example";
+    let servers = ["a", "b", "c"].iter().zip(27017..).map(|(n, p)| srv(name, &format!("{n}.orchard.example"), p));
+    let text = txt("cluster0.orchard.example", &["authSource=admin&replicaSet=orchard"]);
+    let dns = Dns::new(servers.chain([text]).collect());
+    let open = |which: &[usize], more: &str, accepted: Option<String>| {
+        let address = Address::read(&format!("mongodb+srv://ann:s3cret@cluster0.orchard.example/orchard?retryWrites=true{more}")).unwrap();
+        let all = names::each(&address, &[dns.at]).unwrap();
+        assert_eq!(all.len(), 3);
+        let candidate = |i: &usize| {
+            let way = Way {
+                at: Some(([127, 0, 0, 1], ports[*i]).into()),
+                folder: files.path().into(),
+                certificate: accepted.clone(),
+                ..Way::default()
+            };
+            let i = *i;
+            Candidate { address: all[i].clone(), open: Box::new(move || Ok((way, i))) }
+        };
+        Mongo::choose(which.iter().map(candidate).collect())
+    };
+    let taken = open(&[2, 1, 0], "&tlsCAFile=ca.pem", None).map_err(|f| f.into_iter().map(|f| f.why).collect::<Vec<_>>()).unwrap();
+    let (mut m, i) = (taken.mongo, taken.kept);
+    assert_eq!((i, m.tables().is_ok(), m.pulse().is_ok()), (0, true, true));
+    // Nobody vouches for them, or the certificate is for somebody else. Then nobody gets the password.
+    for (which, more, says) in [(&[0, 1, 2][..], "", "Nobody whom this computer trusts"), (&[2], "&tlsCAFile=ca.pem", "another name")] {
+        let failures = open(which, more, None).err().unwrap();
+        assert_eq!(failures.len(), which.len());
+        for f in failures {
+            assert!(f.why.contains(says) && matches!(f.refused, Some(Refused::Certificate { .. })), "{}", f.why);
+        }
+    }
+    let Some(Refused::Certificate { print, .. }) = open(&[2], "&tlsCAFile=ca.pem", None).err().unwrap().remove(0).refused else { panic!() };
+    assert_eq!(open(&[2], "", Some(print)).ok().map(|r| r.kept), Some(2), "after the user has accepted exactly this one");
+}

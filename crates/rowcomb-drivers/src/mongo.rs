@@ -12,9 +12,9 @@ mod text;
 
 use crate::{Do, Driver, Edit, Keep as _, Refused, Result, Rows, Run, Table, Way, Window, edit, wire::Need, wire::Wire};
 use bson::{Bson, Doc, at};
-use rowcomb_reach::address::Address;
+use rowcomb_reach::address::{Address, place};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{BufReader, Read as _, Write as _},
     time::{Duration, Instant},
 };
@@ -63,6 +63,40 @@ pub struct Mongo {
     seen: Option<HashMap<String, HashMap<u64, u64>>>,
     /// How long a question may take.
     pub patience: Duration,
+    /// This server isn't written to, so every question has to say that this is fine. It can be behind the others.
+    second: bool,
+    /// It was chosen among several servers, because it was the one that is written to. If that changes, another one has to be chosen.
+    chosen: bool,
+    /// There was none to write to, so this one can only be read. Then these are the others that could be the right one soon, and since when
+    /// it has been like that.
+    others: Vec<String>,
+    since: Instant,
+    /// Why none of the others could be used, in words for people.
+    pub lack: String,
+}
+/// A server that has answered, before anybody has logged in.
+pub struct Met {
+    mongo: Mongo,
+    /// What it said about itself.
+    about: Doc,
+}
+/// One of several servers, and how to get to it. `T` is what has to stay for as long as the connection does, such as a tunnel.
+pub struct Candidate<T> {
+    pub address: Address,
+    pub open: Box<dyn FnOnce() -> Result<(Way, T)> + Send>,
+}
+/// The one that was taken, and why others couldn't be.
+pub struct Choice<T> {
+    pub mongo: Mongo,
+    pub kept: T,
+    pub failures: Vec<Failure<T>>,
+}
+/// Why one of them can't be used.
+pub struct Failure<T> {
+    pub address: Address,
+    pub kept: Option<T>,
+    pub refused: Option<Refused>,
+    pub why: String,
 }
 enum Moment {
     /// The first answer will name it.
@@ -114,7 +148,15 @@ impl From<Duration> for Bson {
 fn code(e: &str) -> Option<i64> {
     e.rsplit_once(" (code ")?.1.strip_suffix(')')?.parse().ok()
 }
+/// What a server says that isn't written to any more: it never was, it has stepped down, or it is about to stop.
+const STEPPED_DOWN: [i64; 7] = [91, 189, 10107, 11600, 11602, 13435, 13436];
 fn told(e: String) -> String {
+    if code(&e).is_some_and(|c| STEPPED_DOWN.contains(&c)) {
+        return format!(
+            "This server of the group isn't written to now ({}). Try it again. If the address names a single server, let it name all of them, and Rowcomb takes the right one",
+            e.rsplit_once(" (code ").map_or("", |e| e.0)
+        );
+    }
     match e.rsplit_once(" (code ") {
         Some((why, n)) if n.trim_end_matches(')').parse::<i64>().is_ok() => why.to_string(),
         _ => e,
@@ -123,14 +165,88 @@ fn told(e: String) -> String {
 
 impl Mongo {
     pub fn connect(address: &Address, way: &Way) -> Result<Mongo> {
+        Mongo::meet(address, way)?.fits(address, false)?.sign_in(address, way)
+    }
+
+    /// Asks all of these servers at once, and takes the one that is written to. If there is none, one that can be read. Only those that the
+    /// address names are asked: a server also tells where the others are, but that must not decide where somebody's password goes.
+    pub fn choose<T: Send + 'static>(all: Vec<Candidate<T>>) -> std::result::Result<Choice<T>, Vec<Failure<T>>> {
+        let (tell, hear) = std::sync::mpsc::channel();
+        let addresses: Vec<Address> = all.iter().map(|c| c.address.clone()).collect();
+        let names: Vec<String> = addresses.iter().flat_map(Address::servers).map(|(h, p)| place(&h, p)).collect();
+        let several = names.len() > 1;
+        let named = all.iter().all(|c| c.address.setting("replicaSet").is_some());
+        for c in all {
+            let tell = tell.clone();
+            std::thread::spawn(move || {
+                let address = c.address;
+                let failed = |kept, refused, why| Failure { address: address.clone(), kept, refused, why };
+                let done = match (c.open)() {
+                    Err(why) => Err(failed(None, None, why)),
+                    Ok((way, kept)) => match Mongo::meet(&address, &way).and_then(|m| m.fits(&address, several)) {
+                        Ok(m) => Ok((m, address, way, kept)),
+                        Err(why) => Err(failed(Some(kept), way.refused.lock().ok().and_then(|r| r.clone()), why)),
+                    },
+                };
+                // Nobody listens any more once another one was chosen. Then this one is closed again.
+                let _ = tell.send(done);
+            });
+        }
+        drop(tell);
+        let (mut good, mut failures, mut until) = (vec![], vec![], Instant::now() + Duration::from_secs(60));
+        loop {
+            match hear.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Ok(m)) => {
+                    // One that answers says how quickly the others should. Somebody may be choosing a new one right now, too.
+                    if good.is_empty() {
+                        until = Instant::now() + Duration::from_secs(3);
+                    }
+                    let is_it = m.0.writes();
+                    good.push(m);
+                    // Without the group's name, only all of them together can show that they belong to the same one.
+                    if is_it && (named || !several) {
+                        break;
+                    }
+                }
+                Ok(Err(f)) => failures.push(f),
+                Err(_) => break,
+            }
+        }
+        // Whoever hasn't said a word by now is a failure as well, or nobody would hear which one is silent.
+        let heard = |a: &Address| good.iter().any(|m| m.1 == *a) || failures.iter().any(|f: &Failure<T>| f.address == *a);
+        let silent: Vec<Address> = addresses.into_iter().filter(|a| !heard(a)).collect();
+        failures.extend(silent.into_iter().map(|address| Failure { address, kept: None, refused: None, why: "It doesn't answer".into() }));
+        let groups: BTreeSet<String> = good.iter().filter_map(|m| m.0.group()).collect();
+        if groups.len() > 1 {
+            let all = groups.into_iter().collect::<Vec<_>>().join(" and ");
+            let why = format!("These servers belong to different groups, {all}. Say in the address which one you mean, with ?replicaSet=…");
+            return Err(good.into_iter().map(|m| Failure { address: m.1, kept: Some(m.3), refused: None, why: why.clone() }).collect());
+        }
+        let at = good.iter().position(|m| m.0.writes()).unwrap_or(0);
+        if good.is_empty() {
+            return Err(failures);
+        }
+        let (met, address, way, kept) = good.swap_remove(at);
+        let chosen = several && met.writes();
+        match met.sign_in(&address, &way) {
+            Ok(mut mongo) => {
+                mongo.chosen = chosen;
+                if mongo.second && several {
+                    let failed: Vec<String> = failures.iter().flat_map(|f| f.address.servers()).map(|(h, p)| place(&h, p)).collect();
+                    mongo.others = names.into_iter().filter(|n| !failed.contains(n)).collect();
+                }
+                Ok(Choice { mongo, kept, failures })
+            }
+            Err(why) => Err(vec![Failure { address, kept: Some(kept), refused: None, why }]),
+        }
+    }
+
+    fn meet(address: &Address, way: &Way) -> Result<Met> {
         let whole = address.whole.reveal();
         let host = whole.split_once("://").map_or("", |w| w.1).split(['/', '?']).next().unwrap_or("");
         let host = host.rsplit('@').next().unwrap_or("");
-        if whole.starts_with("mongodb+srv:") {
-            return Err("Addresses with mongodb+srv can't be opened yet. Your provider also shows one that begins with mongodb:// and names a server".into());
-        }
-        if host.contains(',') {
-            return Err("It names several servers, and Rowcomb can't choose yet. Name the one that is written to".into());
+        if address.is_looked_up() || host.contains(',') {
+            return Err("It means several servers, and one of them has to be chosen first".into());
         }
         let asked = |n: &str| ["tls", "ssl"].contains(&n);
         let query = whole.split_once('?').map_or("", |q| q.1);
@@ -173,13 +289,13 @@ impl Mongo {
             counted: HashMap::new(),
             seen: None,
             patience: Duration::from_secs(30),
+            second: false,
+            chosen: false,
+            others: vec![],
+            since: Instant::now(),
+            lack: String::new(),
         };
-        let (user, password) = address.login();
-        let password = password.or_else(|| way.password.clone());
-        // Users belong to the database that the address itself names, and otherwise to `admin`.
-        let path = whole.split_once("://").and_then(|w| w.1.split('?').next()?.split_once('/')).map_or("", |p| p.1);
-        let from = address.setting("authSource").unwrap_or_else(|| if path.is_empty() { "admin".into() } else { address.database.clone() });
-        let who = user.as_deref().map(|u| format!("{from}.{u}"));
+        let who = address.user.as_deref().map(|u| format!("{}.{u}", Mongo::home(address)));
         let mut hello = fields!("hello" => 1, "client" => fields!(
             "application" => fields!("name" => "rowcomb"),
             "driver" => fields!("name" => "rowcomb", "version" => env!("CARGO_PKG_VERSION")),
@@ -203,6 +319,49 @@ impl Mongo {
         if at(&about, "arbiterOnly") == Some(&Bson::Bool(true)) {
             return Err("This server only votes and holds no data".into());
         }
+        m.second = at(&about, "secondary") == Some(&Bson::Bool(true));
+        Ok(Met { mongo: m, about })
+    }
+
+    /// Users belong to the database that the address itself names, and otherwise to `admin`.
+    fn home(address: &Address) -> String {
+        let path = address.whole.reveal().split_once("://").and_then(|w| w.1.split('?').next()?.split_once('/')).map_or("", |p| p.1);
+        address.setting("authSource").unwrap_or_else(|| if path.is_empty() { "admin".into() } else { address.database.clone() })
+    }
+}
+
+impl Met {
+    /// Whether it is the one that is written to. A server that is alone and one that leads to others are that as well.
+    fn writes(&self) -> bool {
+        at(&self.about, "isWritablePrimary") == Some(&Bson::Bool(true))
+    }
+
+    fn group(&self) -> Option<String> {
+        at(&self.about, "setName").and_then(Bson::str).map(String::from)
+    }
+
+    /// Whether it can be used at all, and belongs to the group that the address means. A server that runs alone says that it can be written
+    /// to as well. Beside others it is somebody else's, such as a developer's own on the usual port.
+    fn fits(self, address: &Address, several: bool) -> Result<Met> {
+        let leads_to_others = at(&self.about, "msg").and_then(Bson::str) == Some("isdbgrid");
+        match (address.setting("replicaSet"), self.group()) {
+            (Some(wanted), Some(is)) if wanted != is => {
+                return Err(format!("It belongs to the group {is}, and the address names {wanted}"));
+            }
+            (Some(wanted), None) => return Err(format!("It belongs to no group, and the address names {wanted}")),
+            (None, None) if several && !leads_to_others => return Err("It runs alone, and doesn't belong to the others".into()),
+            _ => {}
+        }
+        if !self.writes() && at(&self.about, "secondary") != Some(&Bson::Bool(true)) {
+            return Err("It isn't ready to be read".into());
+        }
+        Ok(self)
+    }
+
+    fn sign_in(self, address: &Address, way: &Way) -> Result<Mongo> {
+        let Met { mongo: mut m, about } = self;
+        let (user, password) = address.login();
+        let (password, from) = (password.or_else(|| way.password.clone()), Mongo::home(address));
         if let (Some(u), Some(p)) = (&user, &password) {
             // `admin` is where users usually are. Only an address that names another place gets exactly that.
             let known = at(&about, "saslSupportedMechs");
@@ -223,16 +382,59 @@ impl Mongo {
         m.wire.get_ref().patience(Some(LONG_WORK));
         Ok(m)
     }
+}
 
+impl Mongo {
     fn send_many(&mut self, all: Vec<(&str, Doc)>) -> Result<Vec<Doc>> {
         let doc = |b: Vec<u8>| if let Ok(Bson::Doc(d)) = bson::read(&b) { Ok(d) } else { Err(STRANGE.into()) };
-        self.send_bytes(all)?.into_iter().map(doc).collect()
+        let all: Vec<Doc> = self.send_bytes(all)?.into_iter().map(doc).collect::<Result<_>>()?;
+        all.iter().for_each(|d| self.is_it_still(d));
+        Ok(all)
+    }
+    /// A group can choose another server to write to at any moment, and the old one says so in its answers. Then this connection is of no use
+    /// any more, and the next one goes to the new server.
+    fn is_it_still(&mut self, answer: &Doc) {
+        let of = |d: &Doc| at(d, "code").and_then(Bson::number);
+        let later = if let Some(Bson::Doc(w)) = at(answer, "writeConcernError") { of(w) } else { None };
+        if self.chosen && [of(answer), later].into_iter().flatten().any(|c| STEPPED_DOWN.contains(&c)) {
+            self.broken = true;
+        }
+    }
+    /// Whether another server has to be chosen now.
+    fn has_to_move(&mut self, hello: &Doc) -> Result<()> {
+        let writes = at(hello, "isWritablePrimary") == Some(&Bson::Bool(true));
+        let there = at(hello, "primary").and_then(Bson::str).is_some_and(|p| self.others.iter().any(|o| o.eq_ignore_ascii_case(p)));
+        // Names can differ, because a group knows its servers by others than the address does. So it is also tried once in a while.
+        let long = !self.others.is_empty() && self.since.elapsed() > Duration::from_secs(60);
+        let why = match () {
+            _ if self.chosen && !writes => "The group has chosen another server to write to. Try it again",
+            _ if self.second && (writes || there || long) => "The group may have a server to write to again. Try it again",
+            _ => return Ok(()),
+        };
+        self.broken = true;
+        Err(why.into())
+    }
+    /// Asked for before anything that has to be right. What another server holds may be newer than what this one knows.
+    fn must_be_written_to(&mut self, hello: &Doc) -> Result<()> {
+        self.has_to_move(hello)?;
+        if self.second { Err(self.only_to_look()) } else { Ok(()) }
+    }
+    fn only_to_look(&self) -> String {
+        let why = match self.lack.as_str() {
+            "" if self.others.is_empty() => " Let the address name all of them, and Rowcomb takes the right one".to_string(),
+            "" => " None of the others that answer is, either".to_string(),
+            why => format!(" {why}"),
+        };
+        format!("This server of the group isn't written to, and what it shows can be old. So it can only be looked at.{why}")
     }
     /// Sends several commands at once and reads as many answers. An answer can be an error of its own.
     fn send_bytes(&mut self, all: Vec<(&str, Doc)>) -> Result<Vec<Vec<u8>>> {
         let many = all.len();
         let mut out = vec![];
         for (db, mut command) in all {
+            if self.second && !command.iter().any(|f| f.0 == "$readPreference") {
+                command.push(("$readPreference".into(), fields!("mode" => "primaryPreferred").into()));
+            }
             command.push(("$db".into(), Bson::text(db)));
             self.count = self.count.wrapping_add(1);
             let from = out.len();
@@ -327,6 +529,7 @@ impl Mongo {
             let all = bson::parts(&body).map_err(|_| STRANGE)?;
             let Some(cursor) = all.iter().find(|p| p.name == b"cursor") else {
                 let Ok(Bson::Doc(d)) = bson::read(&body) else { return Err(STRANGE.into()) };
+                self.is_it_still(&d);
                 return Err(good(d).err().unwrap_or("The server sends no documents".into()));
             };
             let (mut id, mut name, mut some) = (0, String::new(), vec![]);
@@ -403,6 +606,7 @@ impl Mongo {
     /// The time of the server, and the last thing that was written there. What is read later has to hold it.
     fn look_at_the_clock(&mut self) -> Result<()> {
         let said = self.send("admin", fields!("hello" => 1)).map_err(told)?;
+        self.must_be_written_to(&said)?;
         self.clock = if let Some(Bson::Date(ms)) = at(&said, "localTime") { *ms } else { 0 };
         let last = at(&said, "lastWrite").and_then(|w| of(&of(w, "opTime")?, "ts"));
         self.after = last.or_else(|| at(&said, "operationTime").cloned()).filter(|_| self.set);
@@ -985,7 +1189,10 @@ impl Driver for Mongo {
         let leave: Doc = leave.iter().map(|n| (n.to_string(), false.into())).collect();
         let all = fields!("serverStatus" => 1, "none" => true, "metrics" => leave, "transactions" => true);
         let db = self.db.clone();
-        let said = self.send_all(vec![(&db, fields!("dbStats" => 1)), ("admin", all)])?;
+        let said = self.send_all(vec![(&db, fields!("dbStats" => 1)), ("admin", all), ("admin", fields!("hello" => 1))])?;
+        if let Some(Ok(d)) = said.get(2) {
+            self.has_to_move(d)?;
+        }
         let mut out = String::new();
         if let Some(Ok(d)) = said.first() {
             ["collections", "views", "objects", "dataSize", "indexes"].iter().for_each(|n| out += &format!("{:?} ", at(d, n)));
@@ -1001,6 +1208,18 @@ impl Driver for Mongo {
     }
     fn is_closed(&self) -> bool {
         self.broken
+    }
+    fn lack(&self) -> Option<String> {
+        self.second.then(|| self.only_to_look())
+    }
+    fn still_fits(&mut self) -> bool {
+        if !self.chosen && self.others.is_empty() {
+            return true;
+        }
+        self.wire.get_ref().patience(Some(Duration::from_secs(5)));
+        let good = self.send("admin", fields!("hello" => 1)).and_then(|h| self.has_to_move(&h)).is_ok();
+        self.wire.get_ref().patience(Some(LONG_WORK));
+        good
     }
 
     /// The fields that some documents of each collection have, because nothing else says so.
