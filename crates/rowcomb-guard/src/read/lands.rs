@@ -206,10 +206,10 @@ impl Hit {
         // A container only knows what it is given, and another computer nothing of this shell.
         let value = |n: &&str| match &a.container {
             Some(_) => a.given.get(*n).cloned().or_else(|| self.value_in(&a.handed, n)),
-            // What `dotenv -e` and others load is there as well.
+            // What `dotenv -e` and others load is there as well, but it doesn't replace what is there already.
             None => {
                 let outside = || reach.project.outside.get(*n).filter(|_| a.elsewhere.is_none()).cloned();
-                a.set.get(*n).cloned().or_else(|| self.env_file(n)).or_else(outside)
+                a.set.get(*n).cloned().or_else(outside).or_else(|| self.env_file(n))
             }
         };
         // An empty one is as good as none.

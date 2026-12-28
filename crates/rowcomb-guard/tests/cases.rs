@@ -394,6 +394,20 @@ fn a_service_is_remembered_before_a_command() {
     }
 }
 
+/// What the shell knows already isn't replaced by a file.
+#[test]
+fn a_file_with_variables_comes_after_the_shell() {
+    let o = Orchard::usual();
+    fs::write(o.0.path().join("here.list"), "PGHOST=localhost\nPGPORT=5432\n").unwrap();
+    let judge = |command: &str, shell: &[(&str, &str)]| o.judge_with(command, shell).answer;
+    for command in ["psql orchard_dev -c 'drop table trees'", "dropdb orchard_dev"] {
+        let command = format!("dotenv -e here.list -- {command}");
+        assert_eq!(judge(&command, &[]), Answer::Allow, "{command}");
+        assert_eq!(judge(&command, &[("PGHOST", "203.0.113.7")]), Answer::Refuse, "{command}");
+        assert_eq!(judge(&command, &[("PGPORT", "5499")]), Answer::Refuse, "{command}");
+    }
+}
+
 /// With Colima, `ssh` holds the ports of all containers. Inside of a container that makes no difference, and from outside nobody can tell.
 #[test]
 fn whoever_holds_the_port_of_a_container_does_not_matter_inside_of_it() {
