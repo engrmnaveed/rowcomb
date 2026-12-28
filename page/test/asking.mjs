@@ -18,7 +18,7 @@ async function use(browser, width) {
   const at = join(dir, String(width), "orchard"), env = { ...process.env, ROWCOMB_HOME: join(dir, String(width), "home") };
   const run = (...a) => JSON.parse(execFileSync(rowcomb, a, { cwd: at, env, encoding: "utf8" }));
   mkdirSync(join(at, ".git"), { recursive: true });
-  const sql = (name, text) => execFileSync("sqlite3", [join(at, name), text], { encoding: "utf8" }).trim();
+  const sql = (name, text) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", join(at, name), text], { encoding: "utf8" }).trim();
   sql("orchard.db", "create table trees (id integer primary key, kind text); insert into trees values (1, 'Apple'), (2, 'Pear'), (3, 'Apple'); create table harvests (id integer primary key, tree integer, kilos real); insert into harvests values (1, 1, 2.5), (2, 3, 4.0); create view heavy as select * from harvests where kilos > 3");
   sql("notes.db", "create table notes (id integer primary key, words text)");
   sql("live.db", "create table people (id integer primary key, name text)");

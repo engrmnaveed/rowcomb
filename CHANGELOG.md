@@ -14,6 +14,7 @@ What people notice, version by version. Everything else is in the pull requests.
 - **If one of your databases has an address with several servers,** Rowcomb takes it for a new one: say its label again. Its earlier checkpoints aren't found any more. If you called it production, that still counts, and now for each of its servers
 - When `ssh` can't get through, the message names the server that is the trouble: the one for `ssh`, or the database behind it
 - One server of a MongoDB group that isn't written to can be looked at
+- Copying never takes the keys away from a field in which you already type. Where the browser doesn't let a page copy at once, that could happen
 
 ## 0.2.0
 
