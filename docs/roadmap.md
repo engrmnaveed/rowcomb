@@ -103,7 +103,7 @@ The first page did everything with keys, like a terminal. A page can do more, an
 | Piece | Proof |
 |---|---|
 | **8.1** (done) MongoDB: look, ask, checkpoints, rolling back and changing by hand | The same tests as for the others, and a document fits beside a table without becoming one |
-| **8.2** (later) Addresses that begin with `mongodb+srv` or name several servers, as hosting companies give them | Against a group of three servers |
+| **8.2** (done) Addresses that begin with `mongodb+srv` or name several servers, as hosting companies give them | [Against groups of three servers](../crates/rowcomb-app/tests/servers.rs), also through `ssh` and while the group chooses another one. A real company's wasn't tried yet |
 
 ## Steps 7 to 9
 

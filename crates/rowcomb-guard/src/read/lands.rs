@@ -27,16 +27,14 @@ impl Hit {
         }
         // Nobody listens yet on a port that the same line is about to open, so it can't be judged by who does.
         let through = |l: Landing| match &l {
-            Landing::On(d) => match &d.address.at {
-                At::Host(h, port) if is_this_computer(h) => {
-                    let opens = |t: &&(Vec<String>, String)| t.0.is_empty() || t.0.contains(&port.to_string());
-                    match self.around.tunnels.iter().find(opens) {
-                        Some((_, name)) => Landing::Hidden(format!("{name} in the same line opens a way to another computer.")),
-                        None => l,
-                    }
+            Landing::On(d) if matches!(d.address.at, At::Host(..)) => {
+                let ports: Vec<String> = d.address.servers().iter().filter(|s| is_this_computer(&s.0)).map(|s| s.1.to_string()).collect();
+                let opens = |t: &&(Vec<String>, String)| !ports.is_empty() && (t.0.is_empty() || t.0.iter().any(|p| ports.contains(p)));
+                match self.around.tunnels.iter().find(opens) {
+                    Some((_, name)) => Landing::Hidden(format!("{name} in the same line opens a way to another computer.")),
+                    None => l,
                 }
-                _ => l,
-            },
+            }
             _ => l,
         };
         all.into_iter().map(through).collect()
@@ -55,7 +53,9 @@ impl Hit {
         if let Some(why) = &a.elsewhere {
             let far = |h: &str| !h.contains('$') && !h.starts_with('/') && !is_this_computer(h);
             let named = match &self.aim {
-                Aim::Address(t) => Address::read(t).is_some_and(|a| matches!(&a.at, At::Host(h, _) if far(h))),
+                Aim::Address(t) => {
+                    Address::read(t).is_some_and(|a| matches!(a.at, At::Host(..)) && a.servers().iter().all(|(h, _)| far(h)))
+                }
                 Aim::Parts { kind, host: Some(h), .. } => *kind != Kind::Sqlite && far(h),
                 Aim::Files(gone) => {
                     let is_one = |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3"].iter().any(|x| e == *x));
@@ -133,7 +133,8 @@ impl Hit {
             w.match_indices(h).any(|(i, _)| !part(w[..i].chars().next_back()) && !part(w[i + h.len()..].chars().next()))
         };
         let named = |d: &&Database| {
-            let host = matches!(&d.address.at, At::Host(h, _) if !is_this_computer(h) && words.iter().any(|w| names(w, h)));
+            let host = matches!(d.address.at, At::Host(..))
+                && d.address.servers().iter().any(|(h, _)| !is_this_computer(h) && words.iter().any(|w| names(w, h)));
             // A file with settings for production.
             let file = |f: &(String, String)| {
                 let own = f.0.rsplit('/').next().unwrap_or(&f.0);

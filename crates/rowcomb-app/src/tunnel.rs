@@ -28,6 +28,9 @@ impl Drop for Tunnel {
     }
 }
 
+/// What `ssh` says when it got through itself, and then couldn't reach the server behind.
+pub const BEYOND: &str = "open failed";
+
 /// Whether `ssh` can take this as the name of a server. A name that begins with a dash would be an option, and some options run programs.
 pub fn is_server(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || "@.-_:[]".contains(c))
@@ -113,7 +116,9 @@ impl Tunnel {
             std::thread::sleep(Duration::from_millis(10));
         }
         let said = self.said.lock().ok()?.trim().to_string();
-        let last = said.lines().map(str::trim).rfind(|l| !l.is_empty())?.to_string();
+        // If the server behind it is the trouble, the last line only says that nothing was passed on, and the one before says why.
+        let beyond = said.lines().map(str::trim).rfind(|l| l.contains(BEYOND));
+        let last = beyond.or_else(|| said.lines().map(str::trim).rfind(|l| !l.is_empty()))?.to_string();
         let more = if said.contains("Host key verification failed") || said.contains("Permission denied") {
             format!(". Try it once yourself: ssh {server}")
         } else {

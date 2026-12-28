@@ -77,6 +77,7 @@ These hold as well, and get their test with the part they belong to:
 | `localhost:5433` | A tunnel to a server, opened with `ssh -L`, `kubectl port-forward` or a cloud provider's proxy |
 | `postgres://localhost/orchard?host=db.orchard.example` | PostgreSQL's own library follows the `host` after the question mark |
 | `postgres://${DB_HOST}/orchard` | Whatever the environment says when the command runs |
+| `postgres://localhost:5432,localhost:5433/orchard` | The second one, because a library goes on to it when the first doesn't answer. So all of them have to be local |
 
 So **local** needs more than the address: a service that the project's own compose file gives a port on this computer, a file or a socket on this computer, or a port where a database's own program, or a container made from a database's image, is seen listening. A known tunnel gets no label, and neither does a program that Rowcomb doesn't know or a system that doesn't tell. On Linux, a port that belongs to a user such as `postgres` counts as a database.
 
@@ -171,8 +172,8 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **What a person sees** is what they typed into `mongosh`, but numbers keep their kind when a cell is changed: a double that becomes 6 stays a double
 - **Without encryption** nothing goes to another computer. MongoDB speaks either way on a port and doesn't say which, so Rowcomb begins with encryption there, whatever the address says
 - **Documents that an index removes after some time** aren't missing. One that ends within ten seconds counts as gone, before and afterwards
-- **Not covered:** time series, which can be looked at and aren't kept. A checkpoint says so, and so does a roll back if one is gone. Users, rights and stored functions. Addresses that begin with `mongodb+srv` or name several servers
-- **Tried with** 4.4, 6.0 and 8.0, alone and as a replica set of one server. Before 4.2 it can't be opened
+- **Not covered:** time series, which can be looked at and aren't kept. A checkpoint says so, and so does a roll back if one is gone. Users, rights and stored functions. Load balancers, and logging in with anything but a name and a password
+- **Tried with** 4.4, 6.0 and 8.0, alone and as a replica set of one server, and 8.0 as a group of three. Before 4.2 it can't be opened
 
 ### Redis and Valkey
 
@@ -220,6 +221,8 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **A server that can't prove it is refused,** with the reason. `rowcomb trust <database>` shows the certificate's fingerprint, and from then on exactly this certificate is accepted for this server. The next one is refused again
 - **A server without encryption is refused as well,** until the user has said with the same command that they know
 - **Through `ssh`:** `rowcomb connect <name> <address> --ssh <server>` uses the user's own `ssh`, with its keys, names and known servers. `ssh -W` hands over a single connection, so no port stays open, and it ends when Rowcomb does. Behind the tunnel, encryption is used if the server offers it, and no certificate is asked for, because `ssh` has proved where the way leads
+- **A group of MongoDB servers:** all that the address names are asked at once, and the one that is written to is taken. A server also says where the others of its group are, and Rowcomb doesn't follow that: only the address decides where a password goes. When the group chooses another server, the next connection goes there
+- **`mongodb+srv`:** the DNS says which servers there are. Rowcomb asks the name servers that this computer asks anyway. It refuses a server that isn't in the same domain as the address, and encrypts unless the address itself says `tls=false`. Such a database is never local by itself
 - **No project can start `ssh`.** Only a database that the user has added by hand has a tunnel
 - **Only a person can add a database, remove it, or accept a certificate**
 

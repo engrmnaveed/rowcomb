@@ -1,5 +1,8 @@
 //! Looking into MongoDB and asking it, on real servers.
-use rowcomb_drivers::{Do, Driver as _, Edit, Keep as _, Refused, Run, Way, Window, mongo::Mongo};
+use rowcomb_drivers::{
+    Do, Driver as _, Edit, Keep as _, Refused, Run, Way, Window,
+    mongo::{Candidate, Mongo},
+};
 use rowcomb_reach::address::Address;
 use rowcomb_testing::Container;
 use std::collections::BTreeSet;
@@ -403,4 +406,70 @@ fn with_docker_mongodb_is_changed_by_hand_all_or_nothing() {
                 .contains("doesn't know the option")
         );
     });
+}
+
+/// Three real servers that belong together. Whatever the order, whoever is silent and whoever is chosen next, Rowcomb is with the one that is
+/// written to, and says so when there is none.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_the_server_that_is_written_to_is_chosen() {
+    let (c, ports) = Container::mongo_group(SERVER, &[], "", "");
+    c.mongo_ask("orchard", "db.trees.insertOne({_id: 1, kind: 'Apple'}, {writeConcern: {w: 3}})");
+    // The name says which one it is, and the port leads there from here. Nobody but the test knows both.
+    let one = |i: usize, more: &str, port: u16| Candidate {
+        address: Address::read(&format!("mongodb://{}.orchard.example:{}/orchard{more}", ["a", "b", "c"][i], 27017 + i)).unwrap(),
+        open: Box::new(move || {
+            if port == 0 {
+                return Err("The connection failed: nobody is there".into());
+            }
+            Ok((Way { at: Some(([127, 0, 0, 1], port).into()), unencrypted: true, ..Way::default() }, i))
+        }),
+    };
+    let of = |which: &[usize], more: &str| Mongo::choose(which.iter().map(|i| one(*i, more, ports[*i])).collect());
+    let why = |r: Result<(Mongo, usize), Vec<rowcomb_drivers::mongo::Failure<usize>>>| {
+        r.err().unwrap().into_iter().map(|f| f.why).collect::<Vec<_>>()
+    };
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        assert_eq!(of(&order, "?replicaSet=orchard").map(|r| r.1).ok(), Some(0), "{order:?}");
+    }
+    assert!(why(of(&[0, 1, 2], "?replicaSet=meadow")).iter().all(|w| w.contains("the group orchard") && w.contains("meadow")));
+
+    // One that never says a word doesn't hold up the others, and one that isn't there doesn't either.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let start = std::time::Instant::now();
+    let all = vec![one(1, "", silent.local_addr().unwrap().port()), one(2, "", 0), one(0, "", ports[0])];
+    assert_eq!(Mongo::choose(all).map(|r| r.1).ok(), Some(0));
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    assert_eq!(why(Mongo::choose(vec![one(0, "", 0), one(1, "", 0)])).len(), 2);
+
+    // Without the one that is written to, another one can be read, and says why it can't be written to.
+    let (mut second, i) = of(&[1, 2], "").map_err(|f| f.into_iter().map(|f| f.why).collect::<Vec<_>>()).unwrap();
+    assert!(i > 0 && second.ask("db.trees.find()", 5).unwrap().rows.len() == 1);
+    assert_eq!(second.tables().unwrap().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["trees"]);
+    assert_eq!(second.ask("db.trees.countDocuments({})", 5).unwrap().rows[0][0].as_deref(), Some("1"));
+    assert!(second.objects().is_ok() && second.pulse().is_ok());
+    let refused = second.run_one("db.trees.insertOne({_id: 2})", Run::Write(None)).unwrap_err();
+    assert!(refused.contains("isn't written to now"), "{refused}");
+    // It is left as soon as the right one is known to be there again.
+    let (mut second, _) = Mongo::choose(vec![one(0, "", 0), one(1, "", ports[1])]).ok().unwrap();
+    assert!(second.pulse().unwrap_err().contains("to write to again") && second.is_closed());
+
+    // The group chooses another one. The old connection notices it, whatever is asked of it, and the next one is right.
+    let connect = || of(&[0, 1, 2], "").ok().unwrap();
+    let (mut looks, mut works, mut rests, mut writes) = (connect().0, connect().0, connect().0, connect().0);
+    assert!(rests.still_fits() && looks.pulse().is_ok());
+    let _ = c.mongo_at(27017, "admin", "rs.stepDown(120, 10)");
+    rowcomb_testing::wait_for("another one to be chosen", || {
+        of(&[1, 2], "").is_ok_and(|(mut m, _)| m.run_one("db.trees.insertOne({})", Run::Write(None)).is_ok())
+    });
+    assert!(looks.pulse().is_err() && looks.is_closed());
+    assert!(works.hold_still().is_err() && works.is_closed());
+    assert!(!rests.still_fits());
+    assert!(writes.run_one("db.trees.insertOne({_id: 3})", Run::Write(None)).is_err() && writes.is_closed());
+    let (mut now, i) = connect();
+    assert!(i > 0);
+    now.run_one("db.trees.insertOne({_id: 4})", Run::Write(None)).unwrap();
+    assert!(now.pulse().is_ok() && now.still_fits());
+    let held = c.mongo_at(27017 + i as u16, "orchard", "db.trees.countDocuments({_id: {$in: [2, 3, 4]}})").unwrap();
+    assert_eq!(held, "1", "only what was said to be written is there");
 }

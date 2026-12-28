@@ -220,6 +220,26 @@ fn local_databases_stay_free_and_are_named_for_a_checkpoint() {
     );
 }
 
+/// A client goes on to the next server when the first doesn't answer. So one that isn't local decides for all of them.
+#[test]
+fn every_server_of_an_address_counts() {
+    let o = Orchard::usual();
+    let drop = |hosts: &str| format!("psql postgres://ann@{hosts}/orchard_dev -c 'drop table trees'");
+    let mongo = |hosts: &str| format!("mongosh 'mongodb://{hosts}/orchard?replicaSet=rs0' --eval 'db.dropDatabase()'");
+    o.check(Answer::Allow, &[&drop("localhost:5432"), &drop("localhost:5432,127.0.0.1:5433"), &mongo("localhost:27017,localhost:27018")]);
+    for hosts in ["localhost:5432,localhost:5499", "localhost:5499,localhost:5432", "localhost:5432,db.orchard.example:5432"] {
+        o.check(Answer::Refuse, &[&drop(hosts), &mongo(hosts)]);
+    }
+    o.check(
+        Answer::Refuse,
+        &[
+            "psql postgres://ann@localhost:5432,localhost:5499/orchard_dev -c '\\c other' -c 'drop table trees'",
+            "ssh -fNL 5433:db:5432 bastion && psql postgres://ann@localhost:5432,localhost:5433/orchard_dev -c 'drop table trees'",
+            "mongosh mongodb+srv://cluster0.orchard.example/orchard --eval 'db.dropDatabase()'",
+        ],
+    );
+}
+
 #[test]
 fn staging_asks() {
     Orchard::usual().check(

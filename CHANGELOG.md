@@ -2,6 +2,13 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **MongoDB as hosting companies give it:** addresses that begin with `mongodb+srv`, and those that name several servers. Rowcomb takes the one that is written to, and follows when the group chooses another one. It works through `ssh` as well. Tested against groups of three servers in containers, not yet with a real company's
+- **The guard looks at every server that an address names.** Until now only the first of several on this computer counted. If that one was local and the next one a tunnel to production, a command that destroys data went through, also with PostgreSQL. A label for an address with several servers has to be given again
+- When `ssh` can't get through, the message names the server that is the trouble: the one for `ssh`, or the database behind it
+- One server of a MongoDB group that isn't written to can be looked at
+
 ## 0.2.0
 
 The page is new. It does what a page can do and a terminal can't, and every key from before still works.

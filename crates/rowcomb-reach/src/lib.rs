@@ -144,8 +144,23 @@ impl Reach {
             // What the user has added by hand is what they want to use.
             // Of several spellings, the one that works on this computer is the most useful. A service's own name only works inside of Docker.
             let best = finds.iter().find(|f| matches!(&f.address.at, At::Host(h, _) if is_this_computer(h))).unwrap_or(&finds[0]);
+            let servers = best.address.servers();
             let address = match &best.address.at {
-                At::Host(h, _) if let Some(Some(port)) = reach.hosts.get(h) => best.address.moved("localhost", *port),
+                // Those that only containers can reach are of no use here. All others stay, because each of them has to be judged.
+                At::Host(..) if servers.len() > 1 && servers.iter().any(|(h, _)| matches!(reach.hosts.get(h), Some(Some(_)))) => {
+                    let here = |(h, p): &(String, u16)| match reach.hosts.get(h) {
+                        Some(Some(port)) => Some(("localhost".to_string(), *port)),
+                        Some(None) => None,
+                        None => Some((h.clone(), *p)),
+                    };
+                    best.address.on(&servers.iter().filter_map(here).collect::<Vec<_>>(), &[])
+                }
+                At::Host(h, _)
+                    if !best.address.is_looked_up()
+                        && let Some(Some(port)) = reach.hosts.get(h) =>
+                {
+                    best.address.moved("localhost", *port)
+                }
                 _ => best.address.clone(),
             };
             let one = reach.judge(address, &id, &finds, here, here.in_container());
@@ -196,7 +211,7 @@ impl Reach {
         });
         let own = |h: &str| self.hosts.contains_key(h);
         // First, what can be seen.
-        let (mut label, mut why, listener) = match &address.at {
+        let seen = |at: &At| match at {
             At::Unclear(reason) => (None, reason.clone(), None),
             At::File(_) => (Some(Label::Local), "It is a file on this computer".to_string(), None),
             // Without a host, the database's own library asks the shell, and that can name any server.
@@ -207,6 +222,9 @@ impl Reach {
                 (None, format!("It names no host, so the shell's {name} decides where it leads"), None)
             }
             At::Socket(_) => (Some(Label::Local), "It is reached through this computer's own socket".to_string(), None),
+            At::Host(..) if address.is_looked_up() => {
+                (None, "The network says which servers it means, and nobody has said what they are".to_string(), None)
+            }
             At::Host(h, _) if own(h) && !is_this_computer(h) && (inside || self.hosts[h].is_some()) => {
                 (Some(Label::Local), "It is a service in the project's own compose file".to_string(), None)
             }
@@ -235,6 +253,22 @@ impl Reach {
             }
             At::Host(h, _) => (None, format!("It runs on another computer, {h}, and nobody has said what it is"), None),
             At::Behind { ssh, .. } => (None, format!("It is reached through {ssh}, and nobody has said what it is"), None),
+        };
+        let servers = address.servers();
+        let (mut label, mut why, listener) = match &address.at {
+            // Whoever connects may land on any of them. So one that isn't local for certain decides for all.
+            At::Host(..) if servers.len() > 1 => {
+                let mut all: Vec<_> = servers.iter().map(|(h, p)| seen(&At::Host(h.clone(), *p))).collect();
+                // What the user says about it was said about whoever listens on every one of its ports.
+                let strange: Vec<(&Listener, u16)> =
+                    all.iter().zip(&servers).filter_map(|(s, (_, p))| Some((s.2.as_ref().filter(|l| behind(l).is_some())?, *p))).collect();
+                let words = |(l, p): &(&Listener, u16)| format!("{} on port {p}", behind(l).unwrap_or_default());
+                let together = (!strange.is_empty()).then(|| Listener::Unknown(strange.iter().map(words).collect::<Vec<_>>().join(", ")));
+                let at = all.iter().position(|s| s.0.is_none()).unwrap_or(0);
+                let (label, why, listener) = all.swap_remove(at);
+                (label, why, together.or(listener))
+            }
+            at => seen(at),
         };
         // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
         let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));

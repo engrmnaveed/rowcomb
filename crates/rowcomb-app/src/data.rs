@@ -1,15 +1,27 @@
 //! Looking into a database: `structure`, `rows`, `ask`.
-use crate::{Answer, App, Line, Open, Result, VERSION, columns, list::describe, record::ago, tunnel::Tunnel, vault};
+use crate::{
+    Answer, App, Line, Open, Result, VERSION, columns,
+    list::describe,
+    record::ago,
+    tunnel::{BEYOND, Tunnel},
+    vault,
+};
 use rowcomb_drivers::{
-    Driver, Refused, Rows, Table, Way, Window, mongo::Mongo, mysql::Mysql, postgres::Postgres, redis::Redis, sqlite::Sqlite,
+    Driver, Refused, Rows, Table, Way, Window,
+    mongo::{Candidate, Mongo},
+    mysql::Mysql,
+    names,
+    postgres::Postgres,
+    redis::Redis,
+    sqlite::Sqlite,
 };
 use rowcomb_reach::{
     Database,
-    address::{At, Kind},
+    address::{Address, At, Kind, place, places},
     labels::Label,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Who asks. A person at a terminal may look at production, and everybody else needs the user's word for that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,23 +37,38 @@ pub const MOST_ROWS: usize = 1000;
 
 /// What a system says about a connection, in words that say what to do. The system's own words stay behind them, for those who look them up.
 fn plainly(why: &str, at: &At) -> String {
-    let at = match at {
-        At::Host(host, port) => format!("{host}:{port}"),
-        At::Behind { ssh, host, port } => format!("{host}:{port}, behind {ssh},"),
+    let said = why.strip_prefix("ssh says: ");
+    let (server, seen) = match at {
+        At::Host(host, port) => (place(host, *port), String::new()),
+        // It didn't get as far as the database. So the name of the database's server says nothing about what is wrong.
+        At::Behind { ssh, .. } if said.is_some_and(|s| !s.contains(BEYOND)) => (ssh.clone(), " for ssh".into()),
+        At::Behind { ssh, host, port } => (place(host, *port), format!(", as {ssh} sees it")),
         At::File(_) | At::Socket(_) | At::Unclear(_) => return why.into(),
     };
     let has = |words: &[&str]| words.iter().any(|w| why.to_lowercase().contains(w));
     // The numbers are those of Linux, macOS and Windows.
     let what = if has(&["connection refused", "actively refused", "os error 61)", "os error 111)", "os error 10061)"]) {
-        format!("Nothing answers at {at}. Is the server running?")
-    } else if has(&["failed to lookup address", "name or service not known", "nodename nor servname", "no such host", "os error 11001)"]) {
-        format!("There is no server called {at}, or this computer isn't connected")
+        format!("Nothing answers at {server}{seen}. Is the server running?")
+    } else if has(&[
+        "failed to lookup address",
+        "name or service not known",
+        "nodename nor servname",
+        "no such host",
+        "os error 11001)",
+        "could not resolve hostname",
+        "name does not resolve",
+        "temporary failure in name resolution",
+    ]) {
+        match at {
+            At::Behind { .. } if seen != " for ssh" => format!("There is no server called {server}{seen}"),
+            _ => format!("There is no server called {server}{seen}, or this computer isn't connected"),
+        }
     } else if has(&["timed out", "os error 60)", "os error 110)", "os error 10060)", "no route to host", "network is unreachable"]) {
-        format!("{at} doesn't answer. A VPN may be missing, or a firewall in the way")
+        format!("{server} doesn't answer{seen}. A VPN may be missing, or a firewall in the way")
     } else {
         return why.into();
     };
-    let own = why.rsplit(": ").next().unwrap_or(why).trim_end_matches('.');
+    let own = said.unwrap_or_else(|| why.rsplit(": ").next().unwrap_or(why)).trim_end_matches('.');
     format!("{what} ({own})")
 }
 
@@ -63,10 +90,11 @@ impl App {
 
     pub fn open(&self, d: &Database) -> Result<Open<'_>> {
         let open = |line| Open { app: self, identity: d.identity.clone(), line: Some(line), spent: false };
-        if let Ok(mut idle) = self.idle.lock()
-            && let Some((when, line)) = idle.get_mut(&d.identity).and_then(Vec::pop)
+        let rested = self.idle.lock().ok().and_then(|mut idle| idle.get_mut(&d.identity).and_then(Vec::pop));
+        if let Some((when, mut line)) = rested
             && when.elapsed() < Duration::from_secs(60)
             && !line.db.is_closed()
+            && line.db.still_fits()
         {
             return Ok(open(line));
         }
@@ -81,7 +109,7 @@ impl App {
             } else {
                 String::new()
             };
-            format!("{} can't be opened. {}{more}", d.name, plainly(&why, &d.address.at).trim_end_matches('.'))
+            format!("{} can't be opened. {}{more}", d.name, why.trim_end_matches('.'))
         })
     }
 
@@ -106,30 +134,83 @@ impl App {
         if d.added && d.address.login().1.is_none() {
             way.password = vault::get(&self.places, &App::account(d));
         }
+        let servers = names::each(&d.address, &self.names)?;
+        let one = match &servers[..] {
+            [one] if d.address.kind != Kind::Mongo || !d.address.is_looked_up() => one,
+            _ => return self.one_of(servers, way),
+        };
         let mut tunnel = None;
-        match &d.address.at {
+        match &one.at {
             At::Behind { ssh, host, port } => {
                 let t = Tunnel::open(ssh, host, *port, &self.shell)?;
                 (way.at, way.safe) = (Some(t.at), true);
-                tunnel = Some((t, ssh));
+                tunnel = Some(t);
             }
             At::Host(..) => {
-                let trusted = self.trusted(&d.address)?;
+                let trusted = self.trusted(one)?;
                 (way.certificate, way.unencrypted) = (trusted.certificate, trusted.unencrypted);
             }
             _ => {}
         }
-        let done: Result<Box<dyn Driver>> = match d.address.kind {
-            Kind::MySql => Mysql::connect(&d.address, way).map(|m| Box::new(m) as _),
-            Kind::Redis => Redis::connect(&d.address, way).map(|r| Box::new(r) as _),
-            Kind::Mongo => Mongo::connect(&d.address, way).map(|m| Box::new(m) as _),
-            _ => Postgres::connect(&d.address, way).map(|p| Box::new(p) as _),
+        let done: Result<Box<dyn Driver>> = match one.kind {
+            Kind::MySql => Mysql::connect(one, way).map(|m| Box::new(m) as _),
+            Kind::Redis => Redis::connect(one, way).map(|r| Box::new(r) as _),
+            Kind::Mongo => Mongo::connect(one, way).map(|m| Box::new(m) as _),
+            _ => Postgres::connect(one, way).map(|p| Box::new(p) as _),
         };
         match done {
-            Ok(db) => Ok(Line { db, _tunnel: tunnel.map(|t| t.0) }),
-            // What went wrong in the tunnel says more than that the connection broke.
-            Err(why) => Err(tunnel.and_then(|(t, ssh)| t.complaint(ssh)).unwrap_or(why)),
+            Ok(db) => Ok(Line { db, _tunnel: tunnel }),
+            Err(why) => Err(App::reason(&why, &one.at, tunnel.as_ref())),
         }
+    }
+
+    /// Why a server can't be used. What went wrong in the tunnel says more than that the connection broke.
+    fn reason(why: &str, at: &At, tunnel: Option<&Tunnel>) -> String {
+        let ssh = if let At::Behind { ssh, .. } = at { tunnel.and_then(|t| t.complaint(ssh)) } else { None };
+        plainly(ssh.as_deref().unwrap_or(why), at)
+    }
+
+    /// Opens the right one of several servers of MongoDB. Each has a tunnel of its own, and what the user has accepted for one of them says
+    /// nothing about the others.
+    fn one_of(&self, servers: Vec<Address>, way: &mut Way) -> Result<Line> {
+        let many = servers.len();
+        let mut all = vec![];
+        for address in servers {
+            let mut own = Way { refused: Arc::default(), ..way.clone() };
+            if let At::Host(..) = &address.at {
+                let trusted = self.trusted(&address)?;
+                (own.certificate, own.unencrypted) = (trusted.certificate, trusted.unencrypted);
+            }
+            let (at, shell) = (address.at.clone(), self.shell.clone());
+            let open = move || {
+                let At::Behind { ssh, host, port } = &at else { return Ok((own, None)) };
+                let t = Tunnel::open(ssh, host, *port, &shell)?;
+                (own.at, own.safe) = (Some(t.at), true);
+                Ok((own, Some(t)))
+            };
+            all.push(Candidate { address, open: Box::new(open) });
+        }
+        let failures = match Mongo::choose(all) {
+            Ok((db, tunnel)) => return Ok(Line { db: Box::new(db), _tunnel: tunnel }),
+            Err(f) => f,
+        };
+        *way.refused.lock().unwrap_or_else(|e| e.into_inner()) = failures.iter().find_map(|f| f.refused.clone());
+        let mut whys: Vec<(String, String)> = vec![];
+        for f in &failures {
+            let why = App::reason(&f.why, &f.address.at, f.kept.as_ref().and_then(Option::as_ref)).trim_end_matches('.').to_string();
+            if !whys.iter().any(|w| w.1 == why) {
+                whys.push((places(&f.address.servers()), why));
+            }
+        }
+        // With a wrong password, for example, all that counts is said once.
+        Err(match &whys[..] {
+            [] => "None of its servers answers".into(),
+            [(_, why)] => why.clone(),
+            _ => {
+                let each: Vec<String> = whys.iter().map(|(server, why)| format!("\n  {server}: {why}")).collect();
+                format!("None of its {many} servers can be used:{}", each.concat())
+            }
+        })
     }
 
     /// Whether rows of this database may be shown.

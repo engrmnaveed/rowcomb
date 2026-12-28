@@ -276,7 +276,7 @@ impl Walk<'_> {
                 self.hit(what.clone(), Aim::Parts { kind, host: Some(host), port, database }, around)
             }
             Some(Move::Database(name)) => {
-                if let Some(aim) = with_database(&aim, name) {
+                for aim in with_database(&aim, name) {
                     self.hit(what.clone(), aim, around);
                 }
             }
@@ -301,19 +301,19 @@ pub(super) fn conninfo(text: &str, host: Option<String>, port: Option<String>) -
     }
 }
 
-/// The same server, and another database on it.
-fn with_database(aim: &Aim, name: String) -> Option<Aim> {
+/// The same server, and another database on it. With several servers, that is one on each.
+fn with_database(aim: &Aim, name: String) -> Vec<Aim> {
+    let on = |kind, host, port| Aim::Parts { kind, host, port, database: name.clone() };
     match aim {
-        Aim::Parts { kind, host, port, .. } => Some(Aim::Parts { kind: *kind, host: host.clone(), port: port.clone(), database: name }),
-        Aim::Address(a) => {
-            let a = Address::read(a)?;
-            let (host, port) = match &a.at {
-                At::Host(h, p) => (Some(h.clone()), Some(p.to_string())),
-                At::Socket(s) => (Some(s.clone()).filter(|s| !s.is_empty()), None),
-                _ => return None,
-            };
-            Some(Aim::Parts { kind: a.kind, host, port, database: name })
-        }
-        _ => None,
+        Aim::Parts { kind, host, port, .. } => vec![on(*kind, host.clone(), port.clone())],
+        Aim::Address(a) => match Address::read(a) {
+            Some(a) => match &a.at {
+                At::Host(..) => a.servers().into_iter().map(|(h, p)| on(a.kind, Some(h), Some(p.to_string()))).collect(),
+                At::Socket(s) => vec![on(a.kind, Some(s.clone()).filter(|s| !s.is_empty()), None)],
+                _ => vec![],
+            },
+            None => vec![],
+        },
+        _ => vec![],
     }
 }

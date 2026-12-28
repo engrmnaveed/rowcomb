@@ -887,12 +887,18 @@ fn words(text: &str, kind: Option<Kind>) -> Option<Address> {
 
 /// Two addresses that mean the same database have the same text here.
 pub fn identity(a: &Address, services: &BTreeMap<String, Option<u16>>) -> String {
+    let place = |h: &String, p: &u16| match services.get(h) {
+        Some(Some(port)) => format!("localhost:{port}"),
+        _ if is_this_computer(h) => format!("localhost:{p}"),
+        _ => format!("{h}:{p}"),
+    };
+    // With several servers it is another database than with one of them, because what was said about one says nothing about the others.
+    let mut servers = a.servers();
+    servers.sort();
     let at = match &a.at {
-        At::Host(h, p) => match services.get(h) {
-            Some(Some(port)) => format!("localhost:{port}"),
-            _ if is_this_computer(h) => format!("localhost:{p}"),
-            _ => format!("{h}:{p}"),
-        },
+        At::Host(..) if servers.len() > 1 => servers.iter().map(|(h, p)| place(h, p)).collect::<Vec<_>>().join(","),
+        At::Behind { ssh, .. } if servers.len() > 1 => format!("ssh:{ssh}:{}", crate::address::places(&servers)),
+        At::Host(h, p) => place(h, p),
         At::Socket(s) => format!("socket:{s}"),
         At::File(f) => format!("file:{f}"),
         At::Behind { ssh, host, port } if is_this_computer(host) => format!("ssh:{ssh}:localhost:{port}"),
