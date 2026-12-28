@@ -200,6 +200,11 @@ impl Address {
 
     /// From single settings, such as `DB_HOST` and `DB_PORT`.
     pub fn from_parts(kind: Kind, host: &str, port: Option<&str>, database: &str, user: Option<&str>, password: Option<&str>) -> Address {
+        // `tcp:server\\name,1433`, as SQL Server's own programs take it. There, a comma never means a second server.
+        let (host, port) = match host.trim().strip_prefix("tcp:").unwrap_or(host.trim()).split_once(',') {
+            Some((h, p)) if kind == Kind::SqlServer => (h.split('\\').next().unwrap_or(h), Some(p)),
+            _ => (host, port),
+        };
         let port = port.map(str::trim).filter(|p| !p.is_empty());
         let mut hosts = String::new();
         let at = match host.trim() {
@@ -282,6 +287,19 @@ impl Address {
         if let At::Behind { ssh, .. } = &self.at { one.behind(ssh) } else { one }
     }
 
+    /// The same address, with this port for every server that it names without one. PostgreSQL's library takes it from the shell.
+    pub fn with_usual_port(&self, port: &str) -> Address {
+        let whole = self.whole.reveal();
+        let Some((scheme, rest)) = whole.split_once("://") else { return self.clone() };
+        let (front, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let (who, hosts) = front.rsplit_once('@').map_or((String::new(), front), |f| (format!("{}@", f.0), f.1));
+        if hosts.is_empty() || !matches!(self.at, At::Host(..)) {
+            return self.clone();
+        }
+        let read = with_ports(hosts, Some(port)).ok().and_then(|h| Address::read(&format!("{scheme}://{who}{h}{tail}")));
+        read.unwrap_or_else(|| Address { at: At::Unclear("Its port can't be read".into()), ..self.clone() })
+    }
+
     /// The name and the password for connecting.
     pub fn login(&self) -> (Option<String>, Option<Secret>) {
         let whole = self.whole.reveal();
@@ -348,6 +366,14 @@ impl Address {
 
 fn escape(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+/// A host as somebody has written it, without its port: `localhost` of `localhost:27017`, and `::1` of `[::1]:27017`.
+pub fn bare(host: &str) -> &str {
+    match host.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((ip, _)) => ip,
+        None if host.matches(':').count() == 1 => host.split(':').next().unwrap_or(host),
+        None => host,
+    }
 }
 /// A host and its port, as addresses write them.
 pub fn place(host: &str, port: u16) -> String {
@@ -552,6 +578,30 @@ mod tests {
                 other => panic!("{text} was read as {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn hosts_are_read_as_each_program_writes_them() {
+        for (text, is) in
+            [("localhost", "localhost"), ("localhost:27017", "localhost"), ("[::1]:27017", "::1"), ("[::1]", "::1"), ("::1", "::1")]
+        {
+            assert_eq!(bare(text), is);
+        }
+        let parts = |kind, host, port| Address::from_parts(kind, host, port, "orchard", None, None);
+        let several = parts(Kind::Postgres, "localhost, db.orchard.example,::1", Some("5433"));
+        assert_eq!(several.servers(), [("localhost", 5433), ("db.orchard.example", 5433), ("::1", 5433)].map(|(h, p)| (h.to_string(), p)));
+        assert_eq!(parts(Kind::Postgres, "a,b", Some("1,2")).shown(), "postgresql://a:1,b:2/orchard");
+        for (host, port) in [("a,b,c", "1,2"), ("a,,b", "1"), ("/tmp,a", "1"), ("a,/tmp", "1")] {
+            assert!(matches!(parts(Kind::Postgres, host, Some(port)).at, At::Unclear(_)), "{host} {port}");
+        }
+        // SQL Server's comma stands before a port.
+        for (text, port) in [("localhost,1500", 1500), ("tcp:localhost,1500", 1500), ("localhost\\\\EXPRESS,1500", 1500)] {
+            assert_eq!(parts(Kind::SqlServer, text, None).at, host("localhost", port), "{text}");
+        }
+        let with = |text: &str| Address::read(text).unwrap().with_usual_port("5499").shown();
+        assert_eq!(with("postgres://ann@a,b:5432/orchard"), "postgresql://a:5499,b:5432/orchard");
+        assert_eq!(with("postgres://ann@[::1]/orchard"), "postgresql://[::1]:5499/orchard");
+        assert_eq!(with("postgres:///orchard"), "postgresql:///orchard");
     }
 
     #[test]

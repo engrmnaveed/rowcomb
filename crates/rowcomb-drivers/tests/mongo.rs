@@ -483,6 +483,21 @@ fn with_docker_the_server_that_is_written_to_is_chosen() {
     }
     assert!(connect_one(&ports, 0).lack().is_none() && connect_one(&ports, 1).hold_still().unwrap_err().contains("name all of them"));
 
+    // The one that is written to can't be reached, as without a VPN. It is named, and the others stay good for looking.
+    let choice = Mongo::choose(vec![one(0, "", mute), one(1, "", ports[1]), one(2, "", ports[2])]).map_err(whys).unwrap();
+    let (mut looked, failures) = (choice.mongo, choice.failures);
+    assert_eq!(failures.iter().map(|f| (f.address.servers()[0].1, f.why.as_str())).collect::<Vec<_>>(), [(27017, "It doesn't answer")]);
+    assert!(looked.still_fits() && looked.pulse().is_ok());
+    assert!(looked.hold_still().unwrap_err().contains("can only be looked at"));
+    // A single server has to belong to the group that the address names as well.
+    let single = |i: usize, more: &str| {
+        let way = Way { at: Some(([127, 0, 0, 1], ports[i]).into()), unencrypted: true, ..Way::default() };
+        Mongo::connect(&Address::read(&format!("mongodb://one.orchard.example/orchard{more}")).unwrap(), &way).map(|_| ())
+    };
+    assert_eq!((single(0, "?replicaSet=orchard"), single(3, "")), (Ok(()), Ok(())));
+    assert!(single(0, "?replicaSet=meadow").unwrap_err().contains("the group orchard"));
+    assert!(single(3, "?replicaSet=orchard").unwrap_err().contains("belongs to no group"));
+
     // The group chooses another one. The old connection notices it, whatever is asked of it, and the next one is right.
     let connect = || of(&[0, 1, 2], "").unwrap();
     let (mut looks, mut works, mut rests, mut writes) = (connect().0, connect().0, connect().0, connect().0);

@@ -400,3 +400,26 @@ fn a_tunnel_among_several_servers_is_never_development() {
         }
     }
 }
+
+/// A label from a version that knew an address by its first server only. It still counts, and a person can take it back.
+#[test]
+fn an_older_word_about_one_server_can_be_taken_back() {
+    use rowcomb_reach::listening::{Listener, Listening};
+    struct Local;
+    impl Listening for Local {
+        fn who(&self, _: u16) -> Listener {
+            Listener::Database("postgres".into())
+        }
+    }
+    let mut p = Place::new("postgres://localhost:5432,localhost:5433/orchard");
+    p.app.here = Box::new(Local);
+    let label = |p: &Place| p.app.list().unwrap().json["databases"][0]["label"].as_str().map(String::from);
+    assert_eq!(label(&p).as_deref(), Some("local"));
+    let settings = p.dir.path().join("home/settings");
+    fs::create_dir_all(&settings).unwrap();
+    let old = json!({"version": 1, "databases": {"postgresql localhost:5432 orchard": {"label": "production"}}});
+    fs::write(settings.join("labels.json"), old.to_string()).unwrap();
+    assert_eq!(label(&p).as_deref(), Some("production"), "{}", p.app.list().unwrap().json);
+    p.app.label("orchard", "none", &mut Types("orchard", String::new())).unwrap();
+    assert_eq!(label(&p).as_deref(), Some("local"));
+}

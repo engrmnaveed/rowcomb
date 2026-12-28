@@ -190,6 +190,24 @@ impl Reach {
         Database { name: d.name.clone(), ..self.judge(d.address.clone(), &d.identity, &finds, here, true) }
     }
 
+    /// What each server of an address would be known by, if it were the only one.
+    pub fn one_by_one(&self, address: &Address) -> Vec<String> {
+        let alone = |s: &(String, u16)| known_as(&address.on(std::slice::from_ref(s), &[]), &self.hosts, &self.project.top);
+        address.servers().iter().map(alone).collect()
+    }
+
+    /// The strictest word that the user has said about a server: about it alone, or about several of which it is one.
+    fn strictest(&self, one: &str) -> Option<(Label, String)> {
+        let parts = |id: &str| {
+            let (kind, rest) = id.split_once(' ')?;
+            let (at, database) = rest.split_once(' ')?;
+            Some((kind.to_string(), at.to_string(), database.to_string()))
+        };
+        let (kind, at, database) = parts(one)?;
+        let about = |id: &str| parts(id).filter(|p| p.0 == kind && p.2 == database && p.1.split(',').any(|a| a == at));
+        self.labels.0.iter().filter_map(|(id, said)| Some((said.label, about(id)?.1))).max()
+    }
+
     fn steered(&self, kind: Kind) -> Option<&'static str> {
         let names: &[&str] = match kind {
             Kind::Postgres => &["PGHOST", "PGHOSTADDR", "PGSERVICE"],
@@ -295,6 +313,7 @@ impl Reach {
         // Then, what the user has said. It was about whoever listened then. For somebody else it only counts if it is stricter than what can
         // be seen, and what it allowed is over.
         let (mut rows, mut copies) = (false, false);
+        let mut strict = None;
         if let Some(said) = self.labels.0.get(id).filter(|_| !matches!(address.at, At::Unclear(_))) {
             let same = said.behind == listener.as_ref().and_then(behind);
             if same || said.label >= label.unwrap_or(Label::Production) {
@@ -305,11 +324,12 @@ impl Reach {
             }
         } else if servers.len() > 1 || address.is_looked_up() {
             // Nothing was said about all of them, but perhaps about one. That counts if it is stricter, and allows nothing.
-            let alone = |s: &(String, u16)| known_as(&address.on(std::slice::from_ref(s), &[]), &self.hosts, &self.project.top);
-            let said = servers.iter().filter_map(|s| Some((self.labels.0.get(&alone(s))?.label, s))).max_by_key(|s| s.0);
-            if let Some((strict, (host, port))) = said.filter(|s| s.0 >= label.unwrap_or(Label::Production)) {
-                (label, why) = (Some(strict), format!("You called {} {}", crate::address::place(host, *port), strict.word()));
-            }
+            strict = self.one_by_one(&address).into_iter().filter_map(|one| self.strictest(&one)).max();
+        } else {
+            strict = self.strictest(id).filter(|_| matches!(address.at, At::Host(..)));
+        }
+        if let Some((word, about)) = strict.filter(|s| s.0 >= label.unwrap_or(Label::Production)) {
+            (label, why) = (Some(word), format!("You called {about} {}", word.word()));
         }
         let added = finds.iter().any(|f| f.file == BY_HAND);
         let hint = hint.map(String::from);

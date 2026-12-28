@@ -1385,22 +1385,27 @@ impl Walk<'_> {
         if ["mongorestore", "mongoimport"].contains(&name) && rest.iter().any(|w| w == "--drop") {
             let o = Options::read(rest, &["-h", "--host", "--port", "-u", "-p", "-d", "--db", "--uri", "-c", "--collection"]);
             let given = o.value(&["--uri"]).or(rest.iter().find(|w| Address::read(w).is_some()).cloned());
-            let host = o.value(&["-h", "--host"]);
-            let aim = match (given, host) {
-                (Some(a), _) => Aim::Address(a),
-                (_, Some(host)) => {
-                    let (host, port) = host.split_once(':').map_or((host.clone(), None), |(h, p)| (h.into(), Some(p.into())));
-                    Aim::Parts { kind: Kind::Mongo, host: Some(host), port, database: String::new() }
-                }
-                _ => Aim::Nothing("It names no server.".into()),
+            let (host, port) = (o.value(&["-h", "--host"]), o.value(&["--port"]));
+            let aim = match given {
+                Some(a) => Aim::Address(a),
+                None if host.is_none() && port.is_none() => Aim::Nothing("It names no server.".into()),
+                None => Aim::Parts { kind: Kind::Mongo, host: host.or(Some("localhost".into())), port, database: String::new() },
             };
             self.hit("drop everything that the backup holds and put the backup in its place", aim, around);
         }
         if name == "dropdb" || ["mysqladmin", "mariadb-admin"].contains(&name) && rest.iter().any(|w| w == "drop") {
             let kind = if name == "dropdb" { Kind::Postgres } else { Kind::MySql };
             let o = Options::read(rest, &["-h", "--host", "-p", "--port", "-P", "-U", "-u", "--username", "--user", "--maintenance-db"]);
-            if let Some(a) = o.value(&["--maintenance-db"]).filter(|a| a.contains("://")) {
-                return self.hit("drop a whole database", Aim::Address(a), around);
+            if let Some(a) = o.value(&["--maintenance-db"]).filter(|a| a.contains('=') || a.contains("://")) {
+                let aim = if a.contains("://") {
+                    Aim::Address(a)
+                } else {
+                    clients::conninfo(&a, o.value(&["-h", "--host"]), o.value(&["-p", "--port"]))
+                };
+                return self.hit("drop a whole database", aim, around);
+            }
+            if rest.iter().any(|w| w.starts_with("--dns-srv-name")) {
+                return self.hit("drop a whole database", Aim::Hidden(clients::LOOKED_UP.into()), around);
             }
             let database = o.alone.iter().rfind(|w| *w != "drop").cloned().unwrap_or_default();
             let port = o.value(if name == "dropdb" { &["-p", "--port"] } else { &["-P", "--port"] });

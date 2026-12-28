@@ -165,14 +165,15 @@ fn told(e: String) -> String {
 
 impl Mongo {
     pub fn connect(address: &Address, way: &Way) -> Result<Mongo> {
-        Mongo::meet(address, way)?.sign_in(address, way)
+        Mongo::meet(address, way)?.fits(address, false)?.sign_in(address, way)
     }
 
     /// Asks all of these servers at once, and takes the one that is written to. If there is none, one that can be read. Only those that the
     /// address names are asked: a server also tells where the others are, but that must not decide where somebody's password goes.
     pub fn choose<T: Send + 'static>(all: Vec<Candidate<T>>) -> std::result::Result<Choice<T>, Vec<Failure<T>>> {
         let (tell, hear) = std::sync::mpsc::channel();
-        let names: Vec<String> = all.iter().flat_map(|c| c.address.servers()).map(|(h, p)| place(&h, p)).collect();
+        let addresses: Vec<Address> = all.iter().map(|c| c.address.clone()).collect();
+        let names: Vec<String> = addresses.iter().flat_map(Address::servers).map(|(h, p)| place(&h, p)).collect();
         let several = names.len() > 1;
         let named = all.iter().all(|c| c.address.setting("replicaSet").is_some());
         for c in all {
@@ -211,6 +212,10 @@ impl Mongo {
                 Err(_) => break,
             }
         }
+        // Whoever hasn't said a word by now is a failure as well, or nobody would hear which one is silent.
+        let heard = |a: &Address| good.iter().any(|m| m.1 == *a) || failures.iter().any(|f: &Failure<T>| f.address == *a);
+        let silent: Vec<Address> = addresses.into_iter().filter(|a| !heard(a)).collect();
+        failures.extend(silent.into_iter().map(|address| Failure { address, kept: None, refused: None, why: "It doesn't answer".into() }));
         let groups: BTreeSet<String> = good.iter().filter_map(|m| m.0.group()).collect();
         if groups.len() > 1 {
             let all = groups.into_iter().collect::<Vec<_>>().join(" and ");

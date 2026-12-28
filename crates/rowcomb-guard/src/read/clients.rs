@@ -44,7 +44,8 @@ const RESTORE: [&str; 18] = [
     "--section",
     "--filter",
 ];
-const MYSQL: [&str; 24] = [
+const MYSQL: [&str; 25] = [
+    "--dns-srv-name",
     "--host",
     "--port",
     "--user",
@@ -235,6 +236,9 @@ impl Walk<'_> {
             if o.value(&["--login-path"]).is_some() {
                 return self.hit(what, Aim::Hidden("The server stands in the user's own login path.".into()), around);
             }
+            if o.value(&["--dns-srv-name"]).is_some() {
+                return self.hit(what, Aim::Hidden(LOOKED_UP.into()), around);
+            }
             if let Some(f) = o.value(&["--defaults-extra-file", "--defaults-file"]) {
                 let Some(text) = self.file(&self.path(&f, around), around) else {
                     return self.hit(what, Aim::Hidden(format!("The server may stand in {f}, which can't be read.")), around);
@@ -249,7 +253,8 @@ impl Walk<'_> {
         let aim = match given {
             Some(a) if a.contains("://") => Aim::Address(a),
             // `mongosh host:port/database`, and `mysqlsh user@host:port/database`
-            Some(a) if host.is_none() && (kind == Kind::Mongo && a.contains(['/', '.']) || name == "mysqlsh" && a.contains('@')) => {
+            // A name alone is a database for MongoDB's shell. With a port behind it, it is a server.
+            Some(a) if host.is_none() && (kind == Kind::Mongo && a.contains(['/', '.', ':']) || name == "mysqlsh" && a.contains('@')) => {
                 let word = if kind == Kind::Mongo { "mongodb" } else { "mysql" };
                 Aim::Address(format!("{word}://{a}"))
             }
@@ -286,10 +291,52 @@ impl Walk<'_> {
     }
 }
 
-/// `host=… dbname=…`, as PostgreSQL's own programs take it.
+/// MySQL's own way to let the network say which servers are meant.
+pub(super) const LOOKED_UP: &str = "The network says which servers it means.";
+
+/// `host=… dbname = '…'`, as PostgreSQL's own programs take it. A value can stand in quotes, and spaces around the sign don't count.
+fn settings(text: &str) -> Option<BTreeMap<String, String>> {
+    let (mut all, mut left) = (BTreeMap::new(), text.trim_start());
+    while !left.is_empty() {
+        let (name, rest) = left.split_once('=')?;
+        let name = name.trim_end();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return None;
+        }
+        let rest = rest.trim_start();
+        let quoted = rest.starts_with('\'');
+        let (mut value, mut end, mut escaped, mut closed) = (String::new(), rest.len(), false, !quoted);
+        for (i, c) in rest.char_indices().skip(usize::from(quoted)) {
+            match c {
+                _ if escaped => {
+                    value.push(c);
+                    escaped = false;
+                }
+                '\\' => escaped = true,
+                '\'' if quoted => {
+                    (end, closed) = (i + 1, true);
+                    break;
+                }
+                c if !quoted && c.is_whitespace() => {
+                    end = i;
+                    break;
+                }
+                c => value.push(c),
+            }
+        }
+        if !closed {
+            return None;
+        }
+        all.insert(name.to_string(), value);
+        left = rest[end..].trim_start();
+    }
+    Some(all)
+}
+
+/// The same as an aim. The host and the port are those that stand beside it.
 pub(super) fn conninfo(text: &str, host: Option<String>, port: Option<String>) -> Aim {
-    let parts: BTreeMap<_, _> = text.split_whitespace().filter_map(|p| p.split_once('=')).collect();
-    let of = |n: &str| parts.get(n).map(|v| v.trim_matches('\'').to_string());
+    let Some(parts) = settings(text) else { return Aim::Hidden("The address in it can't be read with certainty.".into()) };
+    let of = |n: &str| parts.get(n).filter(|v| !v.is_empty()).cloned();
     if parts.contains_key("service") {
         return Aim::Hidden("It uses a service that is defined somewhere else.".into());
     }
