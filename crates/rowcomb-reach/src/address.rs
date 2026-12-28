@@ -183,6 +183,9 @@ impl Address {
                     if value.contains("cloudsql") {
                         return unclear("It goes through a cloud provider's proxy");
                     }
+                    if value.contains(',') {
+                        return unclear(SEVERAL_WAYS);
+                    }
                     at = At::Socket(value);
                 }
                 "host" | "hostaddr" if matches!(&at, At::Host(h, _) if *h == value.to_ascii_lowercase()) => {}
@@ -198,25 +201,31 @@ impl Address {
     /// From single settings, such as `DB_HOST` and `DB_PORT`.
     pub fn from_parts(kind: Kind, host: &str, port: Option<&str>, database: &str, user: Option<&str>, password: Option<&str>) -> Address {
         let port = port.map(str::trim).filter(|p| !p.is_empty());
+        let mut hosts = String::new();
         let at = match host.trim() {
             "" => At::Socket(String::new()),
             h if h.starts_with('/') && h.contains("cloudsql") => At::Unclear("It goes through a cloud provider's proxy".into()),
+            h if h.starts_with('/') && h.contains(',') => At::Unclear(SEVERAL_WAYS.into()),
             h if h.starts_with('/') => At::Socket(h.to_string()),
             h if h.contains(['@', '/', '?']) => At::Unclear("Its host holds more than a name".into()),
-            h => {
-                let joined = match port {
-                    Some(p) if !h.starts_with('[') && h.matches(':').count() > 1 => format!("[{h}]:{p}"),
-                    Some(p) if !h.ends_with(|c: char| c.is_ascii_digit()) || !h.contains(':') => format!("{h}:{p}"),
-                    _ => h.to_string(),
-                };
-                read_hosts(kind, false, &joined).unwrap_or_else(At::Unclear)
-            }
+            h => match with_ports(h, port).and_then(|all| Ok((read_hosts(kind, false, &all)?, all))) {
+                Ok((at, all)) => {
+                    hosts = all;
+                    at
+                }
+                Err(why) => At::Unclear(why),
+            },
         };
         let who = user.filter(|u| !u.is_empty()).map(|u| match password {
             Some(p) if !p.is_empty() => format!("{}:{}@", escape(u), escape(p)),
             _ => format!("{}@", escape(u)),
         });
-        let place = if let At::Host(h, p) = &at { place(h, *p) } else { String::new() };
+        let place = match &at {
+            // All of them stay, because a client can go to any.
+            At::Host(..) if hosts.contains(',') => places(&all_of(kind, &hosts)),
+            At::Host(h, p) => place(h, *p),
+            _ => String::new(),
+        };
         let query = if let At::Socket(s) = &at
             && !s.is_empty()
         {
@@ -251,14 +260,7 @@ impl Address {
         if !hosts.contains(',') || self.kind == Kind::SqlServer {
             return vec![one];
         }
-        let mut all: Vec<(String, u16)> = vec![];
-        for h in hosts.split(',') {
-            if let Ok(At::Host(h, p)) = read_hosts(self.kind, false, h)
-                && !all.contains(&(h.clone(), p))
-            {
-                all.push((h, p));
-            }
-        }
+        let all = all_of(self.kind, hosts);
         if all.is_empty() { vec![one] } else { all }
     }
 
@@ -395,17 +397,43 @@ fn semicolons(rest: &str, whole: Secret) -> Address {
     Address { kind: Kind::SqlServer, at, database, user, whole }
 }
 
+const SEVERAL_WAYS: &str = "It names several ways to a server";
+
+/// `a,b` and a port, as PostgreSQL's own programs take them: one port for all of them, or one for each.
+fn with_ports(hosts: &str, port: Option<&str>) -> Result<String, String> {
+    let hosts: Vec<&str> = hosts.split(',').map(str::trim).collect();
+    let ports: Vec<&str> = port.map_or(vec![], |p| p.split(',').map(str::trim).collect());
+    if ports.len() > 1 && ports.len() != hosts.len() {
+        return Err("It doesn't name as many ports as servers".into());
+    }
+    let one = |(i, h): (usize, &&str)| match ports.get(if ports.len() == 1 { 0 } else { i }).filter(|p| !p.is_empty()) {
+        Some(p) if !h.starts_with('[') && h.matches(':').count() > 1 => format!("[{h}]:{p}"),
+        Some(p) if !h.ends_with(|c: char| c.is_ascii_digit()) || !h.contains(':') => format!("{h}:{p}"),
+        _ => h.to_string(),
+    };
+    Ok(hosts.iter().enumerate().map(one).collect::<Vec<_>>().join(","))
+}
+
+/// Every host of a list that can be read already, each once.
+fn all_of(kind: Kind, hosts: &str) -> Vec<(String, u16)> {
+    let mut all: Vec<(String, u16)> = vec![];
+    for h in hosts.split(',') {
+        if let Ok(At::Host(h, p)) = read_hosts(kind, false, h)
+            && !all.contains(&(h.clone(), p))
+        {
+            all.push((h, p));
+        }
+    }
+    all
+}
+
 /// One host or several. With several, the one furthest away counts.
 fn read_hosts(kind: Kind, looked_up: bool, hosts: &str) -> Result<At, String> {
     let mut found: Option<(String, u16)> = None;
     for one in hosts.split(',') {
         let one = decode(one).ok_or("Its host can't be read")?;
         if one.starts_with('/') {
-            return if hosts.contains(',') || one.contains("cloudsql") {
-                Err("It names several ways to a server".into())
-            } else {
-                Ok(At::Socket(one))
-            };
+            return if hosts.contains(',') || one.contains("cloudsql") { Err(SEVERAL_WAYS.into()) } else { Ok(At::Socket(one)) };
         }
         let (name, port) = match one.strip_prefix('[').and_then(|r| r.split_once(']')) {
             Some((ip, port)) => (ip.to_string(), port.strip_prefix(':').unwrap_or(port).to_string()),

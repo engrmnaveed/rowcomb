@@ -43,7 +43,7 @@ impl Gate {
         assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(at("key")).status().unwrap().success());
         let public = format!("KEY={}", fs::read_to_string(at("key.pub")).unwrap().trim());
         let setup = "apk add -q openssh-server && ssh-keygen -A && mkdir -p /root/.ssh && echo \"$KEY\" > /root/.ssh/authorized_keys && chmod -R go= /root/.ssh \
-        && sed -i 's/^AllowTcpForwarding.*/AllowTcpForwarding yes/' /etc/ssh/sshd_config && sed -i 's/^root:!/root:*/' /etc/shadow && exec /usr/sbin/sshd -D -e";
+        && sed -i 's/^AllowTcpForwarding.*/AllowTcpForwarding yes/' /etc/ssh/sshd_config && sed -i 's/^root:!/root:*/' /etc/shadow && echo Welcome to the orchard > /etc/greeting && echo Banner /etc/greeting >> /etc/ssh/sshd_config && exec /usr/sbin/sshd -D -e";
         let server = Container::start("ssh", "alpine:3", 22, &["--network", &net.0, "-e", &public], &["sh", "-c", setup]);
 
         // This stands for the user's own settings, which a test must not touch.
@@ -121,7 +121,8 @@ fn with_docker_a_server_behind_ssh() {
 
     // Through the gate, and as production, until somebody says what it is.
     let window = Window { limit: 5, ..Window::default() };
-    assert!(locked.structure("far", None).unwrap_err().contains("password"));
+    let why = locked.structure("far", None).unwrap_err();
+    assert!(why.contains("password") && !why.contains("Welcome"), "a greeting is no reason: {why}");
     assert_eq!(open.structure("far", None).unwrap().json["tables"][0]["name"], "people");
     assert!(open.rows("far", "people", &window, Who::Somebody).unwrap_err().contains("treated as production"));
     assert!(open.rows("far", "people", &window, Who::Person).unwrap().text.contains("Somebody real"));
@@ -200,6 +201,15 @@ fn with_docker_servers_that_the_dns_names() {
     assert!(app.changes(Some("far"), None, None).unwrap().json.to_string().contains("Plum"));
     app.rollback("far", None, None, &mut Types::new(&["far"])).unwrap();
     assert_eq!(kinds(), "Apple,Pear");
+
+    // Without the one that is written to, the others can be looked at, and nothing else.
+    let two = "mongodb://b.orchard.example:27018,c.orchard.example:27019,a.orchard.example:9/orchard?replicaSet=orchard";
+    let said = app.connect("two", two, GATE, &mut Types::new(&[""])).unwrap().text;
+    assert!(said.contains("can only be looked at") && said.contains("a.orchard.example:9: Nothing answers"), "{said}");
+    assert!(app.rows("two", "trees", &Window { limit: 5, ..Window::default() }, Who::Person).unwrap().text.contains("Pear"));
+    app.label("two", "development", &mut Types::new(&["two"])).unwrap();
+    let why = app.checkpoint("two", false, &mut Types::new(&["two"]), &mut |_, _, _| {}).err().unwrap();
+    assert!(why.contains("can only be looked at"), "{why}");
 
     // The group chooses another server while Rowcomb has a connection to the old one. Nobody has to do anything about it.
     let _ = far.mongo_at(27017, "admin", "rs.stepDown(120, 10)");

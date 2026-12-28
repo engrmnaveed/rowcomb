@@ -172,7 +172,7 @@ impl App {
         } else if [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
-                Ok(_) => text += "\nIt can be opened.",
+                Ok(db) => text += &db.lack().map_or("\nIt can be opened.".to_string(), |l| format!("\n{l}")),
                 Err(why) => text += &format!("\n{why}"),
             }
         }

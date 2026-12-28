@@ -203,7 +203,8 @@ fn with_docker_every_server_of_a_group_has_to_prove_its_name() {
         };
         Mongo::choose(which.iter().map(candidate).collect())
     };
-    let (mut m, i) = open(&[2, 1, 0], "&tlsCAFile=ca.pem", None).map_err(|f| f.into_iter().map(|f| f.why).collect::<Vec<_>>()).unwrap();
+    let taken = open(&[2, 1, 0], "&tlsCAFile=ca.pem", None).map_err(|f| f.into_iter().map(|f| f.why).collect::<Vec<_>>()).unwrap();
+    let (mut m, i) = (taken.mongo, taken.kept);
     assert_eq!((i, m.tables().is_ok(), m.pulse().is_ok()), (0, true, true));
     // Nobody vouches for them, or the certificate is for somebody else. Then nobody gets the password.
     for (which, more, says) in [(&[0, 1, 2][..], "", "Nobody whom this computer trusts"), (&[2], "&tlsCAFile=ca.pem", "another name")] {
@@ -214,5 +215,5 @@ fn with_docker_every_server_of_a_group_has_to_prove_its_name() {
         }
     }
     let Some(Refused::Certificate { print, .. }) = open(&[2], "&tlsCAFile=ca.pem", None).err().unwrap().remove(0).refused else { panic!() };
-    assert_eq!(open(&[2], "", Some(print)).ok().map(|r| r.1), Some(2), "after the user has accepted exactly this one");
+    assert_eq!(open(&[2], "", Some(print)).ok().map(|r| r.kept), Some(2), "after the user has accepted exactly this one");
 }

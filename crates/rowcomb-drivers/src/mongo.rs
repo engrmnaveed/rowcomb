@@ -14,7 +14,7 @@ use crate::{Do, Driver, Edit, Keep as _, Refused, Result, Rows, Run, Table, Way,
 use bson::{Bson, Doc, at};
 use rowcomb_reach::address::{Address, place};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{BufReader, Read as _, Write as _},
     time::{Duration, Instant},
 };
@@ -63,12 +63,16 @@ pub struct Mongo {
     seen: Option<HashMap<String, HashMap<u64, u64>>>,
     /// How long a question may take.
     pub patience: Duration,
-    /// This server isn't written to, so every question has to say that this is fine.
+    /// This server isn't written to, so every question has to say that this is fine. It can be behind the others.
     second: bool,
     /// It was chosen among several servers, because it was the one that is written to. If that changes, another one has to be chosen.
     chosen: bool,
-    /// There was none to write to, so this one can only be read. These are the others, for when there is one again.
+    /// There was none to write to, so this one can only be read. Then these are the others that could be the right one soon, and since when
+    /// it has been like that.
     others: Vec<String>,
+    since: Instant,
+    /// Why none of the others could be used, in words for people.
+    pub lack: String,
 }
 /// A server that has answered, before anybody has logged in.
 pub struct Met {
@@ -80,6 +84,12 @@ pub struct Met {
 pub struct Candidate<T> {
     pub address: Address,
     pub open: Box<dyn FnOnce() -> Result<(Way, T)> + Send>,
+}
+/// The one that was taken, and why others couldn't be.
+pub struct Choice<T> {
+    pub mongo: Mongo,
+    pub kept: T,
+    pub failures: Vec<Failure<T>>,
 }
 /// Why one of them can't be used.
 pub struct Failure<T> {
@@ -160,9 +170,11 @@ impl Mongo {
 
     /// Asks all of these servers at once, and takes the one that is written to. If there is none, one that can be read. Only those that the
     /// address names are asked: a server also tells where the others are, but that must not decide where somebody's password goes.
-    pub fn choose<T: Send + 'static>(all: Vec<Candidate<T>>) -> std::result::Result<(Mongo, T), Vec<Failure<T>>> {
+    pub fn choose<T: Send + 'static>(all: Vec<Candidate<T>>) -> std::result::Result<Choice<T>, Vec<Failure<T>>> {
         let (tell, hear) = std::sync::mpsc::channel();
         let names: Vec<String> = all.iter().flat_map(|c| c.address.servers()).map(|(h, p)| place(&h, p)).collect();
+        let several = names.len() > 1;
+        let named = all.iter().all(|c| c.address.setting("replicaSet").is_some());
         for c in all {
             let tell = tell.clone();
             std::thread::spawn(move || {
@@ -170,7 +182,7 @@ impl Mongo {
                 let failed = |kept, refused, why| Failure { address: address.clone(), kept, refused, why };
                 let done = match (c.open)() {
                     Err(why) => Err(failed(None, None, why)),
-                    Ok((way, kept)) => match Mongo::meet(&address, &way).and_then(|m| m.fits(&address)) {
+                    Ok((way, kept)) => match Mongo::meet(&address, &way).and_then(|m| m.fits(&address, several)) {
                         Ok(m) => Ok((m, address, way, kept)),
                         Err(why) => Err(failed(Some(kept), way.refused.lock().ok().and_then(|r| r.clone()), why)),
                     },
@@ -180,26 +192,45 @@ impl Mongo {
             });
         }
         drop(tell);
-        let (mut second, mut failures, mut patience) = (None, vec![], Duration::from_secs(60));
-        let first = loop {
-            match hear.recv_timeout(patience) {
-                Ok(Ok(m)) if m.0.writes() => break Some(m),
+        let (mut good, mut failures, mut until) = (vec![], vec![], Instant::now() + Duration::from_secs(60));
+        loop {
+            match hear.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(Ok(m)) => {
-                    // One that is written to answers about as quickly. Somebody may be choosing it right now, and that takes some seconds.
-                    patience = Duration::from_secs(3);
-                    second.get_or_insert(m);
+                    // One that answers says how quickly the others should. Somebody may be choosing a new one right now, too.
+                    if good.is_empty() {
+                        until = Instant::now() + Duration::from_secs(3);
+                    }
+                    let is_it = m.0.writes();
+                    good.push(m);
+                    // Without the group's name, only all of them together can show that they belong to the same one.
+                    if is_it && (named || !several) {
+                        break;
+                    }
                 }
                 Ok(Err(f)) => failures.push(f),
-                Err(_) => break second.take(),
+                Err(_) => break,
             }
-        };
-        let Some((met, address, way, kept)) = first else { return Err(failures) };
-        let chosen = met.writes();
+        }
+        let groups: BTreeSet<String> = good.iter().filter_map(|m| m.0.group()).collect();
+        if groups.len() > 1 {
+            let all = groups.into_iter().collect::<Vec<_>>().join(" and ");
+            let why = format!("These servers belong to different groups, {all}. Say in the address which one you mean, with ?replicaSet=…");
+            return Err(good.into_iter().map(|m| Failure { address: m.1, kept: Some(m.3), refused: None, why: why.clone() }).collect());
+        }
+        let at = good.iter().position(|m| m.0.writes()).unwrap_or(0);
+        if good.is_empty() {
+            return Err(failures);
+        }
+        let (met, address, way, kept) = good.swap_remove(at);
+        let chosen = several && met.writes();
         match met.sign_in(&address, &way) {
-            Ok(mut m) => {
-                m.chosen = chosen;
-                m.others = if chosen { vec![] } else { names };
-                Ok((m, kept))
+            Ok(mut mongo) => {
+                mongo.chosen = chosen;
+                if mongo.second && several {
+                    let failed: Vec<String> = failures.iter().flat_map(|f| f.address.servers()).map(|(h, p)| place(&h, p)).collect();
+                    mongo.others = names.into_iter().filter(|n| !failed.contains(n)).collect();
+                }
+                Ok(Choice { mongo, kept, failures })
             }
             Err(why) => Err(vec![Failure { address, kept: Some(kept), refused: None, why }]),
         }
@@ -256,6 +287,8 @@ impl Mongo {
             second: false,
             chosen: false,
             others: vec![],
+            since: Instant::now(),
+            lack: String::new(),
         };
         let who = address.user.as_deref().map(|u| format!("{}.{u}", Mongo::home(address)));
         let mut hello = fields!("hello" => 1, "client" => fields!(
@@ -298,13 +331,21 @@ impl Met {
         at(&self.about, "isWritablePrimary") == Some(&Bson::Bool(true))
     }
 
-    /// Whether it can be used at all, and belongs to the group that the address names.
-    fn fits(self, address: &Address) -> Result<Met> {
-        let set = at(&self.about, "setName").and_then(Bson::str);
-        if let (Some(wanted), Some(is)) = (address.setting("replicaSet"), set)
-            && wanted != is
-        {
-            return Err(format!("It belongs to the group {is}, and the address names {wanted}"));
+    fn group(&self) -> Option<String> {
+        at(&self.about, "setName").and_then(Bson::str).map(String::from)
+    }
+
+    /// Whether it can be used at all, and belongs to the group that the address means. A server that runs alone says that it can be written
+    /// to as well. Beside others it is somebody else's, such as a developer's own on the usual port.
+    fn fits(self, address: &Address, several: bool) -> Result<Met> {
+        let leads_to_others = at(&self.about, "msg").and_then(Bson::str) == Some("isdbgrid");
+        match (address.setting("replicaSet"), self.group()) {
+            (Some(wanted), Some(is)) if wanted != is => {
+                return Err(format!("It belongs to the group {is}, and the address names {wanted}"));
+            }
+            (Some(wanted), None) => return Err(format!("It belongs to no group, and the address names {wanted}")),
+            (None, None) if several && !leads_to_others => return Err("It runs alone, and doesn't belong to the others".into()),
+            _ => {}
         }
         if !self.writes() && at(&self.about, "secondary") != Some(&Bson::Bool(true)) {
             return Err("It isn't ready to be read".into());
@@ -354,17 +395,32 @@ impl Mongo {
             self.broken = true;
         }
     }
-    /// The same, asked for before anything that takes long or has to be right.
-    fn must_still_write(&mut self, hello: &Doc) -> Result<()> {
-        if self.chosen && at(hello, "isWritablePrimary") != Some(&Bson::Bool(true)) {
-            self.broken = true;
-            return Err("The group has chosen another server to write to. Try it again".into());
-        }
-        if at(hello, "primary").and_then(Bson::str).is_some_and(|p| self.others.iter().any(|o| o.eq_ignore_ascii_case(p))) {
-            self.broken = true;
-            return Err("The group has a server to write to again. Try it again".into());
-        }
-        Ok(())
+    /// Whether another server has to be chosen now.
+    fn has_to_move(&mut self, hello: &Doc) -> Result<()> {
+        let writes = at(hello, "isWritablePrimary") == Some(&Bson::Bool(true));
+        let there = at(hello, "primary").and_then(Bson::str).is_some_and(|p| self.others.iter().any(|o| o.eq_ignore_ascii_case(p)));
+        // Names can differ, because a group knows its servers by others than the address does. So it is also tried once in a while.
+        let long = !self.others.is_empty() && self.since.elapsed() > Duration::from_secs(60);
+        let why = match () {
+            _ if self.chosen && !writes => "The group has chosen another server to write to. Try it again",
+            _ if self.second && (writes || there || long) => "The group may have a server to write to again. Try it again",
+            _ => return Ok(()),
+        };
+        self.broken = true;
+        Err(why.into())
+    }
+    /// Asked for before anything that has to be right. What another server holds may be newer than what this one knows.
+    fn must_be_written_to(&mut self, hello: &Doc) -> Result<()> {
+        self.has_to_move(hello)?;
+        if self.second { Err(self.only_to_look()) } else { Ok(()) }
+    }
+    fn only_to_look(&self) -> String {
+        let why = match self.lack.as_str() {
+            "" if self.others.is_empty() => " Let the address name all of them, and Rowcomb takes the right one".to_string(),
+            "" => " None of the others that answer is, either".to_string(),
+            why => format!(" {why}"),
+        };
+        format!("This server of the group isn't written to, and what it shows can be old. So it can only be looked at.{why}")
     }
     /// Sends several commands at once and reads as many answers. An answer can be an error of its own.
     fn send_bytes(&mut self, all: Vec<(&str, Doc)>) -> Result<Vec<Vec<u8>>> {
@@ -545,7 +601,7 @@ impl Mongo {
     /// The time of the server, and the last thing that was written there. What is read later has to hold it.
     fn look_at_the_clock(&mut self) -> Result<()> {
         let said = self.send("admin", fields!("hello" => 1)).map_err(told)?;
-        self.must_still_write(&said)?;
+        self.must_be_written_to(&said)?;
         self.clock = if let Some(Bson::Date(ms)) = at(&said, "localTime") { *ms } else { 0 };
         let last = at(&said, "lastWrite").and_then(|w| of(&of(w, "opTime")?, "ts"));
         self.after = last.or_else(|| at(&said, "operationTime").cloned()).filter(|_| self.set);
@@ -1130,7 +1186,7 @@ impl Driver for Mongo {
         let db = self.db.clone();
         let said = self.send_all(vec![(&db, fields!("dbStats" => 1)), ("admin", all), ("admin", fields!("hello" => 1))])?;
         if let Some(Ok(d)) = said.get(2) {
-            self.must_still_write(d)?;
+            self.has_to_move(d)?;
         }
         let mut out = String::new();
         if let Some(Ok(d)) = said.first() {
@@ -1148,12 +1204,15 @@ impl Driver for Mongo {
     fn is_closed(&self) -> bool {
         self.broken
     }
+    fn lack(&self) -> Option<String> {
+        self.second.then(|| self.only_to_look())
+    }
     fn still_fits(&mut self) -> bool {
         if !self.chosen && self.others.is_empty() {
             return true;
         }
         self.wire.get_ref().patience(Some(Duration::from_secs(5)));
-        let good = self.send("admin", fields!("hello" => 1)).and_then(|h| self.must_still_write(&h)).is_ok();
+        let good = self.send("admin", fields!("hello" => 1)).and_then(|h| self.has_to_move(&h)).is_ok();
         self.wire.get_ref().patience(Some(LONG_WORK));
         good
     }

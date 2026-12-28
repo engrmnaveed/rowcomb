@@ -255,24 +255,38 @@ impl Reach {
             At::Behind { ssh, .. } => (None, format!("It is reached through {ssh}, and nobody has said what it is"), None),
         };
         let servers = address.servers();
-        let (mut label, mut why, listener) = match &address.at {
+        let nobody = |l: &Option<Listener>| matches!(l, Some(Listener::Nobody));
+        let (mut label, mut why, listener, idle) = match &address.at {
             // Whoever connects may land on any of them. So one that isn't local for certain decides for all.
             At::Host(..) if servers.len() > 1 => {
                 let mut all: Vec<_> = servers.iter().map(|(h, p)| seen(&At::Host(h.clone(), *p))).collect();
+                let idle = all.iter().any(|s| nobody(&s.2));
                 // What the user says about it was said about whoever listens on every one of its ports.
                 let strange: Vec<(&Listener, u16)> =
                     all.iter().zip(&servers).filter_map(|(s, (_, p))| Some((s.2.as_ref().filter(|l| behind(l).is_some())?, *p))).collect();
-                let words = |(l, p): &(&Listener, u16)| format!("{} on port {p}", behind(l).unwrap_or_default());
-                let together = (!strange.is_empty()).then(|| Listener::Unknown(strange.iter().map(words).collect::<Vec<_>>().join(", ")));
+                let words = |(l, p): &(&Listener, u16)| match l {
+                    Listener::Tunnel(name) | Listener::Unknown(name) | Listener::Database(name) => format!("{name} on port {p}"),
+                    Listener::Nobody => String::new(),
+                };
+                let text = strange.iter().map(words).collect::<Vec<_>>().join(", ");
+                // One tunnel among them is enough to lead somewhere else tomorrow.
+                let together = match strange.iter().any(|s| matches!(s.0, Listener::Tunnel(_))) {
+                    true => Some(Listener::Tunnel(text)),
+                    false => (!strange.is_empty()).then_some(Listener::Unknown(text)),
+                };
                 let at = all.iter().position(|s| s.0.is_none()).unwrap_or(0);
                 let (label, why, listener) = all.swap_remove(at);
-                (label, why, together.or(listener))
+                (label, why, together.or(listener), idle)
             }
-            at => seen(at),
+            at => {
+                let (label, why, listener) = seen(at);
+                let idle = nobody(&listener);
+                (label, why, listener, idle)
+            }
         };
         // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
         let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));
-        if label.is_some() && only_production && matches!(listener, Some(Listener::Nobody)) {
+        if label.is_some() && only_production && idle {
             (label, why) = (
                 None,
                 "It is on this computer and not running, but it comes from settings for production. It could be meant for a tunnel".into(),
@@ -288,6 +302,13 @@ impl Reach {
                 (rows, copies) = (said.rows && same, said.copies && same);
             } else {
                 why = format!("You called it {}, but since then somebody else listens on its port. {why}", said.label.word());
+            }
+        } else if servers.len() > 1 || address.is_looked_up() {
+            // Nothing was said about all of them, but perhaps about one. That counts if it is stricter, and allows nothing.
+            let alone = |s: &(String, u16)| known_as(&address.on(std::slice::from_ref(s), &[]), &self.hosts, &self.project.top);
+            let said = servers.iter().filter_map(|s| Some((self.labels.0.get(&alone(s))?.label, s))).max_by_key(|s| s.0);
+            if let Some((strict, (host, port))) = said.filter(|s| s.0 >= label.unwrap_or(Label::Production)) {
+                (label, why) = (Some(strict), format!("You called {} {}", crate::address::place(host, *port), strict.word()));
             }
         }
         let added = finds.iter().any(|f| f.file == BY_HAND);

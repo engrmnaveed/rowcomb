@@ -56,7 +56,7 @@ impl Hit {
                 Aim::Address(t) => {
                     Address::read(t).is_some_and(|a| matches!(a.at, At::Host(..)) && a.servers().iter().all(|(h, _)| far(h)))
                 }
-                Aim::Parts { kind, host: Some(h), .. } => *kind != Kind::Sqlite && far(h),
+                Aim::Parts { kind, host: Some(h), .. } => *kind != Kind::Sqlite && h.split(',').all(|h| far(h.trim())),
                 Aim::Files(gone) => {
                     let is_one = |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3"].iter().any(|x| e == *x));
                     if !gone.iter().any(is_one) {
@@ -233,7 +233,12 @@ impl Hit {
                 false,
             )))];
         };
-        if a.container.is_some() && rowcomb_reach::address::is_this_computer(&host) && host != "host.docker.internal" {
+        // The container itself, with a port or without, and also as one of several.
+        let itself = |h: &str| {
+            let bare = h.split(':').next().unwrap_or(h);
+            (is_this_computer(h) || is_this_computer(bare)) && bare != "host.docker.internal"
+        };
+        if a.container.is_some() && host.split(',').any(|h| itself(h.trim())) {
             return vec![Landing::Container(a.container.clone().unwrap())];
         }
         let port = port.map(|p| self.shell(&p, reach)).or_else(|| set(ports));

@@ -57,7 +57,7 @@ impl Tunnel {
         let to = if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
         let mut c = Command::new("ssh");
         // It can't ask anything, because nobody may be there to answer.
-        c.args(["-W", &to, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "--", server]);
+        c.args(["-W", &to, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "--", server]);
         if let Some(p) = shell.get("PATH") {
             c.env("PATH", p);
         }
@@ -108,8 +108,10 @@ impl Tunnel {
     pub fn complaint(&self, server: &str) -> Option<String> {
         // Its last words can come a moment after the connection broke.
         let start = Instant::now();
+        let mut failed = false;
         while start.elapsed() < Duration::from_millis(500) {
-            if self.ssh.lock().is_ok_and(|mut c| c.try_wait().is_ok_and(|s| s.is_some())) {
+            if let Some(end) = self.ssh.lock().ok().and_then(|mut c| c.try_wait().ok().flatten()) {
+                failed = !end.success();
                 std::thread::sleep(Duration::from_millis(20));
                 break;
             }
@@ -118,7 +120,8 @@ impl Tunnel {
         let said = self.said.lock().ok()?.trim().to_string();
         // If the server behind it is the trouble, the last line only says that nothing was passed on, and the one before says why.
         let beyond = said.lines().map(str::trim).rfind(|l| l.contains(BEYOND));
-        let last = beyond.or_else(|| said.lines().map(str::trim).rfind(|l| !l.is_empty()))?.to_string();
+        // It also prints greetings and advice while all is well. Those are no reason for anything.
+        let last = beyond.or_else(|| said.lines().map(str::trim).rfind(|l| failed && !l.is_empty()))?.to_string();
         let more = if said.contains("Host key verification failed") || said.contains("Permission denied") {
             format!(". Try it once yourself: ssh {server}")
         } else {

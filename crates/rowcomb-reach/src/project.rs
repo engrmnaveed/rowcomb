@@ -489,6 +489,11 @@ impl Project {
         let [kind] = known[..] else { return };
         for f in self.finds.iter_mut().filter(|f| f.address.kind == Kind::Unknown) {
             f.address.kind = kind;
+            let servers = f.address.servers();
+            if servers.len() > 1 {
+                let known = |(h, p): (String, u16)| (h, if p == 0 { kind.port() } else { p });
+                f.address = f.address.on(&servers.into_iter().map(known).collect::<Vec<_>>(), &[]);
+            }
             if let At::Host(_, port) = &mut f.address.at
                 && *port == 0
             {
@@ -893,11 +898,19 @@ pub fn identity(a: &Address, services: &BTreeMap<String, Option<u16>>) -> String
         _ => format!("{h}:{p}"),
     };
     // With several servers it is another database than with one of them, because what was said about one says nothing about the others.
-    let mut servers = a.servers();
-    servers.sort();
+    let several = |place: &dyn Fn(&String, &u16) -> String| {
+        let mut all: Vec<String> = a.servers().iter().map(|(h, p)| place(h, p)).collect();
+        all.sort();
+        all.dedup();
+        all.join(",")
+    };
+    let many = a.servers().len() > 1;
     let at = match &a.at {
-        At::Host(..) if servers.len() > 1 => servers.iter().map(|(h, p)| place(h, p)).collect::<Vec<_>>().join(","),
-        At::Behind { ssh, .. } if servers.len() > 1 => format!("ssh:{ssh}:{}", crate::address::places(&servers)),
+        // What the network names is something else than the one server of that name.
+        At::Host(h, _) if a.is_looked_up() => format!("srv:{h}"),
+        At::Behind { ssh, host, .. } if a.is_looked_up() => format!("ssh:{ssh}:srv:{host}"),
+        At::Host(..) if many => several(&place),
+        At::Behind { ssh, .. } if many => format!("ssh:{ssh}:{}", several(&|h, p| crate::address::place(h, *p))),
         At::Host(h, p) => place(h, p),
         At::Socket(s) => format!("socket:{s}"),
         At::File(f) => format!("file:{f}"),

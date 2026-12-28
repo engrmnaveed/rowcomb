@@ -1,9 +1,10 @@
 //! Which servers an address means, if it names several or leaves that to the network.
 //!
 //! With `mongodb+srv`, the DNS holds the list of servers and a few settings. Rust's library only asks it for numbers, so this asks for the
-//! rest. It asks the name servers that this computer uses anyway, and never others. What comes back is somebody else's text: a server has
-//! to be in the same domain as the address, or it is refused, and of the settings only those that MongoDB allows there are read. So a wrong
-//! answer can't lead to a server elsewhere, and the server has to prove its name on top.
+//! rest. It asks the name servers that this computer uses anyway, and never others. What comes back is somebody else's text. So a server has
+//! to share the name of the address from its second part on, or it is refused, and of the settings only those that MongoDB allows there are
+//! read. For `a.b.example` that is a domain, but for `orchard.co.uk` it is a whole country's. What really protects is that every server has
+//! to prove its name with a certificate, unless the user has said something else.
 use crate::Result;
 use rowcomb_reach::address::{Address, At, Kind};
 use std::{
@@ -59,8 +60,8 @@ pub fn each(address: &Address, ask: &[SocketAddr]) -> Result<Vec<Address>> {
         return Err(format!("The DNS knows no servers for {host}. Is the name right, and is this computer connected?"));
     }
     let mut more = vec![];
-    // Whoever has no such text simply sets nothing with it.
-    for r in look_up(host, TXT, ask).unwrap_or_default() {
+    // Most have no such text. But if nobody answers, there may be one, and it could say which group is meant.
+    for r in look_up(host, TXT, ask)? {
         let Record::Text(text) = r else { continue };
         let allowed = |n: &str| ["authSource", "replicaSet", "loadBalanced"].into_iter().find(|a| a.eq_ignore_ascii_case(n));
         let pairs = text.split('&').filter_map(|p| p.split_once('=')).filter_map(|(n, v)| Some((allowed(n)?, v)));

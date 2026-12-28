@@ -297,6 +297,29 @@ fn every_server_of_an_address_is_judged() {
     assert_eq!(look(ssh(), labels.clone()).label, None);
     let other = Ports(vec![(27017, node()), (27018, db()), (27019, node())]);
     assert_eq!(o.look_with(&other, &[], labels).databases[0].label, None, "one more that nobody has spoken of");
+    // A tunnel stays one, whoever listens beside it. So nobody can call it development.
+    assert!(matches!(&tunnel.listener, Some(Listener::Tunnel(t)) if t == "ssh on port 27019"), "{:?}", tunnel.listener);
+
+    // A strict word about one of them counts for all, and a loose one for none.
+    let word = |id: &str, label| Labels(BTreeMap::from([(id.to_string(), Said { label, rows: true, copies: true, behind: None })]));
+    let strict = look(db(), word("mongodb localhost:27018 orchard", Label::Production));
+    assert_eq!((strict.label, strict.rows, strict.copies), (Some(Label::Production), false, false));
+    assert!(strict.why.contains(":27018"), "{}", strict.why);
+    assert_eq!(look(ssh(), word("mongodb localhost:27017 orchard", Label::Development)).label, None);
+
+    // Settings for production, and one of the servers waits for its tunnel. In any order.
+    for hosts in ["localhost:27017,localhost:5000", "localhost:5000,localhost:27017"] {
+        let o = Orchard::new(&[(".env.production", format!("MONGODB_URI=mongodb://{hosts}/orchard\n").as_str())]);
+        assert_eq!(all(&o.look(&ports(db())))[0].2, "none", "{hosts}");
+    }
+    // Single settings can hold a list as well.
+    for (host, port, label) in
+        [("localhost,localhost", "5432", "local"), ("localhost,localhost", "5432,5499", "none"), ("/tmp,localhost", "5432", "none")]
+    {
+        let env = format!("DB_CONNECTION=pgsql\nDB_HOST={host}\nDB_PORT={port}\nDB_DATABASE=orchard\n");
+        let r = Orchard::new(&[(".env", env.as_str())]).look(&Ports(vec![(5432, db()), (5499, ssh())]));
+        assert_eq!(all(&r)[0].2, label, "{host} {port}: {:?}", all(&r));
+    }
 
     for far in ["localhost:27017,db.orchard.example", "db.orchard.example,localhost:27017", "a.orchard.example,b.orchard.example"] {
         let r = of(far).look(&ports(db()));
@@ -306,6 +329,8 @@ fn every_server_of_an_address_is_judged() {
     let id = |hosts: &str| of(hosts).look(&ports(db())).databases[0].identity.clone();
     assert_eq!(id("a.orchard.example,b.orchard.example"), id("b.orchard.example:27017,a.orchard.example"));
     assert_ne!(id("a.orchard.example,b.orchard.example"), id("a.orchard.example"));
+    let looked_up = Orchard::new(&[(".env", "MONGODB_URI=mongodb+srv://a.orchard.example/orchard\n")]).look(&ports(db()));
+    assert_ne!(looked_up.databases[0].identity, id("a.orchard.example"));
 
     // Services of the project's own compose file are found here under their ports. One that isn't published is left out, and a server that
     // the file doesn't know stays, and decides.
@@ -320,9 +345,18 @@ fn every_server_of_an_address_is_judged() {
     assert_eq!(with("one,two,three"), ("mongodb://localhost:27017,localhost:27018/orchard".into(), Some(Label::Local), set.clone()));
     let (shown, label, _) = with("one,db.orchard.example");
     assert_eq!((shown.as_str(), label), ("mongodb://localhost:27017,db.orchard.example:27017/orchard", None));
-    // Nobody but the network knows where this leads, whatever a compose file is called.
+    // In whatever order, they are the same servers under their ports.
+    let known = |hosts: &str| {
+        let env = format!("MONGODB_URI=mongodb://{hosts}/orchard\n");
+        let r = Orchard::new(&[(".env", env.as_str()), ("compose.yaml", compose)]).look(&ports(db()));
+        r.databases.iter().find(|d| d.address.database == "orchard").unwrap().identity.clone()
+    };
+    assert_eq!(known("two,one"), known("localhost:27017,localhost:27018"));
+    // Nobody but the network knows where this leads, whatever a compose file is called, and whatever its database is called.
     let env = "MONGODB_URI=mongodb+srv://one/orchard\n";
-    let r = Orchard::new(&[(".env", env), ("compose.yaml", compose)]).look(&ports(db()));
+    let named = "ports: [\"27017:27017\"]\n    environment:\n      MONGO_INITDB_DATABASE: orchard";
+    let compose = compose.replace("ports: [\"27017:27017\"]", named);
+    let r = Orchard::new(&[(".env", env), ("compose.yaml", compose.as_str())]).look(&ports(db()));
     assert!(
         r.databases.iter().filter(|d| d.address.is_looked_up()).all(|d| d.label.is_none())
             && r.databases.iter().any(|d| d.address.is_looked_up())

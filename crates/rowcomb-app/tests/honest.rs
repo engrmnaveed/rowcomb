@@ -370,3 +370,33 @@ fn with_docker_what_was_not_true_about_redis() {
     assert!(why.contains("already"), "{why}");
     assert_eq!(c.redis_ask("0", &["--raw", "MGET", "a", "b"]).trim_end(), "1\n2");
 }
+
+/// With several servers, a tunnel behind one of them is as good as a tunnel. Tomorrow it can lead somewhere else.
+#[test]
+fn a_tunnel_among_several_servers_is_never_development() {
+    use rowcomb_reach::listening::{Listener, Listening};
+    struct Ports;
+    impl Listening for Ports {
+        fn who(&self, port: u16) -> Listener {
+            match port {
+                5432 => Listener::Database("postgres".into()),
+                5433 => Listener::Unknown("node".into()),
+                _ => Listener::Tunnel("ssh".into()),
+            }
+        }
+    }
+    for (hosts, may) in [
+        ("localhost:5432,localhost:5433", true),
+        ("localhost:5432,localhost:5499", false),
+        ("localhost:5433,localhost:5499", false),
+        ("localhost:5499,localhost:5433", false),
+    ] {
+        let mut p = Place::new(&format!("postgres://{hosts}/orchard"));
+        p.app.here = Box::new(Ports);
+        let done = p.app.label("orchard", "development", &mut Types("orchard", String::new()));
+        assert_eq!(done.is_ok(), may, "{hosts}");
+        if let Err(why) = done {
+            assert!(why.contains("ssh on port 5499") && why.contains("not development"), "{why}");
+        }
+    }
+}

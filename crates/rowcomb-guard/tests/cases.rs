@@ -71,7 +71,11 @@ impl Orchard {
         shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
         let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
         let staging = Said { label: Label::Staging, rows: false, copies: false, behind: None };
-        let labels = Labels(BTreeMap::from([("postgresql staging-db.orchard.example:5432 orchard_staging".into(), staging)]));
+        let development = Said { label: Label::Development, ..staging.clone() };
+        let labels = Labels(BTreeMap::from([
+            ("postgresql staging-db.orchard.example:5432 orchard_staging".into(), staging),
+            ("mongodb db.meadow.example:27017 orchard".into(), development),
+        ]));
         judge(command, self.0.path(), &own, &shell, &|d| Ok(Reach::look(d, &shell, labels.clone(), &[], &[], &Ports)), &Ports)
     }
     fn check(&self, want: Answer, commands: &[&str]) {
@@ -236,8 +240,26 @@ fn every_server_of_an_address_counts() {
             "psql postgres://ann@localhost:5432,localhost:5499/orchard_dev -c '\\c other' -c 'drop table trees'",
             "ssh -fNL 5433:db:5432 bastion && psql postgres://ann@localhost:5432,localhost:5433/orchard_dev -c 'drop table trees'",
             "mongosh mongodb+srv://cluster0.orchard.example/orchard --eval 'db.dropDatabase()'",
+            // Lists that stand beside an address, in the ways of each program.
+            "psql -h localhost,localhost -p 5499 orchard_dev -c 'drop table trees'",
+            "psql -h localhost,localhost -p 5432,5499 orchard_dev -c 'drop table trees'",
+            "psql -h localhost,db.orchard.example orchard_dev -c 'drop table trees'",
+            "PGHOST=localhost,localhost PGPORT=5499 psql orchard_dev -c 'drop table trees'",
+            "psql 'host=localhost,localhost port=5499 dbname=orchard_dev' -c 'drop table trees'",
+            "mongosh --host localhost:27017,localhost:5499 orchard --eval 'db.dropDatabase()'",
+            // If there is no such socket, it goes on to the next one.
+            "psql -h /tmp,localhost -p 5499 orchard_dev -c 'drop table trees'",
+            "psql 'postgres:///orchard_dev?host=/tmp,db.meadow.example' -c 'drop table trees'",
         ],
     );
+    o.check(
+        Answer::Allow,
+        &["psql -h localhost,127.0.0.1 -p 5432 orchard_dev -c 'drop table trees'", "psql -h /tmp orchard_dev -c 'drop table trees'"],
+    );
+    // What was said about a server of this name says nothing about those that the network names.
+    let drop = |scheme: &str| format!("mongosh '{scheme}://db.meadow.example/orchard' --eval 'db.dropDatabase()'");
+    o.check(Answer::Allow, &[&drop("mongodb")]);
+    o.check(Answer::Refuse, &[&drop("mongodb+srv")]);
 }
 
 #[test]

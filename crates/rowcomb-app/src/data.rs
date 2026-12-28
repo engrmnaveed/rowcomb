@@ -8,7 +8,7 @@ use crate::{
 };
 use rowcomb_drivers::{
     Driver, Refused, Rows, Table, Way, Window,
-    mongo::{Candidate, Mongo},
+    mongo::{Candidate, Failure, Mongo},
     mysql::Mysql,
     names,
     postgres::Postgres,
@@ -137,7 +137,7 @@ impl App {
         let servers = names::each(&d.address, &self.names)?;
         let one = match &servers[..] {
             [one] if d.address.kind != Kind::Mongo || !d.address.is_looked_up() => one,
-            _ => return self.one_of(servers, way),
+            _ => return self.one_of(&d.name, servers, way),
         };
         let mut tunnel = None;
         match &one.at {
@@ -172,7 +172,7 @@ impl App {
 
     /// Opens the right one of several servers of MongoDB. Each has a tunnel of its own, and what the user has accepted for one of them says
     /// nothing about the others.
-    fn one_of(&self, servers: Vec<Address>, way: &mut Way) -> Result<Line> {
+    fn one_of(&self, name: &str, servers: Vec<Address>, way: &mut Way) -> Result<Line> {
         let many = servers.len();
         let mut all = vec![];
         for address in servers {
@@ -190,18 +190,33 @@ impl App {
             };
             all.push(Candidate { address, open: Box::new(open) });
         }
+        let reasons = |failures: &[Failure<Option<Tunnel>>]| {
+            let mut whys: Vec<(String, String)> = vec![];
+            for f in failures {
+                let tunnel = f.kept.as_ref().and_then(Option::as_ref);
+                let why = App::reason(&f.why, &f.address.at, tunnel).trim_end_matches('.').to_string();
+                if !whys.iter().any(|w| w.1 == why) {
+                    whys.push((places(&f.address.servers()), why));
+                }
+            }
+            whys
+        };
         let failures = match Mongo::choose(all) {
-            Ok((db, tunnel)) => return Ok(Line { db: Box::new(db), _tunnel: tunnel }),
+            Ok(mut c) => {
+                // It can only be looked at, and perhaps the right one is among those that failed.
+                if c.mongo.lack().is_some() {
+                    let whys = reasons(&c.failures);
+                    c.mongo.lack = whys.iter().map(|(server, why)| format!("{server}: {why}")).collect::<Vec<_>>().join(". ");
+                    if c.failures.iter().any(|f| f.refused.is_some()) {
+                        c.mongo.lack += &format!(". If you know that this is right, say so in your own terminal: rowcomb trust {name}");
+                    }
+                }
+                return Ok(Line { db: Box::new(c.mongo), _tunnel: c.kept });
+            }
             Err(f) => f,
         };
         *way.refused.lock().unwrap_or_else(|e| e.into_inner()) = failures.iter().find_map(|f| f.refused.clone());
-        let mut whys: Vec<(String, String)> = vec![];
-        for f in &failures {
-            let why = App::reason(&f.why, &f.address.at, f.kept.as_ref().and_then(Option::as_ref)).trim_end_matches('.').to_string();
-            if !whys.iter().any(|w| w.1 == why) {
-                whys.push((places(&f.address.servers()), why));
-            }
-        }
+        let whys = reasons(&failures);
         // With a wrong password, for example, all that counts is said once.
         Err(match &whys[..] {
             [] => "None of its servers answers".into(),
