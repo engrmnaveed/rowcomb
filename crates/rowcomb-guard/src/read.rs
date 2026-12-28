@@ -199,7 +199,8 @@ impl Walk<'_> {
                 let all = c.words.iter().chain(c.set.iter().map(|s| &s.1)).chain(&c.input).chain(&c.input_file);
                 all.into_iter().any(|w| w.contains(&format!("${name}")) || w.contains(&format!("${{{name}")))
             };
-            let looped = around.loops.iter().rev().find(|l| uses(&l.0)).cloned();
+            let unsaid = |name: &str| lands::UNSAID.contains(&name);
+            let looped = around.loops.iter().rev().find(|l| uses(&l.0) || unsaid(&l.0)).cloned();
             let out = match looped {
                 None => self.one(&c, input, around, deep),
                 Some((name, values)) => {
@@ -210,6 +211,7 @@ impl Walk<'_> {
                         all.push(self.one(&c, input, around, deep));
                     }
                     around.set.remove(&name);
+                    around.given.remove(&name);
                     all.into_iter().collect::<Option<Vec<_>>>().map(|a| a.join("\n"))
                 }
             };
@@ -596,13 +598,16 @@ impl Walk<'_> {
         let mut rest = words.split_off(1);
         if ["node", "tsx", "ts-node", "bun", "deno", "uv", "docker", "podman", "docker-compose", "podman-compose"].contains(&name.as_str())
         {
-            // Behind `run` they are for the container. In front, they only fill in the settings of `compose`.
-            let front = rest.iter().position(|w| w == "run").unwrap_or(rest.len());
-            let behind = rest.split_off(front);
+            // Behind the verb they are for the container. In front, they only fill in the settings of `compose`.
+            let compose = name.ends_with("-compose") || rest.iter().any(|w| w == "compose");
+            let verb = |w: &String| w == "run" || w == "exec" && !compose;
+            let behind = rest.split_off(rest.iter().position(verb).unwrap_or(rest.len()));
             rest = self.take_env_files(rest, around);
             let known = around.env_files.len();
             rest.extend(self.take_env_files(behind, around));
-            around.handed = around.env_files[known..].to_vec();
+            if name.starts_with("docker") || name.starts_with("podman") {
+                around.handed = around.env_files[known..].to_vec();
+            }
         }
         let first = rest.iter().find(|w| !w.starts_with('-')).cloned().unwrap_or_default();
         // What follows the first word that stands alone.
@@ -928,8 +933,8 @@ impl Walk<'_> {
         let (mut left, mut rest) = (vec![], rest.into_iter());
         while let Some(w) = rest.next() {
             let file = match w.split_once('=') {
-                Some(("--env-file" | "--env-file-if-exists", f)) => Some(f.to_string()),
-                None if w == "--env-file" => rest.next(),
+                Some(("--env-file" | "--env-file-if-exists" | "--env-from-file", f)) => Some(f.to_string()),
+                None if w == "--env-file" || w == "--env-from-file" => rest.next(),
                 _ => {
                     left.push(w);
                     continue;
@@ -1159,6 +1164,10 @@ impl Walk<'_> {
         if compose && !name.ends_with("-compose") {
             words = skip_options(&words[1..], &global);
         }
+        // `docker container exec` is the longer form of `docker exec`.
+        if words.first().is_some_and(|w| w == "container") {
+            words.remove(0);
+        }
         let verb = words.first().cloned().unwrap_or_default();
         let tail = words.get(1..).unwrap_or(&[]).to_vec();
         let valued = [
@@ -1222,7 +1231,7 @@ impl Walk<'_> {
             "exec" | "run" => {
                 // With a name alone, the shell's own value goes along.
                 let one = |v: &String| match v.split_once('=') {
-                    Some((k, v)) => Some((k.to_string(), v.to_string())),
+                    Some((k, v)) => Some((k.to_string(), self.word(v, around))),
                     None => self.set(v, around).map(|value| (v.clone(), value)),
                 };
                 let given: Vars = o.values(&["-e", "--env"]).iter().filter_map(one).collect();
@@ -1421,10 +1430,6 @@ impl Walk<'_> {
             if let Some(a) = o.value(&["--maintenance-db"]).filter(|a| a.contains('=') || a.contains("://")) {
                 // It only says how to get to the server. What goes is the other one.
                 let name = self.word(&o.alone.iter().rfind(|w| *w != "drop").cloned().unwrap_or_default(), around);
-                if name.contains('$') {
-                    let why = "The name of the database comes from a variable that isn't set here.";
-                    return self.hit("drop a whole database", Aim::Hidden(why.into()), around);
-                }
                 let aim = match Address::read(&a) {
                     Some(server) if !matches!(server.at, At::Unclear(_)) => Aim::Address(server.naming(&name).whole.reveal().to_string()),
                     _ if a.contains("://") => Aim::Address(a),

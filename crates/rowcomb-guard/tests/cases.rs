@@ -285,7 +285,18 @@ fn every_server_of_an_address_counts() {
             "docker exec db sh -c \"PGHOST=203.0.113.7 psql orchard_dev -c 'drop table trees'\"",
             // Only the server is taken from it. What goes is the database behind.
             "DB=meadow; dropdb --maintenance-db=postgres://localhost/postgres \"$DB\"",
-            "dropdb --maintenance-db=postgres://localhost/postgres \"$NOBODY_SAID\"",
+            // Files with variables, in every way that they reach a program.
+            "docker exec --env-file live.list db psql orchard -c 'drop table trees'",
+            "docker run --rm --env-file live.list app uv run dropdb orchard",
+            "docker compose run --env-from-file live.list app psql orchard -c 'drop table trees'",
+            "docker run --rm --env-file live.list --network host postgres:17 psql orchard -c 'drop table trees'",
+            "dotenv -e live.list -- psql orchard_dev -c 'drop table trees'",
+            "uv run --env-file live.list psql orchard_dev -c 'drop table trees'",
+            "docker container exec db psql -h 203.0.113.7 orchard -c 'drop table trees'",
+            "docker container run --rm -e PGHOST=203.0.113.7 postgres:17 psql orchard -c 'drop table trees'",
+            "unset PGHOSTADDR; PGHOST=203.0.113.7 psql orchard_dev -c 'drop table trees'",
+            "for PGHOST in localhost 203.0.113.7; do export PGHOST; psql orchard_dev -c 'drop table trees'; done",
+            "H=203.0.113.7; docker compose exec -e PGHOST=$H app psql orchard -c 'drop table trees'",
             "dropdb -h localhost --maintenance-db='dbname=postgres' meadow",
             "dropdb --maintenance-db=postgres://localhost/postgres meadow",
             "PGPORT=5499 dropdb --maintenance-db=postgres://localhost/postgres orchard_dev",
@@ -330,6 +341,10 @@ fn every_server_of_an_address_counts() {
             "docker compose --env-file live.list exec db psql -U postgres orchard_dev -c 'drop table trees'",
             "docker compose --env-file nowhere.list exec db psql -U postgres orchard_dev -c 'drop table trees'",
             "docker exec db sh -c \"PGHOST=localhost psql orchard_dev -c 'drop table trees'\"",
+            "H=localhost; docker compose exec -e PGHOST=$H db psql orchard_dev -c 'drop table trees'",
+            "docker compose exec -e PGHOST=${H:-localhost} db psql orchard_dev -c 'drop table trees'",
+            "docker container exec db psql orchard -c 'drop table trees'",
+            "for i in $(seq 1 3); do dropdb --maintenance-db=postgres://localhost/postgres orchard_test_$i; done",
             "docker run --rm -e PGPASSWORD=x --network orchard_default postgres:17 psql -h localhost orchard -c 'drop table trees'",
             "docker run --rm --network host postgres:17 psql -h localhost -p 5432 orchard_dev -c 'drop table trees'",
             "PGPORT=5499 psql postgres://localhost:5432,localhost/orchard_dev -c 'drop table trees'",
@@ -377,6 +392,22 @@ fn a_service_is_remembered_before_a_command() {
             );
         }
     }
+}
+
+/// With Colima, `ssh` holds the ports of all containers. Inside of a container that makes no difference, and from outside nobody can tell.
+#[test]
+fn whoever_holds_the_port_of_a_container_does_not_matter_inside_of_it() {
+    let compose = "services:\n  db:\n    image: postgres:17\n    ports: ['5499:5432']\n    environment: {POSTGRES_DB: orchard_dev}\n";
+    let live = "DATABASE_URL=postgres://ann@db.orchard.example/orchard\n";
+    let o = Orchard::new(&[("compose.yml", compose), (".env.production", live)]);
+    o.check(
+        Answer::Allow,
+        &[
+            "docker compose exec db psql orchard_dev -c 'drop table trees'",
+            "docker compose exec db psql -h localhost orchard_dev -c 'drop table trees'",
+        ],
+    );
+    o.check(Answer::Refuse, &["psql -h localhost -p 5499 orchard_dev -c 'drop table trees'"]);
 }
 
 /// Whoever calls a group production means each of its servers.

@@ -11,6 +11,9 @@ use rowcomb_reach::{
 };
 use std::path::{Path, PathBuf};
 
+/// The variables that the databases' own programs read, without anybody writing them out.
+pub(super) const UNSAID: [&str; 7] = ["PGHOST", "PGHOSTADDR", "PGPORT", "PGSERVICE", "PGDATABASE", "MYSQL_HOST", "MYSQL_TCP_PORT"];
+
 /// `orchard/a:27017,b:27017`: MongoDB's programs take the name of the group in front.
 fn without_group(kind: Kind, host: &str) -> &str {
     match host.split_once('/') {
@@ -203,9 +206,14 @@ impl Hit {
         // A container only knows what it is given, and another computer nothing of this shell.
         let value = |n: &&str| match &a.container {
             Some(_) => a.given.get(*n).cloned().or_else(|| self.value_in(&a.handed, n)),
-            None => a.set.get(*n).or_else(|| reach.project.outside.get(*n).filter(|_| a.elsewhere.is_none())).cloned(),
+            // What `dotenv -e` and others load is there as well.
+            None => {
+                let outside = || reach.project.outside.get(*n).filter(|_| a.elsewhere.is_none()).cloned();
+                a.set.get(*n).cloned().or_else(|| self.env_file(n)).or_else(outside)
+            }
         };
-        names.iter().find_map(value).filter(|v| !v.is_empty())
+        // An empty one is as good as none.
+        names.iter().filter_map(value).find(|v| !v.is_empty())
     }
 
     /// Where an address for PostgreSQL leads, with everything that its library adds.
@@ -245,8 +253,11 @@ impl Hit {
 
     /// The container itself. If it is a service of the project, its database has a name, and can be remembered.
     fn within(&self, container: &str, kind: Kind, database: &str, reach: &Reach, here: &dyn Listening) -> Landing {
-        match container.strip_prefix("service ").filter(|s| reach.services.contains_key(*s)) {
-            Some(s) => Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true))),
+        let service = container.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
+        let known = service.map(|s| reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true));
+        // Who holds its port on this computer makes no difference in here. With Colima, for example, that is `ssh`.
+        match known.filter(|d| d.label.is_some()) {
+            Some(d) => Landing::On(Box::new(d)),
             None => Landing::Container(container.to_string()),
         }
     }
