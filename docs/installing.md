@@ -86,7 +86,7 @@ If Rowcomb is in another folder, nothing is removed, and the command says where 
 On macOS and Linux, options go after `sh -s --`. To install a certain version:
 
 ```bash
-curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.2.0
+curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.2.1
 ```
 
 To put it in another folder:

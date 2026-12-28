@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crossterm",
  "rowcomb-app",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "keyring-core",
  "rowcomb-drivers",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-drivers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-guard"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rowcomb-reach",
  "serde_json",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-memory"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "rowcomb-drivers",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-reach"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "listeners",
  "serde_json",
@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-serve"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "getrandom 0.4.4",
  "httparse",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "rowcomb-testing"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rpassword"
