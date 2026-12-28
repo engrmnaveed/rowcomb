@@ -369,6 +369,14 @@ mod tests {
         }
     }
 
+    /// Elsewhere they stand in a file, and reading that is tested below. Windows has to be asked.
+    #[cfg(windows)]
+    #[test]
+    fn windows_says_which_name_servers_it_asks() {
+        let all = system();
+        assert!(!all.is_empty() && all.iter().all(|a| a.port() == 53 && !a.ip().is_unspecified()), "{all:?}");
+    }
+
     #[test]
     fn a_name_server_that_is_silent_is_passed_over() {
         // Somebody listens there, and never says a word.
