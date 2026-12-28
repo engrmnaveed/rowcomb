@@ -28,8 +28,10 @@ async function use(browser, width) {
   const server = spawn(rowcomb, ["serve", "--quiet", "--port", "0"], { cwd: at, env, stdio: "ignore" });
   servers.push(server);
 
-  const page = await (await browser.newContext({ viewport: { width, height: 800 }, colorScheme: "dark" })).newPage(), faults = [];
+  const page = await (await browser.newContext({ viewport: { width, height: 800 }, colorScheme: "dark" })).newPage(), faults = [], asked = [], lost = [];
   page.setDefaultTimeout(15_000);
+  page.on("response", (r) => asked.push(`${new URL(r.url()).pathname.replace(/^.open.*/, "/open/…")} ${r.status()}`));
+  page.on("requestfailed", (r) => lost.push(`${new URL(r.url()).pathname}: ${r.failure()?.errorText}`));
   page.on("pageerror", (e) => faults.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("400")) faults.push(m.text()); });
   const press = async (...keys) => { for (const k of keys) await page.keyboard.press(k); };
@@ -40,7 +42,7 @@ async function use(browser, width) {
       let r = false;
       try { r = await f(); } catch { /* Not yet. */ }
       if (r) return r;
-      if (Date.now() - start > 15_000) throw new Error(`${width}: never came: ${what}\n${(await text()).replace(/\s*\n\s*/g, " | ").slice(-900)}`);
+      if (Date.now() - start > 15_000) throw new Error(`${width}: never came: ${what}\n${(await text()).replace(/\s*\n\s*/g, " | ").slice(-900)}\nThe browser said: ${[...faults, ...lost].join(" | ") || "nothing"}. It is at ${page.url().replace(/#.*/, "")}, and has asked for: ${asked.slice(0, 12).join(", ")}`);
     }
   };
   let last;
