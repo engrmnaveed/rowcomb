@@ -15,7 +15,7 @@ use crate::{
 };
 use rowcomb_reach::{
     Reach,
-    address::{Address, Kind},
+    address::{Address, At, Kind},
     project::{is_sqlite, is_worth_a_look, top_of},
     text::{Vars, env_file, fill},
 };
@@ -68,6 +68,8 @@ struct Around {
     unseen: Option<String>,
     /// The container that the command runs in.
     container: Option<String>,
+    /// The variables that it is given.
+    given: Vars,
     /// Ways to other computers that the line itself has opened: the ports, as far as they are known, and the program.
     tunnels: Vec<(Vec<String>, String)>,
     /// Files that the line itself has written, with their text if it is known.
@@ -1202,19 +1204,22 @@ impl Walk<'_> {
         let o = Options::read(&tail, &valued);
         match verb.as_str() {
             "exec" | "run" => {
-                around.set.extend(
-                    o.values(&["-e", "--env"])
-                        .iter()
-                        .filter_map(|v| v.split_once('='))
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                        .collect::<Vec<_>>(),
-                );
+                // With a name alone, the shell's own value goes along.
+                let one = |v: &String| match v.split_once('=') {
+                    Some((k, v)) => Some((k.to_string(), v.to_string())),
+                    None => self.set(v, around).map(|value| (v.clone(), value)),
+                };
+                let given: Vars = o.values(&["-e", "--env"]).iter().filter_map(one).collect();
+                around.set.extend(given.clone());
+                around.given.extend(given);
+                // Then it has no network of its own, and what it calls `localhost` is this computer.
+                let open = verb == "run" && o.values(&["--network", "--net"]).iter().any(|n| n == "host");
                 let mut inner = skip_options(&tail, &valued);
                 if inner.is_empty() {
                     return;
                 }
                 let which = inner.remove(0);
-                around.container = Some(if compose { format!("service {which}") } else { which });
+                around.container = (!open).then_some(if compose { format!("service {which}") } else { which });
                 if let Some(e) = o.value(&["--entrypoint"]) {
                     inner.insert(0, e);
                 }
@@ -1397,10 +1402,15 @@ impl Walk<'_> {
             let kind = if name == "dropdb" { Kind::Postgres } else { Kind::MySql };
             let o = Options::read(rest, &["-h", "--host", "-p", "--port", "-P", "-U", "-u", "--username", "--user", "--maintenance-db"]);
             if let Some(a) = o.value(&["--maintenance-db"]).filter(|a| a.contains('=') || a.contains("://")) {
-                let aim = if a.contains("://") {
-                    Aim::Address(a)
-                } else {
-                    clients::conninfo(&a, o.value(&["-h", "--host"]), o.value(&["-p", "--port"]))
+                // It only says how to get to the server. What goes is the other one.
+                let name = o.alone.iter().rfind(|w| *w != "drop").cloned().unwrap_or_default();
+                let aim = match Address::read(&a) {
+                    Some(server) if !matches!(server.at, At::Unclear(_)) => Aim::Address(server.naming(&name).whole.reveal().to_string()),
+                    _ if a.contains("://") => Aim::Address(a),
+                    _ => match clients::conninfo(&a, o.value(&["-h", "--host"]), o.value(&["-p", "--port"])) {
+                        Aim::Parts { kind, host, port, .. } => Aim::Parts { kind, host, port, database: name },
+                        other => other,
+                    },
                 };
                 return self.hit("drop a whole database", aim, around);
             }

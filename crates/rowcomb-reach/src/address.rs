@@ -287,17 +287,27 @@ impl Address {
         if let At::Behind { ssh, .. } = &self.at { one.behind(ssh) } else { one }
     }
 
-    /// The same address, with this port for every server that it names without one. PostgreSQL's library takes it from the shell.
+    /// The same address, with this port if it names none. PostgreSQL's library takes it from the shell, but only for a single server. With
+    /// several, those without a port have the usual one.
     pub fn with_usual_port(&self, port: &str) -> Address {
         let whole = self.whole.reveal();
         let Some((scheme, rest)) = whole.split_once("://") else { return self.clone() };
         let (front, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
         let (who, hosts) = front.rsplit_once('@').map_or((String::new(), front), |f| (format!("{}@", f.0), f.1));
-        if hosts.is_empty() || !matches!(self.at, At::Host(..)) {
+        if hosts.is_empty() || hosts.contains(',') || !matches!(self.at, At::Host(..)) {
             return self.clone();
         }
         let read = with_ports(hosts, Some(port)).ok().and_then(|h| Address::read(&format!("{scheme}://{who}{h}{tail}")));
         read.unwrap_or_else(|| Address { at: At::Unclear("Its port can't be read".into()), ..self.clone() })
+    }
+
+    /// The same servers, and another database there.
+    pub fn naming(&self, database: &str) -> Address {
+        let whole = self.whole.reveal();
+        let Some((scheme, rest)) = whole.split_once("://") else { return self.clone() };
+        let (front, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let query = tail.split_once('?').map_or(String::new(), |q| format!("?{}", q.1));
+        Address::read(&format!("{scheme}://{front}/{}{query}", escape(database))).unwrap_or_else(|| self.clone())
     }
 
     /// The name and the password for connecting.
@@ -599,7 +609,12 @@ mod tests {
             assert_eq!(parts(Kind::SqlServer, text, None).at, host("localhost", port), "{text}");
         }
         let with = |text: &str| Address::read(text).unwrap().with_usual_port("5499").shown();
-        assert_eq!(with("postgres://ann@a,b:5432/orchard"), "postgresql://a:5499,b:5432/orchard");
+        assert_eq!(with("postgres://ann@a/orchard"), "postgresql://a:5499/orchard");
+        assert_eq!(with("postgres://ann@a:5433/orchard"), "postgresql://a:5433/orchard");
+        assert_eq!(with("postgres://ann@a,b:5433/orchard"), "postgresql://a:5432,b:5433/orchard", "as PostgreSQL's library does it");
+        let other = Address::read("postgres://ann:s3cret@a,b:5433/orchard?sslmode=require").unwrap().naming("a b/c");
+        assert_eq!((other.database.as_str(), other.servers().len()), ("a b/c", 2));
+        assert_eq!((other.login().1.unwrap().reveal(), other.setting("sslmode").as_deref()), ("s3cret", Some("require")));
         assert_eq!(with("postgres://ann@[::1]/orchard"), "postgresql://[::1]:5499/orchard");
         assert_eq!(with("postgres:///orchard"), "postgresql:///orchard");
     }

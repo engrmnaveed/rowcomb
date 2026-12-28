@@ -204,7 +204,10 @@ impl Reach {
             Some((kind.to_string(), at.to_string(), database.to_string()))
         };
         let (kind, at, database) = parts(one)?;
-        let about = |id: &str| parts(id).filter(|p| p.0 == kind && p.2 == database && p.1.split(',').any(|a| a == at));
+        // Behind `ssh`, the same name is another server.
+        let far = |at: &str| at.starts_with("ssh:");
+        let about =
+            |id: &str| parts(id).filter(|p| p.0 == kind && p.2 == database && far(&p.1) == far(&at) && p.1.split(',').any(|a| a == at));
         self.labels.0.iter().filter_map(|(id, said)| Some((said.label, about(id)?.1))).max()
     }
 

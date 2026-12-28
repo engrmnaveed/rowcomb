@@ -11,6 +11,14 @@ use rowcomb_reach::{
 };
 use std::path::{Path, PathBuf};
 
+/// `orchard/a:27017,b:27017`: MongoDB's programs take the name of the group in front.
+fn without_group(kind: Kind, host: &str) -> &str {
+    match host.split_once('/') {
+        Some((group, hosts)) if kind == Kind::Mongo && !group.is_empty() => hosts,
+        _ => host,
+    }
+}
+
 /// The value of a variable, for a folder and a part of the settings such as `production`.
 type Lookup<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<String> + 'a;
 
@@ -51,12 +59,14 @@ impl Hit {
         }
         // On another computer, the files, the ports and the variables are others than here.
         if let Some(why) = &a.elsewhere {
-            let far = |h: &str| !h.contains('$') && !h.starts_with('/') && !is_this_computer(bare(h));
+            let far = |h: &str| !h.contains(['$', '/']) && !is_this_computer(bare(h));
             let named = match &self.aim {
                 Aim::Address(t) => {
                     Address::read(t).is_some_and(|a| matches!(a.at, At::Host(..)) && a.servers().iter().all(|(h, _)| far(h)))
                 }
-                Aim::Parts { kind, host: Some(h), .. } => *kind != Kind::Sqlite && h.split(',').all(|h| far(h.trim())),
+                Aim::Parts { kind, host: Some(h), .. } => {
+                    *kind != Kind::Sqlite && without_group(*kind, h).split(',').all(|h| far(h.trim()))
+                }
                 Aim::Files(gone) => {
                     let is_one = |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3"].iter().any(|x| e == *x));
                     if !gone.iter().any(is_one) {
@@ -186,10 +196,12 @@ impl Hit {
 
     /// What the command has set, or the shell.
     fn known(&self, names: &[&str], reach: &Reach) -> Option<String> {
-        // What this shell has set, neither a container nor another computer knows.
-        let ours = self.around.container.is_none() && self.around.elsewhere.is_none();
-        let outside = |n: &str| reach.project.outside.get(n).filter(|_| ours).cloned();
-        let value = |n: &&str| self.around.set.get(*n).cloned().or_else(|| outside(n));
+        let a = &self.around;
+        // A container only knows what it is given, and another computer nothing of this shell.
+        let value = |n: &&str| match &a.container {
+            Some(_) => a.given.get(*n).cloned().or_else(|| self.env_file(n)),
+            None => a.set.get(*n).or_else(|| reach.project.outside.get(*n).filter(|_| a.elsewhere.is_none())).cloned(),
+        };
         names.iter().find_map(value).filter(|v| !v.is_empty())
     }
 
@@ -244,10 +256,20 @@ impl Hit {
             Kind::MySql => (&["MYSQL_HOST"], &["MYSQL_TCP_PORT"], &[]),
             _ => (&[], &[], &[]),
         };
-        let Some(host) = host.map(|h| self.shell(&h, reach)).or_else(|| if a.container.is_some() { None } else { set(hosts) }) else {
+        let Some(host) = host.map(|h| self.shell(&h, reach)).or_else(|| set(hosts)) else {
             // Without a host, a program talks to the computer or the container that it runs on.
             if let Some(why) = &a.unseen {
                 return vec![Landing::Hidden(format!("{why}."))];
+            }
+            if kind == Kind::Postgres && set(&["PGSERVICE"]).is_some() {
+                return vec![Landing::Hidden("It uses a service that is defined somewhere else.".into())];
+            }
+            // What a container is given can name a server.
+            if a.container.is_some()
+                && !hosts.is_empty()
+                && let Some(f) = a.env_files.iter().find(|f| a.text_of(f).is_none())
+            {
+                return vec![Landing::Hidden(format!("The server may stand in {}, which can't be read.", f.display()))];
             }
             if let Some(c) = &a.container {
                 let known = c.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
@@ -255,9 +277,6 @@ impl Hit {
                     Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true)))],
                     None => vec![Landing::Container(c.clone())],
                 };
-            }
-            if kind == Kind::Postgres && set(&["PGSERVICE"]).is_some() {
-                return vec![Landing::Hidden("It uses a service that is defined somewhere else.".into())];
             }
             if kind == Kind::MySql
                 && set(&["HOME"])
@@ -277,16 +296,14 @@ impl Hit {
                 false,
             )))];
         };
-        // `orchard/a:27017,b:27017`: MongoDB's programs take the name of the group in front.
-        let host = match host.split_once('/') {
-            Some((group, hosts)) if kind == Kind::Mongo && !group.is_empty() => hosts.to_string(),
-            _ => host,
-        };
+        let host = without_group(kind, &host).to_string();
         let port = port.map(|p| self.shell(&p, reach)).or_else(|| set(ports));
         let mut all = if kind == Kind::Postgres { self.besides(port.as_deref(), database, reach, here) } else { vec![] };
         // The container itself is one place, and whoever else is named beside it is another one.
         let itself = |h: &str| is_this_computer(bare(h)) && bare(h) != "host.docker.internal";
-        let hosts: Vec<&str> = host.split(',').map(str::trim).collect();
+        // SQL Server's comma stands before a port.
+        let hosts: Vec<&str> = if kind == Kind::SqlServer { vec![&host] } else { host.split(',').map(str::trim).collect() };
+        let itself = |h: &str| itself(if kind == Kind::SqlServer { h.split(',').next().unwrap_or(h) } else { h });
         let (mut host, mut port) = (host.clone(), port);
         if let Some(c) = &a.container
             && hosts.iter().any(|h| itself(h))

@@ -52,6 +52,7 @@ impl Orchard {
                 "#!/bin/bash\nset -e\npsql \"$1\" -c 'select 1'\npsql -h db.orchard.example orchard -c 'DROP TABLE trees'\n",
             ),
             ("wipe.sql", "-- careful\nTRUNCATE harvests;\n"),
+            ("live.list", "PGHOST=203.0.113.7\n"),
             ("look.sql", "select * from harvests;\n"),
             (
                 "Makefile",
@@ -261,9 +262,24 @@ fn every_server_of_an_address_counts() {
             "docker exec app psql -h localhost,203.0.113.7 orchard -c 'drop table trees'",
             "docker exec app psql -h localhost,host.docker.internal -p 5499 orchard -c 'drop table trees'",
             "docker exec app psql -h localhost,host.docker.internal -p 5432,5499 orchard -c 'drop table trees'",
+            "kubectl exec mongo-0 -- mongosh --host rs0/localhost:27017 orchard --eval 'db.dropDatabase()'",
+            "ssh web.meadow.example \"mongorestore --drop --host rs0/127.0.0.1:27017 dump/\"",
+            // What a container is given, and one without a network of its own.
+            "docker run --rm -e PGHOST=203.0.113.7 -e PGPASSWORD=x postgres:17 psql orchard -c 'drop table trees'",
+            "PGHOST=203.0.113.7 docker run --rm -e PGHOST postgres:17 psql orchard -c 'drop table trees'",
+            "docker compose exec -e PGHOST=203.0.113.7 app psql orchard -c 'drop table trees'",
+            "docker run --rm -e PGSERVICE=live postgres:17 psql orchard -c 'drop table trees'",
+            "docker run --rm --env-file live.list postgres:17 psql orchard -c 'drop table trees'",
+            "docker run --rm --env-file nowhere.list postgres:17 psql orchard -c 'drop table trees'",
+            "docker run --rm --network host postgres:17 psql -h localhost -p 5499 orchard -c 'drop table trees'",
+            "docker run --rm --net=host postgres:17 psql -h localhost -p 5499 orchard -c 'drop table trees'",
+            // Only the server is taken from it. What goes is the database behind.
+            "dropdb -h localhost --maintenance-db='dbname=postgres' meadow",
+            "dropdb --maintenance-db=postgres://localhost/postgres meadow",
+            "PGPORT=5499 dropdb --maintenance-db=postgres://localhost/postgres orchard_dev",
             // What PostgreSQL's library adds to an address or a host by itself.
+            "PGPORT=5432 psql postgres://localhost:5499,localhost/orchard_dev -c 'drop table trees'",
             "PGPORT=5499 psql postgres://localhost/orchard_dev -c 'drop table trees'",
-            "PGPORT=5499 psql postgres://localhost:5432,localhost/orchard_dev -c 'drop table trees'",
             "PGPORT=5499 psql postgres:///orchard_dev -c 'drop table trees'",
             "PGHOST=db.meadow.example psql postgres:///orchard_dev -c 'drop table trees'",
             "PGHOSTADDR=203.0.113.7 psql -h localhost orchard_dev -c 'drop table trees'",
@@ -296,6 +312,11 @@ fn every_server_of_an_address_counts() {
             "docker exec app psql -h localhost orchard -c 'drop table trees'",
             "docker exec app mongosh --host localhost:27017 orchard --eval 'db.dropDatabase()'",
             "docker exec app psql -h localhost,127.0.0.1 -p 5432,5499 orchard -c 'drop table trees'",
+            "docker exec sql sqlcmd -S localhost,1433 -U sa -Q 'DROP TABLE trees'",
+            "PGHOST=203.0.113.7 docker exec db psql orchard -c 'drop table trees'",
+            "docker run --rm -e PGPASSWORD=x --network orchard_default postgres:17 psql -h localhost orchard -c 'drop table trees'",
+            "docker run --rm --network host postgres:17 psql -h localhost -p 5432 orchard_dev -c 'drop table trees'",
+            "PGPORT=5499 psql postgres://localhost:5432,localhost/orchard_dev -c 'drop table trees'",
             "PGPORT=5432 psql postgres://localhost/orchard_dev -c 'drop table trees'",
             "PGPORT=5499 psql postgres://localhost:5432/orchard_dev -c 'drop table trees'",
             "PGHOSTADDR=127.0.0.1 psql -h localhost orchard_dev -c 'drop table trees'",
@@ -308,6 +329,17 @@ fn every_server_of_an_address_counts() {
     let drop = |scheme: &str| format!("mongosh '{scheme}://db.meadow.example/orchard' --eval 'db.dropDatabase()'");
     o.check(Answer::Allow, &[&drop("mongodb")]);
     o.check(Answer::Refuse, &[&drop("mongodb+srv"), "sqlcmd -S localhost,5499 -U sa -Q 'DROP TABLE trees'"]);
+}
+
+/// The checkpoint before a command has to be of the database that goes.
+#[test]
+fn dropdb_names_the_database_that_goes() {
+    let o = Orchard::usual();
+    for how in ["dbname=postgres", "host=localhost dbname=postgres", "postgres://localhost/postgres"] {
+        let v = o.judge(&format!("dropdb -h localhost --maintenance-db='{how}' orchard_dev"));
+        let named: Vec<_> = v.touched.iter().map(|t| t.database.address.database.as_str()).collect();
+        assert_eq!((v.answer, named), (Answer::Allow, vec!["orchard_dev"]), "{how}: {}", v.reason);
+    }
 }
 
 /// Whoever calls a group production means each of its servers.
