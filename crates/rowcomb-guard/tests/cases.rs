@@ -273,7 +273,19 @@ fn every_server_of_an_address_counts() {
             "docker run --rm --env-file nowhere.list postgres:17 psql orchard -c 'drop table trees'",
             "docker run --rm --network host postgres:17 psql -h localhost -p 5499 orchard -c 'drop table trees'",
             "docker run --rm --net=host postgres:17 psql -h localhost -p 5499 orchard -c 'drop table trees'",
+            // What is set inside of one counts there, also if the shell in front knows the same.
+            "docker exec app sh -c \"PGPORT=5499 psql -h host.docker.internal orchard_dev -c 'drop table trees'\"",
+            "PGPORT=5499 docker exec app sh -c \"PGPORT=5499 psql -h host.docker.internal orchard_dev -c 'drop table trees'\"",
+            "docker exec app env PGPORT=5499 psql -h host.docker.internal orchard_dev -c 'drop table trees'",
+            "docker exec app sh -c \"export PGPORT=5499; psql -h host.docker.internal orchard_dev -c 'drop table trees'\"",
+            "docker compose exec app sh -c \"export PGPORT=5499; dropdb -h host.docker.internal orchard_dev\"",
+            "docker exec app sh -c \"MYSQL_TCP_PORT=5499 mysql -h host.docker.internal orchard -e 'drop table trees'\"",
+            "docker exec db sh -c \"PGHOSTADDR=203.0.113.7 psql -h localhost orchard_dev -c 'drop table trees'\"",
+            "docker exec app sh -c \"PGSERVICE=live psql -h localhost orchard_dev -c 'drop table trees'\"",
+            "docker exec db sh -c \"PGHOST=203.0.113.7 psql orchard_dev -c 'drop table trees'\"",
             // Only the server is taken from it. What goes is the database behind.
+            "DB=meadow; dropdb --maintenance-db=postgres://localhost/postgres \"$DB\"",
+            "dropdb --maintenance-db=postgres://localhost/postgres \"$NOBODY_SAID\"",
             "dropdb -h localhost --maintenance-db='dbname=postgres' meadow",
             "dropdb --maintenance-db=postgres://localhost/postgres meadow",
             "PGPORT=5499 dropdb --maintenance-db=postgres://localhost/postgres orchard_dev",
@@ -314,6 +326,10 @@ fn every_server_of_an_address_counts() {
             "docker exec app psql -h localhost,127.0.0.1 -p 5432,5499 orchard -c 'drop table trees'",
             "docker exec sql sqlcmd -S localhost,1433 -U sa -Q 'DROP TABLE trees'",
             "PGHOST=203.0.113.7 docker exec db psql orchard -c 'drop table trees'",
+            "export PGHOST=203.0.113.7 PGPORT=5499; docker exec db psql orchard -c 'drop table trees'",
+            "docker compose --env-file live.list exec db psql -U postgres orchard_dev -c 'drop table trees'",
+            "docker compose --env-file nowhere.list exec db psql -U postgres orchard_dev -c 'drop table trees'",
+            "docker exec db sh -c \"PGHOST=localhost psql orchard_dev -c 'drop table trees'\"",
             "docker run --rm -e PGPASSWORD=x --network orchard_default postgres:17 psql -h localhost orchard -c 'drop table trees'",
             "docker run --rm --network host postgres:17 psql -h localhost -p 5432 orchard_dev -c 'drop table trees'",
             "PGPORT=5499 psql postgres://localhost:5432,localhost/orchard_dev -c 'drop table trees'",
@@ -339,6 +355,27 @@ fn dropdb_names_the_database_that_goes() {
         let v = o.judge(&format!("dropdb -h localhost --maintenance-db='{how}' orchard_dev"));
         let named: Vec<_> = v.touched.iter().map(|t| t.database.address.database.as_str()).collect();
         assert_eq!((v.answer, named), (Answer::Allow, vec!["orchard_dev"]), "{how}: {}", v.reason);
+    }
+}
+
+/// A service of the project is known by its name, however the command says that it means itself.
+#[test]
+fn a_service_is_remembered_before_a_command() {
+    let o = Orchard::usual();
+    for how in ["psql", "psql -h localhost", "psql -h localhost -p 5432", "sh -c \"PGHOST=localhost psql", "env PGHOST=127.0.0.1 psql"] {
+        let end = if how.contains('"') { "\"" } else { "" };
+        for front in ["docker compose exec db", "docker compose --env-file live.list exec db", "docker compose exec -e PGHOST=localhost db"]
+        {
+            let command = format!("{front} {how} orchard_dev -c 'drop table trees'{end}");
+            let v = o.judge(&command);
+            let named: Vec<_> = v.touched.iter().map(|t| t.database.address.shown()).collect();
+            assert_eq!(
+                (v.answer, named),
+                (Answer::Allow, vec!["postgresql://localhost:5432/orchard_dev".to_string()]),
+                "{command}: {}",
+                v.reason
+            );
+        }
     }
 }
 

@@ -175,8 +175,11 @@ impl Hit {
 
     /// A variable from the files with settings that the command brings.
     fn env_file(&self, name: &str) -> Option<String> {
+        self.value_in(&self.around.env_files, name)
+    }
+    fn value_in(&self, files: &[PathBuf], name: &str) -> Option<String> {
         let one = |f: &PathBuf| self.around.text_of(f).and_then(|t| env_file(&t, &self.around.set).into_iter().find(|v| v.name == name));
-        self.around.env_files.iter().rev().find_map(one).map(|v| v.value)
+        files.iter().rev().find_map(one).map(|v| v.value)
     }
 
     /// The folder whose project this is about. A command can go to the project next door, or name a file there.
@@ -199,7 +202,7 @@ impl Hit {
         let a = &self.around;
         // A container only knows what it is given, and another computer nothing of this shell.
         let value = |n: &&str| match &a.container {
-            Some(_) => a.given.get(*n).cloned().or_else(|| self.env_file(n)),
+            Some(_) => a.given.get(*n).cloned().or_else(|| self.value_in(&a.handed, n)),
             None => a.set.get(*n).or_else(|| reach.project.outside.get(*n).filter(|_| a.elsewhere.is_none())).cloned(),
         };
         names.iter().find_map(value).filter(|v| !v.is_empty())
@@ -240,6 +243,14 @@ impl Hit {
         }
     }
 
+    /// The container itself. If it is a service of the project, its database has a name, and can be remembered.
+    fn within(&self, container: &str, kind: Kind, database: &str, reach: &Reach, here: &dyn Listening) -> Landing {
+        match container.strip_prefix("service ").filter(|s| reach.services.contains_key(*s)) {
+            Some(s) => Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true))),
+            None => Landing::Container(container.to_string()),
+        }
+    }
+
     fn client(
         &self,
         kind: Kind,
@@ -267,16 +278,12 @@ impl Hit {
             // What a container is given can name a server.
             if a.container.is_some()
                 && !hosts.is_empty()
-                && let Some(f) = a.env_files.iter().find(|f| a.text_of(f).is_none())
+                && let Some(f) = a.handed.iter().find(|f| a.text_of(f).is_none())
             {
                 return vec![Landing::Hidden(format!("The server may stand in {}, which can't be read.", f.display()))];
             }
             if let Some(c) = &a.container {
-                let known = c.strip_prefix("service ").filter(|s| reach.services.contains_key(*s));
-                return match known {
-                    Some(s) => vec![Landing::On(Box::new(reach.of(&Address::from_parts(kind, s, None, database, None, None), here, true)))],
-                    None => vec![Landing::Container(c.clone())],
-                };
+                return vec![self.within(c, kind, database, reach, here)];
             }
             if kind == Kind::MySql
                 && set(&["HOME"])
@@ -308,7 +315,7 @@ impl Hit {
         if let Some(c) = &a.container
             && hosts.iter().any(|h| itself(h))
         {
-            all.push(Landing::Container(c.clone()));
+            all.push(self.within(c, kind, database, reach, here));
             let given: Vec<String> = port.as_deref().map_or(vec![], |p| p.split(',').map(String::from).collect());
             let others: Vec<usize> = (0..hosts.len()).filter(|i| !itself(hosts[*i])).collect();
             if others.is_empty() {
