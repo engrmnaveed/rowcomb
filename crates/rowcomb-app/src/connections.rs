@@ -45,7 +45,7 @@ struct All {
 }
 
 /// Only a person in their own terminal, because the next command goes where this says.
-fn only_a_person(command: &str) -> String {
+pub(crate) fn only_a_person(command: &str) -> String {
     format!("Only a person can do this, in their own terminal: {command}")
 }
 
@@ -152,19 +152,16 @@ impl App {
             return Err(format!("\"{s}\" is no name of a server for ssh"));
         }
         let plain = a.without_password().ok_or("Put the password in front of the host, or leave it out, and Rowcomb asks for it")?;
-        let before = self.connections()?;
-        let mut all = before.clone();
         if self.reach()?.databases.iter().any(|d| d.name == name) {
             return Err(format!(
                 "{name} is the name of another database here. Take another one, or remove it first: rowcomb disconnect {name}"
             ));
         }
         let one = Connection { name: name.into(), folder: self.top(), address: plain.whole.reveal().into(), ssh: ssh.map(String::from) };
-        all.connections.push(one);
         let given = a.login().1;
         let password = match given {
             Some(p) => Some(p),
-            None if a.kind == Kind::Sqlite => None,
+            None if a.kind.is_file() => None,
             None => {
                 let who = a.user.clone().map_or(String::new(), |u| format!(" of {u}"));
                 secret(&format!("Password{who} for {} (Enter if there is none): ", a.shown()))
@@ -172,6 +169,9 @@ impl App {
                     .map(rowcomb_reach::address::Secret::new)
             }
         };
+        // Read as late as possible, because a terminal and a page can be at it at the same time.
+        let mut all = self.connections()?;
+        all.connections.push(one);
         self.write_connections(&all)?;
         let d = self.fresh(name)?;
         // Only a password that has opened something goes into the keychain, or one that the user wants to keep all the same.
@@ -196,7 +196,7 @@ impl App {
                 format!("It is {}", d.label.map_or("", |l| l.word()))
             }
         );
-        if a.kind == Kind::Sqlite || crate::data::OPENED.contains(&a.kind) {
+        if a.kind.is_file() || crate::data::OPENED.contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
                 Ok(mut db) => {
@@ -213,7 +213,10 @@ impl App {
                 }
                 Err(why) if must_open => {
                     remember(None);
-                    self.write_connections(&before)?;
+                    // Trying can take a while. Whatever the user has added, trusted or removed meanwhile stays as it is.
+                    let (mut now, top) = (self.connections()?, self.top());
+                    now.connections.retain(|c| !(c.name == name && c.folder == top));
+                    self.write_connections(&now)?;
                     return Ok((d, why, false));
                 }
                 Err(why) => {

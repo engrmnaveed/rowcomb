@@ -6,8 +6,8 @@
 mod reply;
 
 use crate::{
-    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Result, Rights, Rows, Run, Scope, Table, Take, Way, Window, edit,
-    lines,
+    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Piece, Pieces, Result, Rights, Rows, Run, Scope, Table, Take, Way,
+    Window, edit, lines,
     wire::{Need, Wire},
 };
 use reply::{Reply, words};
@@ -585,6 +585,27 @@ impl Driver for Redis {
         })
     }
 
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()> {
+        let falling = match &w.sort {
+            Some((c, _)) if c != "key" => return Err("Keys can only be sorted by their name".into()),
+            s => s.as_ref().is_some_and(|s| s.1),
+        };
+        let mut names = self.wanted(w)?;
+        if falling {
+            names.reverse();
+        }
+        let mut out = Pieces::new(t, each);
+        for some in names.chunks(200) {
+            self.cut = false;
+            let rows = self.details(some, false)?;
+            if self.cut {
+                return Err("A key holds more than can be saved whole".into());
+            }
+            rows.into_iter().flatten().try_for_each(|d| out.push(d.to_vec()))?;
+        }
+        out.end()
+    }
+
     /// One command by somebody else. The server itself says about each of its commands whether it only reads, and only those are passed on.
     /// Scripts are left out, because one that never ends would stop the server for everybody.
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
@@ -723,7 +744,7 @@ impl Driver for Redis {
         self.state()
     }
     fn is_closed(&self) -> bool {
-        self.broken
+        self.broken || !self.wire.get_ref().is_alive()
     }
 }
 

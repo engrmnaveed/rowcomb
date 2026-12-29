@@ -177,6 +177,253 @@ fn other_frameworks() {
     }
 }
 
+/// A place that only a variable knows is unclear as long as nobody has set it. It is never this computer because of that.
+#[test]
+fn a_host_that_nobody_has_said_is_no_label() {
+    let rails = "default: &default\n  adapter: mysql2\ndevelopment:\n  <<: *default\n  database: orchard_dev\n  host: <%= ENV['DB_HOST'] %>\nproduction:\n  <<: *default\n  database: orchard\n  host: <%= ENV['DB_HOST'] %>\nstaging:\n  <<: *default\n  database: orchard_stage\n  url: <%= ENV['DATABASE_URL'] %>\n";
+    let label = |files: &[(&str, &str)], name: &str| {
+        let r = Orchard::new(files).look(&Ports(vec![]));
+        let found = all(&r).into_iter().find(|d| d.0 == name).unwrap_or_else(|| panic!("{name} isn't in {:?}", all(&r)));
+        found.2
+    };
+    let own = ("config/database.yml", rails);
+    assert_eq!(label(&[own], "orchard"), "none");
+    assert_eq!(label(&[own], "orchard_stage"), "none");
+    assert_eq!(label(&[own], "orchard_dev"), "local");
+    assert_eq!(label(&[own, (".env", "DB_HOST=127.0.0.1\n")], "orchard_dev"), "local");
+    assert_eq!(label(&[own, (".env.production", "DB_HOST=db.orchard.example\n")], "orchard"), "none");
+    let django =
+        "DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': os.environ.get('DB_HOST')}}\n";
+    assert_eq!(label(&[("orchard/settings.py", django)], "orchard"), "none");
+    assert_eq!(label(&[("orchard/settings.py", django), (".env", "DB_HOST=localhost\n")], "orchard"), "local");
+
+    // In other words, and in other frameworks.
+    let django = |host: &str| {
+        format!(
+            "DB_HOST = os.environ.get('DB_HOST', 'localhost')\nDATABASES = {{'default': {{'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard'{host}}}}}\n"
+        )
+    };
+    for (host, want) in [
+        ("", "local"),
+        (", 'HOST': ''", "local"),
+        (", 'HOST': None", "local"),
+        (", 'HOST': DB_HOST", "local"),
+        (", 'HOST': PLACE", "none"),
+        (", 'HOST': places.main()", "none"),
+        (", 'HOST': os.environ['PLACE']", "none"),
+    ] {
+        assert_eq!(label(&[("orchard/settings.py", &django(host))], "orchard"), want, "{host}");
+    }
+    let phoenix =
+        |place: &str| format!("import Config\nconfig :orchard, Orchard.Repo, {place}, database: \"orchard\", pool: \"localhost\"\n");
+    for place in [
+        "url: System.get_env(\"PLACE\")",
+        "hostname: System.get_env(\"PLACE\")",
+        "hostname: System.fetch_env!(\"PLACE\")",
+        "url: System.get_env(\"PLACE\") || raise \"localhost is missing\"",
+    ] {
+        assert_eq!(label(&[("config/runtime.exs", &phoenix(place))], "orchard"), "none", "{place}");
+    }
+    assert_eq!(label(&[("config/dev.exs", &phoenix("hostname: System.get_env(\"PLACE\") || \"localhost\""))], "orchard"), "local");
+    assert_eq!(label(&[("config/dev.exs", &phoenix("hostname: System.get_env(\"PLACE\", \"localhost\")"))], "orchard"), "local");
+    // As `rails new` writes it: the comment says that a variable decides, and nothing else does.
+    let new = "default: &default\n  adapter: postgresql\ndevelopment:\n  <<: *default\n  database: orchard_development\nproduction:\n  <<: *default\n  database: orchard_production\n  password: <%= ENV['ORCHARD_PASSWORD'] %>\n";
+    assert_eq!(label(&[("config/database.yml", new)], "orchard_production"), "none");
+    assert_eq!(label(&[("config/database.yml", new)], "orchard_development"), "local");
+}
+
+/// A file says itself which kind of database it holds, whatever it is called and whatever a setting takes it for.
+#[test]
+fn files_of_duckdb_are_told_apart() {
+    let o = Orchard::new(&[
+        (".env", "DATABASE_PATH=data/farm.db\nWAREHOUSE=duckdb:///data/later.duckdb\n"),
+        ("config/config.yaml", "database:\n  type: duckdb\n  path: data/orchard.duckdb\n"),
+    ]);
+    let duckdb = [&[7; 8], b"DUCK".as_slice(), &[0; 200]].concat();
+    std::fs::create_dir_all(o.0.path().join("data")).unwrap();
+    for name in ["farm.db", "orchard.duckdb"] {
+        std::fs::write(o.0.path().join("data").join(name), &duckdb).unwrap();
+    }
+    std::fs::write(o.0.path().join("data/notes.duckdb"), "no database, only a text with this name").unwrap();
+    let r = o.look(&Ports(vec![]));
+    let mut found: Vec<_> = r.databases.iter().map(|d| (d.name.as_str(), d.address.kind.word(), d.label.is_some())).collect();
+    found.sort();
+    assert_eq!(found, [("farm.db", "duckdb", true), ("later.duckdb", "duckdb", true), ("orchard.duckdb", "duckdb", true)]);
+}
+
+/// Windows lets nobody read a file that DuckDB writes to. It is still a database, and still found.
+#[cfg(windows)]
+#[test]
+fn a_file_that_somebody_else_holds_is_found_by_its_name() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let o = Orchard::new(&[("orchard.duckdb", "held"), ("notes.db", "held")]);
+    let hold = |name: &str| std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(o.0.path().join(name)).unwrap();
+    let held = (hold("orchard.duckdb"), hold("notes.db"));
+    let r = o.look(&Ports(vec![]));
+    assert_eq!(r.databases.iter().map(|d| (d.name.as_str(), d.address.kind.word())).collect::<Vec<_>>(), [("orchard.duckdb", "duckdb")]);
+    drop(held);
+    assert!(o.look(&Ports(vec![])).databases.is_empty(), "now it can be seen that it is only a text");
+}
+
+/// Files that end in the middle, or that somebody has made to be slow.
+#[test]
+fn odd_files_are_read_to_their_end() {
+    for text in [
+        "const url = process.env.DATABASE_URL || 'postgres://localhost/orchard",
+        "const url = `postgres://${process.env.DB_HOST}/orchard",
+        "{ type: 'postgres', host: 'localhost', database: 'orchard",
+    ] {
+        Orchard::new(&[("src/config.ts", text)]).look(&Ports(vec![]));
+    }
+    let begin = std::time::Instant::now();
+    let (engines, quotes, stars) =
+        ("{".to_string() + &"ENGINE ".repeat(100_000), "\"/*".repeat(100_000), "/* a */\n".repeat(20_000) + &"x".repeat(700_000));
+    Orchard::new(&[("orchard/settings.py", &engines), ("src/config.ts", &quotes), ("src/database.ts", &stars)]).look(&Ports(vec![]));
+    assert!(begin.elapsed().as_secs() < 10, "{:?}", begin.elapsed());
+}
+
+/// Settings that a project has given a shape of its own, and what looks like some and is none.
+#[test]
+fn settings_of_no_tool_in_particular() {
+    type Found = [(&'static str, &'static str, &'static str)];
+    let local: &Found = &[("orchard", "postgresql://localhost:5432/orchard", "local")];
+    let mysql: &Found = &[("orchard", "mysql://localhost:3306/orchard", "local")];
+    let cases: &[(&str, &str, &Found)] = &[
+        (
+            "wp-config.php",
+            "<?php\ndefine( 'DB_NAME', 'orchard' );\n/** login */\ndefine( \"DB_USER\", 'ann' );\ndefine( 'DB_PASSWORD', 's3cret' );\ndefine( 'DB_HOST', 'localhost' );\n",
+            mysql,
+        ),
+        (
+            "site/wp-config.php",
+            "define('DB_NAME', getenv('NOT_SET') ?: 'orchard');\ndefine('DB_HOST', 'db.orchard.example:3307');\n",
+            &[("orchard", "mysql://db.orchard.example:3307/orchard", "none")],
+        ),
+        ("wp-config.php", "define( 'DB_NAME', 'database_name_here' );\ndefine( 'DB_HOST', 'localhost' );\n", &[]),
+        (
+            "supabase/config.toml",
+            "project_id = \"orchard\"\n[api]\nport = 54321\n[db]\nport = 54399\nshadow_port = 54320\n",
+            &[("postgres", "postgresql://127.0.0.1:54399/postgres", "local")],
+        ),
+        (
+            "config.toml",
+            "# host = \"no.example\"\n[server]\nhost = \"0.0.0.0\"\nport = 9000\n[db]\nhost = \"localhost\" # here\nport = 5432\nuser = \"ann\"\npassword = \"s3cret\"\ndatabase = \"orchard\"\n",
+            local,
+        ),
+        (
+            "custom/conf/app.ini",
+            "[database]\nDB_TYPE = mysql\nHOST = localhost:3306\nNAME = orchard\nUSER = ann\nPASSWD = `s3cret`\n[mailer]\nHOST = mail.example\n",
+            mysql,
+        ),
+        (
+            "config.production.json",
+            r#"{"url": "https://orchard.example", "database": {"client": "mysql2", "connection": {"host": "db.orchard.example", "user": "ann", "password": "s3cret", "database": "orchard"}}}"#,
+            &[("orchard", "mysql://db.orchard.example:3306/orchard", "none")],
+        ),
+        (
+            "config.development.json",
+            r#"{"database": {"client": "sqlite3", "connection": {"filename": "content/data/orchard.db"}}}"#,
+            &[("orchard.db", "content/data/orchard.db", "local")],
+        ),
+        (
+            "config/development.yaml",
+            "database:\n  uri: '{{ get_env(name=\"NOT_SET\", default=\"postgres://ann:s3cret@localhost:5432/orchard\") }}'\n  connect_timeout: 500\n",
+            local,
+        ),
+        (
+            "config/default.json",
+            r#"{"db": {"host": "localhost", "port": 5432, "name": "orchard"}, "mail": {"host": "mail.example", "name": "x"}}"#,
+            local,
+        ),
+        (
+            "src/data-source.ts",
+            "// host: 'no.example'\nexport const AppDataSource = new DataSource({\n  type: 'postgres',\n  host: process.env.DB_HOST || 'localhost',\n  port: 5432,\n  username: 'ann',\n  database: 'orchard',\n});\n",
+            local,
+        ),
+        (
+            "app/config.py",
+            "import os\nclass Settings(BaseSettings):\n    app_name: str = 'orchard'\n    database_url: str = \"postgresql+asyncpg://ann:s3cret@localhost:5432/orchard\"\n",
+            local,
+        ),
+        (
+            "app.py",
+            "app = Flask(__name__)\napp.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(\n    'NOT_SET', 'postgresql://localhost/orchard')\n",
+            local,
+        ),
+        ("config/database.go", "dsn := \"host=localhost user=ann password=s3cret dbname=orchard port=5432 sslmode=disable\"\n", local),
+        ("db.go", "db, err := sql.Open(\"mysql\", \"ann:s3cret@tcp(localhost:3306)/orchard?parseTime=true\")\n", mysql),
+        (
+            "src/db.js",
+            "const url = process.env.MONGO_URL ?? 'mongodb://localhost:27017/orchard';\nmongoose.connect(url);\n",
+            &[("orchard", "mongodb://localhost:27017/orchard", "local")],
+        ),
+        ("config/global_settings.yml", "db_host: localhost\ndb_name: orchard\ndb_port: 5432\nsmtp_host: mail.example\n", local),
+        ("config/global.yml", "redis_host: localhost\nredis_port: 6379\n", &[("redis", "redis://localhost:6379", "local")]),
+        (
+            ".env",
+            "EXAMPLES_DB=orchard\nEXAMPLES_HOST=localhost\nEXAMPLES_USER=ann\nEXAMPLES_PORT=5432\nMAIL_HOST=mail.example\nMAIL_USER=ann\n",
+            local,
+        ),
+        (
+            "docker/orchard.hjson",
+            "{\n  # its database\n  database: {\n    connection: \"postgres://ann:s3cret@localhost:5432/orchard\"\n  }\n}\n",
+            local,
+        ),
+        (
+            "crates/utils/src/settings/structs.rs",
+            "/// Such as `postgresql:///x`\npub struct Settings {\n  #[default(\"postgres://ann:s3cret@localhost:5432/orchard\")]\n  connection: String,\n}\n",
+            local,
+        ),
+        (
+            "sentry/sentry.conf.py",
+            "DATABASES = {\n    'default': {\n        'ENGINE': 'sentry.db.postgres',\n        'NAME': 'orchard',\n        'HOST': 'localhost',\n        'PORT': '',\n    }\n}\n",
+            local,
+        ),
+        (
+            "config/database.sqlite.yml",
+            "default: &default\n  adapter: sqlite3\ndevelopment:\n  primary:\n    <<: *default\n    database: storage/orchard.sqlite3\n",
+            &[("orchard.sqlite3", "storage/orchard.sqlite3", "local")],
+        ),
+        (
+            "docker-compose.yml",
+            "x-all: &all\n  image: $OWN\n  environment:\n    CLICKHOUSE_HOST: clickhouse\nservices:\n  api:\n    <<: *all\n",
+            &[("clickhouse", "clickhouse://clickhouse:8123", "none")],
+        ),
+        // None of these is where a database is.
+        ("internal/config/options_test.go", "url := \"postgres://localhost/orchard\"\n", &[]),
+        ("docker/etc/templates/app.ini", "[database]\nDB_TYPE = $DB_TYPE\nHOST = $DB_HOST\nNAME = $DB_NAME\nUSER = $DB_USER\n", &[]),
+        ("src/lib/cache/deep/redis.php", "$url = 'redis://localhost:6379';\n", &[]),
+        ("src/config.php", "/**\n * Such as 'redis://localhost:6379'\n */\nreturn [];\n", &[]),
+        ("src/db.py", "\"\"\"Use 'postgresql://localhost/orchard'\"\"\"\nurl = f\"redis://{HOST}:{PORT}/0\"\n", &[]),
+        (
+            "src/config/schema/database.ts",
+            "export const schema = { client: { type: 'string', enum: ['sqlite3', 'mysql2'] }, connection: { filename: { type: 'string' }, host: { type: 'string' }, database: { type: 'string' } } };\n",
+            &[],
+        ),
+        (
+            "src/config.ts",
+            "throw new Error('Set it to postgres://user:password@host:5432/database');\nconst built = `postgres://${user}@${host}/x`;\n",
+            &[],
+        ),
+        ("tests/config.py", "URL = 'postgresql://localhost/orchard'\n", &[]),
+        ("config.example.toml", "[db]\nhost = \"localhost\"\ndatabase = \"orchard\"\ntype = \"postgres\"\n", &[]),
+        ("src/config.json", r#"{"server": {"host": "localhost", "name": "web"}, "theme": {"type": "dark", "name": "x"}}"#, &[]),
+        ("lib/helper.js", "const url = 'postgres://localhost/orchard';\n", &[]),
+    ];
+    for (file, text, found) in cases {
+        let r = Orchard::new(&[(file, text)]).look(&Ports(vec![]));
+        let found: Vec<_> = found.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), *c)).collect();
+        assert_eq!(all(&r), found, "{file}: {text}");
+    }
+    // A variable that is set counts more than what stands behind it in the code, and isn't a second database.
+    let both = [
+        (".env", "DATABASE_URL=postgres://localhost/orchard\n"),
+        ("app/config.py", "database_url: str = 'postgresql://localhost/other'\n"),
+        ("src/db.ts", "connect(process.env.DATABASE_URL || 'postgres://localhost/other')\n"),
+    ];
+    assert_eq!(all(&Orchard::new(&both).look(&Ports(vec![]))), want(local));
+}
+
 #[test]
 fn django_settings_with_several_databases() {
     let text = "LITE = {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'lite.db'}

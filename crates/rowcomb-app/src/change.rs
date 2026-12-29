@@ -12,7 +12,7 @@ use rowcomb_memory::{Kind, What};
 use rowcomb_reach::Database;
 use serde_json::{Value, json};
 
-fn plural(n: u64) -> String {
+pub(crate) fn plural(n: u64) -> String {
     format!("{n} row{}", if n == 1 { "" } else { "s" })
 }
 

@@ -9,6 +9,7 @@ use crate::{
 use rowcomb_drivers::{
     Driver, Object, Refused, Rows, Table, Way, Window,
     clickhouse::ClickHouse,
+    duck::Duck,
     mongo::{Candidate, Failure, Mongo},
     mysql::Mysql,
     names,
@@ -82,7 +83,7 @@ pub(crate) fn too_much(d: &Database) -> String {
 }
 
 fn part(o: &Object) -> Value {
-    json!({"kind": o.kind, "name": o.short(), "sql": o.sql})
+    json!({"kind": o.kind, "name": o.own_name(), "sql": o.sql})
 }
 
 impl App {
@@ -138,6 +139,11 @@ impl App {
         if let (Kind::Sqlite, At::File(file)) = (d.address.kind, &d.address.at) {
             // An agent may have deleted the file. With a checkpoint it can be put back.
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
+            return Ok(Line { db: Box::new(db), _tunnel: None });
+        }
+        if let (Kind::DuckDb, At::File(file)) = (d.address.kind, &d.address.at) {
+            let program = self.needs_duckdb(&d.name)?;
+            let db = Duck::connect(&program, &way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
         if !OPENED.contains(&d.address.kind) {
@@ -307,11 +313,13 @@ impl App {
         db.describe(&mut all)?;
         let mut parts = if table.is_some() { db.parts(&all[0])? } else { vec![] };
         parts.retain(|o| !["owner", "sequence owner"].contains(&o.kind.as_str()));
+        let choices = if table.is_some() { db.choices(&all[0])? } else { vec![] };
         drop(db);
         let one = |t: &Table| json!({"name": t.shown(), "schema": t.schema, "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
         let mut json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
         if table.is_some() {
             json["tables"][0]["parts"] = parts.iter().map(part).collect();
+            json["tables"][0]["choices"] = choices.into_iter().map(|(c, all)| (c, json!(all))).collect::<serde_json::Map<_, _>>().into();
             json["tables"][0]["pointed_at"] =
                 here.iter().map(|(from, l)| json!({"from": from, "columns": l.columns, "to_columns": l.to_columns})).collect();
         }

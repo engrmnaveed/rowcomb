@@ -1,6 +1,6 @@
 # The brand
 
-*December 27, 2026. For everybody who writes about Rowcomb, draws it, or builds something that carries its name. All files are in [brand](brand).*
+*December 30, 2026. For everybody who writes about Rowcomb, draws it, or builds something that carries its name. All files are in [brand](brand).*
 
 ![The logo on white, ink, slate and honey, and the name alone](brand/sheet-logos.png)
 
@@ -12,24 +12,27 @@ Say this once, where there is room for it. The rest of the text is about databas
 
 ## What it stands for
 
-**You can always see what changed, and go back.** People let agents work on their data when they can check the result. Rowcomb is the check.
+**Your databases, in one light application, and you can always see what changed and go back.** Rowcomb does what people open a database client for. The memory is what others lack.
 
-- **It remembers.** Every view knows the checkpoint
+- **It is a whole application.** Look, ask, change, compare, bring in and save
 - **It is light.** One small program, a local page, no account
+- **It remembers.** Every view knows the checkpoint
 - **It is honest.** It says what it can't do, as plainly as what it can
 
-**It speaks to** developers who work with coding agents every day, on projects with a database of their own. They don't need to be convinced that a dropped table is bad, and they distrust big words.
+**It speaks to** developers with a database in their project, and first of all to those who work with coding agents every day. They distrust big words. Work with agents is a chapter of its own, and never the first line: whoever has no agent should see at once that this is for them as well.
 
 ## Words
 
 | | |
 |---|---|
-| **Tagline** | See what changed in your database, and roll it back. |
-| **One sentence** | Rowcomb is a light database application that remembers what changed, and helps to keep coding agents away from the wrong database. |
+| **Tagline** | Your databases, in one light application. It remembers what changed. |
+| **For the memory alone** | See what changed in your database, and roll it back. |
+| **One sentence** | Rowcomb is a light database application: look, ask, change, compare, and roll back what shouldn't have changed. |
+| **About agents** | It helps to keep coding agents away from the wrong database. |
 | **Description of the repository** | A light database application that remembers what changed |
 
 - **"Helps to" stays.** The guard follows ordinary commands and can be passed, so "keeps them away" promises too much
-- **Rolling back works for local and development databases only.** Wherever there is text below the tagline, it says so
+- **Rolling back works for local and development databases only.** Where there is room for more than the tagline, say so
 - **Blocked** is a command, and **refused** is a request to see rows. One word for one thing
 
 **How it sounds:** short, plain English with British spelling. Say what something does, then what it doesn't. Numbers only when they were [measured](measurements.md). No "powerful", "seamless" or "AI-powered", and no exclamation marks. A sentence to measure others by: "It is a seat belt, not a wall."

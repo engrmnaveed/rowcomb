@@ -3,7 +3,10 @@
 use crate::Result;
 use serde::de::{Deserializer as _, MapAccess, Visitor};
 use serde_json::value::RawValue;
-use std::io::{BufRead, Read, Write};
+use std::{
+    collections::HashMap,
+    io::{BufRead, Read, Write},
+};
 
 /// A row, with NULL as `None`.
 pub type Row = Vec<Option<String>>;
@@ -144,12 +147,14 @@ impl<R: BufRead> Csv<R> {
 pub struct Json<R> {
     from: R,
     pub object: u64,
+    /// Whether a list has begun and not ended yet.
+    list: bool,
 }
 /// One object, with each value as it stands in the file, so that no number is rounded.
 pub type Fields = Vec<(String, Box<RawValue>)>;
 impl<R: BufRead> Json<R> {
     pub fn new(from: R) -> Json<R> {
-        Json { from, object: 0 }
+        Json { from, object: 0, list: false }
     }
     /// The bytes of the next object. It only looks for its end, and serde checks what is in it.
     fn cut(&mut self) -> Result<Option<Vec<u8>>> {
@@ -157,7 +162,11 @@ impl<R: BufRead> Json<R> {
         loop {
             let some = self.from.fill_buf().map_err(|e| e.to_string())?;
             if some.is_empty() {
-                return if deep == 0 { Ok(None) } else { Err(format!("Object {} never ends", self.object + 1)) };
+                return match deep {
+                    0 if self.list => Err(format!("The list breaks off behind object {}, so this file isn't whole", self.object)),
+                    0 => Ok(None),
+                    _ => Err(format!("Object {} never ends", self.object + 1)),
+                };
             }
             let mut used = 0;
             for b in some {
@@ -168,7 +177,8 @@ impl<R: BufRead> Json<R> {
                             deep = 1;
                             out.push(*b);
                         }
-                        b'[' | b']' | b',' => {}
+                        b'[' | b']' => self.list = *b == b'[',
+                        b',' => {}
                         b if b.is_ascii_whitespace() || [0xef, 0xbb, 0xbf].contains(b) => {}
                         _ => return Err("This isn't a list of JSON objects, nor one in each line".into()),
                     }
@@ -204,11 +214,16 @@ impl<R: BufRead> Json<R> {
                 f.write_str("an object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut all: A) -> std::result::Result<Fields, A::Error> {
-                let mut out: Fields = vec![];
+                let (mut out, mut places): (Fields, HashMap<String, usize>) = (vec![], HashMap::new());
                 while let Some((k, v)) = all.next_entry::<String, Box<RawValue>>()? {
                     // The last one counts, as everywhere.
-                    out.retain(|o| o.0 != k);
-                    out.push((k, v));
+                    match places.get(&k) {
+                        Some(i) => out[*i].1 = v,
+                        None => {
+                            places.insert(k.clone(), out.len());
+                            out.push((k, v));
+                        }
+                    }
                 }
                 Ok(out)
             }
@@ -220,14 +235,15 @@ impl<R: BufRead> Json<R> {
     }
 }
 /// A JSON value as a database takes it: a text without its quotes, and everything else as it stands.
-pub fn plain(v: &RawValue) -> Option<String> {
+pub fn plain(v: &RawValue) -> Result<Option<String>> {
     let t = v.get().trim();
     if t == "null" {
-        None
+        Ok(None)
     } else if t.starts_with('"') {
-        serde_json::from_str(t).ok()
+        // Half of a letter, such as `\ud83c` alone, is no text.
+        serde_json::from_str(t).map(Some).map_err(|e| format!("The text {} can't be read: {e}", t.chars().take(40).collect::<String>()))
     } else {
-        Some(t.to_string())
+        Ok(Some(t.to_string()))
     }
 }
 
@@ -276,6 +292,27 @@ mod tests {
     }
 
     #[test]
+    fn what_is_broken_off_is_no_whole() {
+        let read = |t: &str| {
+            let mut j = Json::new(t.as_bytes());
+            let mut n = 0;
+            loop {
+                match j.fields() {
+                    Ok(Some(f)) => f.iter().try_for_each(|f| plain(&f.1).map(drop)).map(|()| n += 1)?,
+                    Ok(None) => return Ok(n),
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        assert_eq!(read("[{\"a\": 1}, {\"a\": 2}]"), Ok(2));
+        assert_eq!(read("{\"a\": 1}\n{\"a\": 2}\n"), Ok(2));
+        assert!(read("[{\"a\": 1},").unwrap_err().contains("breaks off"));
+        assert!(read("[{\"a\": 1}, {\"a\"").unwrap_err().contains("never ends"));
+        assert!(read("[{\"a\": \"cut \\ud83c\"}]").unwrap_err().contains("can't be read"));
+        assert_eq!(read("[{\"a\": \"whole \\ud83c\\udf4e\"}]"), Ok(1));
+    }
+
+    #[test]
     fn csv_is_read_with_all_its_ways() {
         assert_eq!(csv("a,b\r\n1,\"x, \"\"y\"\"\"\r\n").unwrap(), [[s("a"), s("b")], [s("1"), s("x, \"y\"")]]);
         assert_eq!(
@@ -312,7 +349,7 @@ mod tests {
             let mut j = Json::new(std::io::BufReader::with_capacity(1, t.as_bytes()));
             let mut all = vec![];
             while let Some(o) = j.fields().unwrap() {
-                all.push(o.iter().map(|(k, v)| (k.clone(), plain(v))).collect::<Vec<_>>());
+                all.push(o.iter().map(|(k, v)| (k.clone(), plain(v).unwrap())).collect::<Vec<_>>());
             }
             assert_eq!(
                 all,

@@ -16,7 +16,7 @@ use crate::{
 use rowcomb_reach::{
     Reach,
     address::{Address, At, Kind},
-    project::{is_sqlite, is_worth_a_look, top_of},
+    project::{is_worth_a_look, kind_of, top_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -24,6 +24,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+/// Words with which a command asks for production or staging.
+#[derive(Clone, Debug)]
+pub struct Asks {
+    word: String,
+    /// It is only a variable such as `NODE_ENV`, and many tools don't care about that.
+    only_around: bool,
+}
 
 /// What a command says about the database it works on.
 #[derive(Clone, Debug)]
@@ -33,7 +41,7 @@ pub enum Aim {
     /// Single options of a database's own program. The host may be missing.
     Parts { kind: Kind, host: Option<String>, port: Option<String>, database: String },
     /// The settings that a tool reads. The file is named by the command, if at all.
-    Tool { tool: &'static str, file: Option<String>, stage: Option<String> },
+    Tool { tool: &'static str, file: Option<String>, stage: Option<String>, asks: Option<Asks> },
     /// Files and folders that go away or are overwritten. They can hold `*` and `?`.
     Files(Vec<PathBuf>),
     /// The volumes of the project's own containers.
@@ -51,6 +59,8 @@ pub enum Aim {
 /// The surroundings of a command, as far as the commands before it have changed them.
 #[derive(Clone, Debug, Default)]
 struct Around {
+    /// The service of the project's compose files that the container belongs to.
+    service: Option<String>,
     dir: PathBuf,
     /// Where it was before, for `cd -`, and what `pushd` has put aside.
     before: Option<PathBuf>,
@@ -119,8 +129,8 @@ const MOST_DEEP: usize = 6;
 const MOST_BYTES: u64 = 2 << 20;
 
 pub fn hits(command: &str, dir: &Path, own: &Own, outside: &Vars) -> Found {
-    let settings = plain_text(&plain_path(&own.settings));
-    let mut w = Walk { found: Found::default(), own, settings, outside, names_us: false };
+    let kept = [&own.settings, &own.state].map(|f| plain_text(&plain_path(f)));
+    let mut w = Walk { found: Found::default(), own, kept, outside, names_us: false };
     let mut around = Around { dir: dir.to_path_buf(), ..Around::default() };
     w.run(split(command), None, &mut around, 0);
     w.found
@@ -131,8 +141,8 @@ struct Walk<'a> {
     /// A command before this one was about Rowcomb, as in `curl …/rowcomb | sh`.
     names_us: bool,
     own: &'a Own,
-    /// The folder with the user's settings in its real spelling. Asking the disk for it once is enough.
-    settings: String,
+    /// The folders that are Rowcomb's own in their real spelling. Asking the disk for it once is enough.
+    kept: [String; 2],
     /// What the shell has set where the command will run.
     outside: &'a Vars,
 }
@@ -383,7 +393,7 @@ impl Walk<'_> {
         // Most of what is deleted has nothing to do with a database, and then nobody has to wait for a look at the project.
         let may_matter = |p: &PathBuf| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            name.contains(['*', '?']) || p.is_dir() && is_worth_a_look(&name) || is_sqlite(p)
+            name.contains(['*', '?']) || p.is_dir() && is_worth_a_look(&name) || kind_of(p).is_some()
         };
         let all: Vec<PathBuf> = all.into_iter().filter(may_matter).collect();
         if !all.is_empty() {
@@ -549,7 +559,8 @@ impl Walk<'_> {
             let set = c.set.iter().map(|(_, v)| self.word(v, around));
             let mut text: Vec<String> = words.iter().cloned().chain(set).collect();
             text.extend(input.clone());
-            self.hit(what, Aim::Mentions(text.join(" ")), around);
+            let text = text.iter().map(|t| sql::without_what_it_reads(t)).collect::<Vec<_>>().join(" ");
+            self.hit(what, Aim::Mentions(text), around);
         }
     }
 
@@ -667,7 +678,14 @@ impl Walk<'_> {
             "nice" | "ionice" | "stdbuf" => return go(self, skip_options(&rest, &["-n", "-c", "-o", "-e", "-i"]), around),
             "timeout" | "gtimeout" => return go(self, skip_options(&rest, &["-s", "-k"]).into_iter().skip(1).collect(), around),
             "xargs" => return go(self, skip_options(&rest, &["-n", "-I", "-P", "-L", "-d", "-a", "-E", "-s"]), around),
-            "script" => return go(self, skip_options(&rest, &["-c"]).into_iter().skip(1).collect(), around),
+            "script" => {
+                // `script -qec "rowcomb page" /dev/null` on Linux, and `script -q /dev/null rowcomb page` elsewhere.
+                let is_code = |w: &String| w == "--command" || w.starts_with('-') && !w.starts_with("--") && w.ends_with('c');
+                if let Some(code) = rest.iter().position(is_code).and_then(|i| rest.get(i + 1)) {
+                    return self.script(&format!("script -q /dev/null {code}"), input, around, deep);
+                }
+                return go(self, skip_options(&rest, &[]).into_iter().skip(1).collect(), around);
+            }
             "env" | "cross-env" | "cross-env-shell" => {
                 let mut rest = skip_options(&rest, &["-u", "-C", "--unset", "--chdir"]);
                 while !rest.is_empty() && self.take_settings(&rest[0], around) {
@@ -1242,6 +1260,7 @@ impl Walk<'_> {
                     return;
                 }
                 let which = inner.remove(0);
+                around.service = (compose && !open).then_some(which.clone());
                 around.container = (!open).then_some(if compose { format!("service {which}") } else { which });
                 if let Some(e) = o.value(&["--entrypoint"]) {
                     inner.insert(0, e);
@@ -1287,7 +1306,7 @@ impl Walk<'_> {
                 (_, Some(host)) => Aim::Parts { kind: Kind::Unknown, host: Some(host), port: None, database: String::new() },
                 _ if let Some(name) = variable => Aim::Named(name),
                 // Its client reads the project's own settings.
-                _ if text.contains("prisma") => Aim::Tool { tool: "prisma", file: None, stage: None },
+                _ if text.contains("prisma") => Aim::Tool { tool: "prisma", file: None, stage: None, asks: self.asks(&[], around) },
                 _ => Aim::Nothing("It is code, and what it connects to can't be seen.".into()),
             };
             self.hit(what, aim, around);
@@ -1313,7 +1332,7 @@ impl Walk<'_> {
         if let Some(code) = code.or_else(|| input.clone().filter(|_| !tool.is_empty() && listens)) {
             let unseen = || sql::begins_unseen(&code).then(|| CANT_SEE.to_string());
             if let Some(what) = in_code(&code, true).or_else(|| sql::destroys(&code)).or_else(unseen) {
-                let aim = Aim::Tool { tool, file: None, stage: self.stage(tool, rest, around) };
+                let aim = Aim::Tool { tool, file: None, stage: self.stage(tool, rest, around), asks: self.asks(rest, around) };
                 self.hit(what, aim, around);
             }
             return;
@@ -1356,9 +1375,10 @@ impl Walk<'_> {
             };
             let unseen = || sql::begins_unseen(&text).then(|| CANT_SEE.to_string());
             if let Some(what) = sql::destroys(&text).or_else(unseen) {
-                let aim = o
-                    .value(&["--url"])
-                    .map_or(Aim::Tool { tool: "prisma", file: o.value(&["--schema", "--config"]), stage: None }, Aim::Address);
+                let aim = o.value(&["--url"]).map_or(
+                    Aim::Tool { tool: "prisma", file: o.value(&["--schema", "--config"]), stage: None, asks: self.asks(rest, around) },
+                    Aim::Address,
+                );
                 self.hit(what, aim, around);
             }
             return;
@@ -1387,7 +1407,7 @@ impl Walk<'_> {
                 None if r.tool == "supabase" && o.has(&["--linked"]) => {
                     Aim::Hidden("It works on the linked project, which is on another computer.".into())
                 }
-                None => Aim::Tool { tool: r.tool, file, stage: self.stage(r.tool, rest, around) },
+                None => Aim::Tool { tool: r.tool, file, stage: self.stage(r.tool, rest, around), asks: self.asks(rest, around) },
             };
             self.hit(r.what, aim, around);
         }
@@ -1399,7 +1419,7 @@ impl Walk<'_> {
                 let aim = if far {
                     Aim::Hidden("It works on another computer.".into())
                 } else {
-                    Aim::Tool { tool: "wordpress", file: None, stage: None }
+                    Aim::Tool { tool: "wordpress", file: None, stage: None, asks: self.asks(rest, around) }
                 };
                 self.hit(what, aim, around);
             }
@@ -1449,6 +1469,34 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether the command asks for production or staging in any way that a tool could understand, also one whose settings Rowcomb doesn't read.
+    fn asks(&self, rest: &[String], around: &Around) -> Option<Asks> {
+        const FAR: [&str; 5] = ["production", "prod", "staging", "preprod", "uat"];
+        // `--env=production`, `-Pprod`, `conf/flyway.prod.conf`, but not a line of code.
+        let plain = |w: &&String| w.chars().all(|c| c.is_alphanumeric() || "-_./=:,@".contains(c));
+        let says = |w: &String| {
+            let w = w.strip_prefix("-P").unwrap_or(w).to_lowercase();
+            w.split(|c: char| !c.is_alphanumeric()).any(|p| FAR.contains(&p))
+        };
+        if let Some(word) = rest.iter().filter(plain).find(|w| says(w)) {
+            return Some(Asks { word: word.clone(), only_around: false });
+        }
+        let names = [
+            "NODE_ENV",
+            "APP_ENV",
+            "FLASK_ENV",
+            "DJANGO_ENV",
+            "RAILS_ENV",
+            "SPRING_PROFILES_ACTIVE",
+            "ENVIRONMENT",
+            "DEPLOY_ENV",
+            "STAGE",
+            "ENV",
+        ];
+        let set = names.iter().find_map(|n| self.set(n, around).filter(says).map(|v| format!("{n}={v}")));
+        set.map(|word| Asks { word, only_around: true })
+    }
+
     /// Which part of a tool's settings the command chooses: `production`, `test` and so on.
     fn stage(&self, tool: &str, rest: &[String], around: &Around) -> Option<String> {
         let o = Options::plain(rest, &["--env", "-e", "--settings", "--environment"]);
@@ -1478,11 +1526,18 @@ impl Walk<'_> {
         let name = c.words.iter().map(|w| plain_name(w)).position(|w| w == "rowcomb" || w == "rwc");
         if let Some(i) = name {
             let verb = c.words.get(i + 1).map_or("", |s| s);
-            let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production");
-            if ["label", "allow-rows", "rollback", "forget", "change", "bring", "connect", "disconnect", "trust"].contains(&verb)
+            let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production")
+                || verb == "addon" && c.words.get(i + 2).is_none_or(|w| !["add", "remove"].contains(&w.as_str()));
+            if ["label", "allow-rows", "rollback", "forget", "change", "bring", "make-like", "connect", "disconnect", "trust", "addon"]
+                .contains(&verb)
                 && !stricter
             {
                 self.found.own = Some(format!("only the user may run rowcomb {verb}."));
+            }
+            // Behind these, Rowcomb takes an agent for a person in front of a terminal, and opens a page that may do more.
+            let posing = c.words[..i].iter().any(|w| ["script", "unbuffer", "spawn"].contains(&plain_name(w).as_str()));
+            if posing && ["", "page"].contains(&verb) {
+                self.found.own = Some("only the user may open Rowcomb's page as a person. For an agent, it is: rowcomb page --link".into());
             }
             let moved = |k: &str| {
                 k.starts_with("ROWCOMB_") || ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"].contains(&k)
@@ -1497,32 +1552,48 @@ impl Walk<'_> {
                 Some("this command would remove Rowcomb or its plugin, and with them this guard. Only the user may do that.".into());
         }
         // Reading them is harmless, and `rowcomb list` shows what they say.
-        let looks = c.words.first().is_some_and(|w| {
-            ["ls", "cat", "less", "head", "tail", "stat", "file", "test", "[", "echo", "cd", "wc", "grep", "rg"]
-                .contains(&plain_name(w).as_str())
-        });
+        let program = c.words.first().map_or(String::new(), |w| plain_name(w));
+        let finds = program == "find";
+        let deletes = c.words.iter().any(|w| ["-delete", "-exec", "-execdir", "-ok"].contains(&w.as_str()));
+        let looks = finds && !deletes
+            || ["ls", "cat", "less", "head", "tail", "stat", "file", "test", "[", "echo", "cd", "wc", "grep", "rg", "du", "jq"]
+                .contains(&program.as_str());
         // Asking the disk about every word of a long script would take too long. Most of them are no path.
         let here = plain_text(&around.dir);
-        let close = self.settings.starts_with(&here) || plain_text(&self.own.settings).starts_with(&here);
+        let folders = [&self.own.settings, &self.own.state];
+        let close = self.kept.iter().any(|f| f.starts_with(&here)) || folders.iter().any(|f| plain_text(f).starts_with(&here));
         let near = |w: &str| {
             if !close && !w.contains(['/', '\\', '~', '$']) {
                 return false;
             }
             let path = self.path(w.split_once('=').map_or(w, |p| p.1), around);
-            is_inside_of(&path, &self.settings)
+            self.kept.iter().any(|f| is_inside_of(&path, f))
                 || path.components().count() > 1
-                    && self.own.settings.starts_with(&path)
-                    && c.words.first().is_some_and(|p| ["rm", "mv", "shred"].contains(&plain_name(p).as_str()))
+                    && folders.iter().any(|f| f.starts_with(&path))
+                    && ["rm", "mv", "shred"].contains(&program.as_str())
         };
         let written = c.output_files.iter().any(|w| near(w));
         // A program can bring the path in its own text, as `python -c` does.
-        let settings = plain_text(&self.own.settings);
+        let [settings, state] = folders.map(|f| plain_text(f));
+        let runs_code = ["python", "node", "deno", "bun", "ruby", "perl", "php", "osascript", "pwsh", "powershell"];
+        let runs_code =
+            runs_code.iter().any(|p| program.strip_prefix(p).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.')));
+        // The name of the folder and not only the beginning of another one. Elsewhere, it is a text about it, as in a message for Git.
+        let holds = |w: &str, n: &str| {
+            w.match_indices(n)
+                .any(|(i, _)| w[i + n.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric() && !['-', '_', '.'].contains(&c)))
+        };
         let names = |w: &str| {
             let w = plain_text(Path::new(w));
             ["rowcomb/labels.json", "rowcomb/connections.json", settings.as_str()].iter().any(|n| w.contains(n))
+                || runs_code && [".local/state/rowcomb", state.as_str()].iter().any(|n| holds(&w, n))
         };
-        if written || !looks && c.words.iter().skip(1).any(|w| near(w) || names(w)) {
-            self.found.own = Some("this command works on the folder where Rowcomb keeps what the user has said.".into());
+        // Copying out of them only reads.
+        let words = &c.words[1.min(c.words.len())..];
+        let words = if program == "cp" { &words[words.len().saturating_sub(1)..] } else { words };
+        if written || !looks && words.iter().any(|w| near(w) || names(w)) {
+            self.found.own =
+                Some("this command works on a folder where Rowcomb keeps what the user has said, its checkpoints or its add-ons.".into());
         }
     }
 }

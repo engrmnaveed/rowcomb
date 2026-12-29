@@ -34,6 +34,10 @@ elif [ -n "${NEEDS_DOCKER:-}" ]; then
 else
   echo "Left out, because Node.js isn't installed. GitHub does it."
 fi
+step "Tests with DuckDB"
+# About 20 MB, once. It is the very package that Rowcomb fetches for its users, with the same checksum.
+scripts/duckdb.sh
+cargo test --workspace --locked --no-fail-fast -- --ignored with_duckdb
 step "Tests with real databases"
 # A Docker on Windows may only run Windows containers, and those servers don't come as such.
 if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
@@ -43,6 +47,7 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
     cargo build --release --locked -p rowcomb
     (cd page && npx playwright-core install chromium-headless-shell >/dev/null && node test/whole.mjs)
     (cd page && node test/languages.mjs)
+    (cd page && node test/shapes.mjs)
     # These have no limits of time to keep, so they can run beside each other.
     (cd page && {
       node test/mouse.mjs & mouse=$!
@@ -54,8 +59,11 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
       node test/menus.mjs & menus=$!
       node test/adding.mjs & adding=$!
       node test/bring.mjs & bring=$!
+      node test/forms.mjs & forms=$!
+      node test/compare.mjs & compare=$!
+      node test/addon.mjs & addon=$!
       failed=0
-      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring; do wait "$test" || failed=1; done
+      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring $forms $compare $addon; do wait "$test" || failed=1; done
       exit $failed
     })
   fi

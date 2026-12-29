@@ -241,6 +241,138 @@ fn with_docker_documents_of_mongodb_go_out_and_come_back() {
     }
 }
 
+/// The rows of a table that nobody could tell apart, saved while somebody changes them. Each of them has to be there exactly once.
+fn once_each(name: &str, f: &Farm, table: &str, n: usize, sort: Option<(&str, bool)>, meanwhile: &dyn Fn()) {
+    let path = f.0.path().join("busy.csv");
+    let mut once = Some(meanwhile);
+    let wish = Wish { sort: sort.map(|s| (s.0.to_string(), s.1)), ..Wish::default() };
+    f.app()
+        .save_file(&f.name(), &What::Table(table, wish), &path, true, Who::Person, &mut |_| {
+            if let Some(m) = once.take() {
+                m()
+            }
+        })
+        .unwrap();
+    assert!(once.is_none(), "{name}: nobody wrote meanwhile");
+    let text = fs::read_to_string(&path).unwrap();
+    let ids: std::collections::BTreeSet<&str> = text.lines().skip(1).filter_map(|l| l.split(',').next()).collect();
+    assert_eq!((text.lines().count() - 1, ids.len()), (n, n), "{name}, sorted by {sort:?}");
+}
+
+/// A fault in the middle of a file, after enough rows for several statements.
+fn nothing_after_a_break(name: &str, f: &Farm, count: &dyn Fn() -> String) {
+    let (app, before) = (f.app(), count());
+    let d = app.fresh(&f.name()).unwrap();
+    let mut db = app.open(&d).unwrap();
+    let t = rowcomb_drivers::Keep::tables(&mut *db).unwrap().into_iter().find(|t| t.name == "trees").unwrap();
+    let mut n = 20_000;
+    let id = if t.key == ["_id"] { "_id" } else { "id" };
+    let why = db.bring(&t, &[id.into(), "kind".into()], &mut || {
+        n += 1;
+        if n > 21_300 {
+            Err("The file breaks off".into())
+        } else {
+            Ok(Some(vec![Some(n.to_string()), Some(if id == "_id" { "\"Pear\"" } else { "Pear" }.into())]))
+        }
+    });
+    assert!(why.unwrap_err().contains("breaks off"), "{name}");
+    assert_eq!(count(), before, "{name}: nothing is there");
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_postgresql_loses_and_repeats_nothing() {
+    let c = Container::postgres("orchard_dev", &[]);
+    c.psql(
+        "orchard_dev",
+        "create table loose (id int, kind text); insert into loose select i, 'Apple' from generate_series(1, 30000) i;
+        create view seen as select * from loose; create table trees (id int primary key, kind text); insert into trees values (1, 'Apple');
+        create function skip() returns trigger language plpgsql as 'begin if new.id % 3 = 0 then return null; end if; return new; end';
+        create table picky (id int primary key, kind text); create trigger skips before insert on picky for each row execute function skip();
+        create schema app; create table app.fresh (id int); alter database orchard_dev set search_path = app, public",
+    );
+    let f = Farm::new(&format!("postgres://postgres:s3cret@localhost:{}/orchard_dev", c.port));
+    let moves = || {
+        drop(c.psql("orchard_dev", "update public.loose set kind = 'Pear' where id % 2 = 0; delete from public.loose where id between 29000 and 29500; insert into public.loose select i, 'New' from generate_series(40000, 40500) i"))
+    };
+    let again = || {
+        drop(c.psql("orchard_dev", "truncate public.loose; insert into public.loose select i, 'Apple' from generate_series(1, 30000) i"))
+    };
+    once_each("PostgreSQL", &f, "loose", 30_000, None, &moves);
+    again();
+    once_each("PostgreSQL", &f, "loose", 30_000, Some(("kind", true)), &moves);
+    again();
+    once_each("PostgreSQL, a view", &f, "seen", 30_000, Some(("kind", false)), &moves);
+    nothing_after_a_break("PostgreSQL", &f, &|| c.psql("orchard_dev", "select count(*) from trees"));
+    // A trigger that leaves rows out is told.
+    let done = f.bring(&f.file("p.csv", "id,kind\n1,a\n2,b\n3,c\n"), &Into::Table("picky")).unwrap();
+    assert_eq!((done["rows"].as_u64(), done["left_out"].as_u64()), (Some(2), Some(1)), "{done}");
+    // The new table goes again, and not one of the same name that this login sees first.
+    let own = Some("create table public.fresh (id int primary key)");
+    assert!(f.bring(&f.file("t.csv", "id\n1\n1\n"), &Into::New("public.fresh", own)).is_err());
+    assert_eq!(c.psql("orchard_dev", "select to_regclass('app.fresh') is not null, to_regclass('public.fresh') is null"), "t|t");
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_mysql_loses_and_repeats_nothing() {
+    std::thread::scope(|s| {
+        for image in ["mysql:8.4", "mariadb:11.4"] {
+            s.spawn(move || {
+                let c = Container::mysql(image, "orchard_dev", &[]);
+                let fill = "insert into loose with recursive n as (select 1 i union all select i + 1 from n where i < 900) select i, 'Apple' from n; insert into loose select id + 900, kind from loose; insert into loose select id + 1800, kind from loose; insert into loose select id + 3600, kind from loose; insert into loose select id + 7200, kind from loose; ";
+                c.mysql_ask("orchard_dev", &format!("create table loose (id int, kind varchar(20)); {fill}
+                    create table trees (id int primary key, kind varchar(20)); insert into trees values (1, 'Apple');
+                    create table sizes (size enum('small','large','a'), n int, flags set('x','a','b') not null, primary key (size, n, flags));
+                    insert into sizes values ('small', 1, 'x'), ('small', 2, 'a'), ('small', 2, 'b'), ('large', 1, 'x,b'), ('large', 1, 'x,a'), ('a', 1, ''), ('a', 1, 'a,b'), ('a', 3, 'x')"));
+                let f = Farm::new(&format!("mysql://root:s3cret@localhost:{}/orchard_dev", c.port));
+                let moves = || drop(c.mysql_ask("orchard_dev", "update loose set kind = 'Pear' where id % 2 = 0; delete from loose where id between 14000 and 14200; insert into loose values (40000, 'New')"));
+                once_each(image, &f, "loose", 14_400, None, &moves);
+                c.mysql_ask("orchard_dev", &format!("truncate loose; {fill}"));
+                once_each(image, &f, "loose", 14_400, Some(("kind", true)), &moves);
+                nothing_after_a_break(image, &f, &|| c.mysql_ask("orchard_dev", "select count(*) from trees"));
+                // Lists are sorted by their place and not by their letters, and no window may leave a row out because of that.
+                let app = f.app();
+                for limit in 1..4 {
+                    let (mut all, mut after): (Vec<Value>, Vec<String>) = (vec![], vec![]);
+                    loop {
+                        let w = rowcomb_drivers::Window { after: after.clone(), limit, ..Default::default() };
+                        let r = app.rows(&f.name(), "sizes", &w, Who::Person).unwrap().json;
+                        let rows = r["rows"].as_array().unwrap().clone();
+                        after = rows.last().map(|l| l.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()).unwrap_or_default();
+                        all.extend(rows);
+                        if r["more"] != true {
+                            break;
+                        }
+                    }
+                    assert_eq!(all.len(), 8, "{image}, {limit} at once: {all:?}");
+                }
+                // Two that wait for each other. The server gives up all of ours, because the other one has written more. Then nothing of it may be
+                // written, also not by trying its rows one by one.
+                std::thread::scope(|s| {
+                    let c = &c;
+                    let theirs = "start transaction; insert into trees with recursive n as (select 1 i union all select i + 1 from n where i < 1000) select i + 50000, 'Theirs' from n; insert into trees with recursive n as (select 1 i union all select i + 1 from n where i < 1000) select i + 60000, 'Theirs' from n; insert into trees values (10900, 'Theirs'); select sleep(2); insert into trees values (10001, 'Theirs'); rollback";
+                    s.spawn(move || c.mysql_ask("orchard_dev", theirs));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let d = app.fresh(&f.name()).unwrap();
+                    let mut db = app.open(&d).unwrap();
+                    let t = rowcomb_drivers::Keep::tables(&mut *db).unwrap().into_iter().find(|t| t.name == "trees").unwrap();
+                    let mut n = 9_999;
+                    let why = db.bring(&t, &["id".into(), "kind".into()], &mut || {
+                        n += 1;
+                        if n == 10_501 {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                        }
+                        Ok((n < 11_200).then(|| vec![Some(n.to_string()), Some("Pear".into())]))
+                    });
+                    assert!(why.as_ref().is_err_and(|w| w.contains("given up all of it")), "{image}: {why:?}");
+                });
+                assert_eq!(c.mysql_ask("orchard_dev", "select count(*) from trees"), "1", "{image}");
+            });
+        }
+    });
+}
+
 #[test]
 fn rows_of_sqlite_go_out_and_come_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -266,6 +398,36 @@ fn rows_of_sqlite_go_out_and_come_back() {
         c.query_row("select (select count(*) from trees) || ' ' || (select count(*) from sqlite_master)", [], |r| r.get::<_, String>(0))
             .unwrap()
     });
+
+    // Texts of other programs that look like a mark, and what SQLite would keep less exactly.
+    c.execute_batch("create table notes (id integer primary key, path text, n numeric)").unwrap();
+    f.bring(&f.file("w.csv", "id,path,n\n1,\\temp\\apples,1.5\n2,\\textbf{Pear},2\n3,\\u0041,3\n"), &Into::Table("notes")).unwrap();
+    f.bring(&f.file("w.json", r#"[{"id": 4, "path": "\\i5", "n": 4}]"#), &Into::Table("notes")).unwrap();
+    let paths =
+        c.query_row("select group_concat(path, ' ') from (select * from notes order by id)", [], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(paths, r"\temp\apples \textbf{Pear} \u0041 \i5");
+    let why = f.bring(&f.file("w.csv", "id,path,n\n9,x,12345678901234567891\n"), &Into::Table("notes")).unwrap_err();
+    assert!(why.contains("Nothing was written. Line 2") && why.contains("more digits"), "{why}");
+    // A line that is too short is a text whose quotes are missing.
+    let why = f.bring(&f.file("w.csv", "id,path,n\n7,two\nlines,5\n"), &Into::Table("notes")).unwrap_err();
+    assert!(why.contains("Line 2") && why.contains("needs quotes"), "{why}");
+    nothing_after_a_break("SQLite", &f, &|| c.query_row("select count(*) from trees", [], |r| r.get::<_, i64>(0)).unwrap().to_string());
+    // A trigger that leaves rows out is told.
+    c.execute_batch("create trigger some before insert on notes when new.id % 2 = 0 begin select raise(ignore); end").unwrap();
+    let done = f.bring(&f.file("w.csv", "id,path,n\n11,a,1\n12,b,1\n13,c,1\n"), &Into::Table("notes")).unwrap();
+    assert_eq!((done["rows"].as_u64(), done["left_out"].as_u64()), (Some(2), Some(1)));
+    // Nobody's table is filled or dropped because it has another name now.
+    let why = f.bring(&f.file("w.csv", "id\nx\n"), &Into::New("y", Some("alter table notes rename to y"))).unwrap_err();
+    assert!(why.contains("something else than making one table"), "{why}");
+    assert_eq!(c.query_row("select count(*) from y", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+    assert!(f.app().record(9).unwrap().iter().any(|e| serde_json::to_string(e).unwrap().contains("rename to y")));
+    // One without a key whose places can't be asked for under their usual name.
+    c.execute_batch("drop table y; create table odd (rowid text, n int); with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) insert into odd select 'same', i from n").unwrap();
+    let path = f.save("odd", "odd.csv");
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 60_001);
+    let r = f.app().rows(&f.name(), "odd", &rowcomb_drivers::Window { limit: 5, ..Default::default() }, Who::Person).unwrap().json;
+    assert_eq!((r["rows"].as_array().unwrap().len(), r["more"].as_bool()), (5, Some(true)));
+    c.execute_batch("drop table odd").unwrap();
 
     // What is saved is only there once it is whole, and nothing is written over by accident.
     let app = f.app();

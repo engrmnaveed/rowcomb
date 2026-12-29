@@ -4,7 +4,7 @@ export type Value = string | null;
 export interface Point { id: string; taken: number; name: string | null; why: string; kind: "start" | "command" | "back"; tables: number; rows: number }
 export interface Db {
   name: string; kind: string; address: string; label: string | null; treated_as_production: boolean; why: string; hint: string | null;
-  found: { file: string; name: string }[]; added: boolean; remembers: boolean; checkpoints: Point[]; space: number;
+  found: { file: string; name: string }[]; added: boolean; /** The add-on that it needs and that isn't here. */ addon?: string | null; remembers: boolean; checkpoints: Point[]; space: number;
 }
 export interface Column { name: string; kind: string; nullable: boolean; default: string | null; generated: boolean }
 export interface Table {
@@ -23,6 +23,8 @@ export interface TableChanges {
   table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean; /** Tells these changes from all others, also those that aren't listed. */ seen: string;
 }
 export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null; /** What the database counted when this was compared. */ pulse: string | null }
+/** Two databases compared. Without `since`, only how they are made, and `why` says why. */
+export interface Pair { database: string; other: string; since: Point | null; at: number; why: string | null; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }
 export interface Start { project: string; folder: string; databases: Db[]; person: boolean; now: number; version: string }
 
@@ -36,10 +38,11 @@ const secret = (() => {
   return sessionStorage.getItem("rowcomb") ?? "none";
 })();
 
-export async function ask<T>(what: string, body: object = {}): Promise<T> {
+/** `last` is for a page that goes away, whose question shall still arrive. */
+export async function ask<T>(what: string, body: object = {}, last = false): Promise<T> {
   let answer: Response;
   try {
-    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": secret }, body: JSON.stringify(body) });
+    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": secret }, body: JSON.stringify(body), keepalive: last });
   } catch {
     throw new Error("Rowcomb has stopped. Start it again with: rowcomb");
   }

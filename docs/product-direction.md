@@ -10,7 +10,7 @@ Looking and asking bring people in on the first day. The memory is the reason to
 
 ## Who it is for first
 
-Developers who work with coding agents every day, on projects with a database of their own.
+Everybody with a database in their project can use it, and what it shows first is the whole application. The first people we listen to are developers who work with coding agents every day, on projects with a database of their own.
 
 Their day looks like this. An agent has just run a migration, a seed script and a test suite. Something in the development database is different now, and nobody can say what. The same agent can also read the project's `.env` file, which holds the address of production. The developer wants to see what changed, take back what shouldn't have, and be sure that the next command can't land in the wrong place.
 
@@ -38,8 +38,8 @@ They come by family, because most products speak one of a few languages.
 | | MongoDB | |
 | | Redis | Valkey, Garnet |
 | | ClickHouse, only to look | |
-| **Downloaded when needed** | SQL Server | |
-| | DuckDB | |
+| **An add-on, fetched when needed** | DuckDB | |
+| **Next** | SQL Server | |
 | **Later, if people ask** | Oracle, Elasticsearch, DynamoDB, Cassandra, Snowflake, BigQuery | |
 
 Speaking the same language isn't behaving the same. We name a compatible product only after we have tried it.

@@ -175,7 +175,10 @@ impl Line {
             if can as u32 & SECURE != 0 {
                 flags |= SECURE;
                 l.write(&head(flags))?;
-                let roots = address.setting("ssl-ca").or(address.setting("sslrootcert")).or(address.setting("sslcert"));
+                let roots = address.setting("ssl-ca").or(address.setting("sslrootcert")).or(address.setting("sslcert").filter(|_| {
+                    // With a key beside it, it is the user's own.
+                    address.setting("sslkey").is_none()
+                }));
                 l.wire.get_mut().secure(address, way, roots.as_deref())?;
             } else if need == Need::Yes {
                 return Err(Wire::is_open(way));
@@ -299,6 +302,10 @@ impl Line {
         let number = r.number(2);
         let text = r.0.strip_prefix(b"#").map_or(r.0, |t| t.get(5..).unwrap_or_default());
         format!("The server says: {} ({number})", String::from_utf8_lossy(text).trim_end_matches('.'))
+    }
+    /// Whether the server is still there, without asking it.
+    pub fn is_alive(&self) -> bool {
+        self.wire.get_ref().is_alive()
     }
     pub fn is_broken(&self) -> bool {
         self.broken

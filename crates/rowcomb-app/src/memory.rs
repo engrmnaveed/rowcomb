@@ -24,21 +24,22 @@ impl App {
     }
 
     /// Files of this project that have checkpoints and are gone.
-    pub(crate) fn lost(&self) -> Vec<String> {
+    pub(crate) fn lost(&self) -> Vec<address::Address> {
         let top = crate::top_of(&self.folder);
         let all = std::fs::read_dir(self.places.state.join("checkpoints")).into_iter().flatten().flatten();
         let one = |e: std::fs::DirEntry| {
             let about: Value = serde_json::from_slice(&std::fs::read(e.path().join("file.json")).ok()?).ok()?;
             let file = about["file"].as_str().filter(|_| about["folder"] == json!(top))?;
-            (!top.join(file).exists()).then(|| file.to_string())
+            let kind = about["kind"].as_str().and_then(address::Kind::from_word).unwrap_or(address::Kind::Sqlite);
+            (!top.join(file).exists()).then(|| address::Address::file_of(kind, file))
         };
         all.filter_map(one).collect()
     }
 
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        use address::Kind::{Mongo, MySql, Postgres, Redis, Sqlite};
-        if ![Postgres, MySql, Redis, Sqlite, Mongo].contains(&d.address.kind) {
+        use address::Kind::{DuckDb, Mongo, MySql, Postgres, Redis, Sqlite};
+        if ![Postgres, MySql, Redis, Sqlite, Mongo, DuckDb].contains(&d.address.kind) {
             return Err(match d.address.kind {
                 address::Kind::ClickHouse => {
                     "Rowcomb only looks at ClickHouse. Its rows have no key that names them, so nothing can be compared or rolled back"
@@ -46,6 +47,9 @@ impl App {
                 }
                 k => format!("Rowcomb can't remember {} yet", k.word()),
             });
+        }
+        if self.missing_addon(d).is_some() {
+            self.needs_duckdb(&d.name)?;
         }
         match d.label {
             Some(Label::Local | Label::Development) if d.is_elsewhere() && !d.copies => Err(format!(
@@ -68,13 +72,15 @@ impl App {
         let store = self.store(d);
         let copy = if large { Copy::All } else { Copy::Usual };
         let c = self.one_at_a_time(d, || store.take(&mut *self.open(d)?, kind, why, copy, news))?;
-        if let address::At::File(file) = &d.address.at {
-            // Once the file is deleted, nothing else may say that there was one.
-            let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
-            std::fs::write(store.folder().join("file.json"), text).map_err(|e| format!("The checkpoint can't be finished: {e}"))?;
-        }
+        self.write_file_name(d, &store)?;
         self.note("checkpoint", Some(&d.name), None, why);
         Ok(c)
+    }
+    /// Once a file is deleted, nothing else may say that there was one.
+    pub(crate) fn write_file_name(&self, d: &Database, store: &Store) -> Result<()> {
+        let address::At::File(file) = &d.address.at else { return Ok(()) };
+        let text = json!({"folder": crate::top_of(&self.folder), "file": file, "kind": d.address.kind.word()}).to_string();
+        std::fs::write(store.folder().join("file.json"), text).map_err(|e| format!("The checkpoint can't be finished: {e}"))
     }
 
     pub fn checkpoint(&self, name: &str, large: bool, person: &mut dyn Person, news: rowcomb_memory::News) -> Result<Answer> {
@@ -156,18 +162,7 @@ impl App {
         let pulse = self.open(&d)?.pulse().ok();
         let (c, changes) = self.changes_of(&d, table, since, most)?;
         let seen = self.reviewed(&d);
-        let mut tables = vec![];
-        for t in &changes.tables {
-            // The marks belong to what is kept, and people see it with its fields.
-            let mut one = json!(fields(&d, t));
-            for (r, row) in t.rows.iter().zip(one["rows"].as_array_mut().into_iter().flatten()) {
-                let id = crate::short_name(&json!([t.table, r]).to_string());
-                row["reviewed"] = json!(seen.contains(&id));
-                row["id"] = json!(id);
-            }
-            one["seen"] = json!(t.seen);
-            tables.push(one);
-        }
+        let tables: Vec<Value> = changes.tables.iter().map(|t| shown(&d, t, &seen)).collect();
         Ok(
             json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful, "pulse": pulse}),
         )
@@ -212,7 +207,7 @@ impl App {
                 d.name,
                 ago(c.taken),
                 c.why.to_lowercase(),
-                tell(&changes, table.is_some())
+                tell(&changes, table.is_some(), None)
             ));
             json.push(json!({"database": d.name, "since": about(&c), "tables": changes.tables, "others": changes.others}));
         }
@@ -234,7 +229,8 @@ impl App {
         }
         let what = table.map_or("everything".to_string(), String::from);
         let careful = changes.careful.as_ref().map(|c| format!("\n{c}.")).unwrap_or_default();
-        let ask = format!("{}\nRolling back {what} in {} to the checkpoint {}.{careful}", tell(&changes, false), d.name, ago(c.taken));
+        let ask =
+            format!("{}\nRolling back {what} in {} to the checkpoint {}.{careful}", tell(&changes, false, None), d.name, ago(c.taken));
         confirm(person, &ask, &d, &format!("rowcomb rollback {}{}", d.name, table.map(|t| format!(" {t}")).unwrap_or_default()))?;
         let what = table.map_or(What::Everything, |t| What::Table(t.into()));
         let done = self.roll_back(&d, &c, &what, Some(&changes.seen))?;
@@ -275,11 +271,16 @@ impl App {
         Ok(Answer { json, text })
     }
 
-    /// Gives a checkpoint a name, so that it isn't cleaned away. Taking the name away isn't offered, because then an agent could do it.
-    pub fn keep(&self, name: &str, which: &str, called: &str) -> Result<Answer> {
+    /// Gives a checkpoint a name, so that it isn't cleaned away. One that has a name only gets another one from a person: under a name that is
+    /// free again, an agent could put another state, and somebody would roll back to that.
+    pub fn keep(&self, name: &str, which: &str, called: &str, person: &mut dyn Person) -> Result<Answer> {
         let d = self.database(name)?;
         let store = self.store(&d);
         let c = self.pick(&d, Some(which))?;
+        if let Some(own) = c.name.as_ref().filter(|n| *n != called.trim()) {
+            let what = format!("The checkpoint \"{own}\" of {}, taken {}, gets the name \"{}\".", d.name, ago(c.taken), called.trim());
+            confirm(person, &what, &d, &format!("rowcomb keep {} \"{own}\" \"{}\"", d.name, called.trim()))?;
+        }
         store.call(&c.id, called)?;
         let c = self.pick(&d, Some(&c.id))?;
         Ok(Answer {
@@ -335,7 +336,13 @@ impl App {
 
     /// Before a command that destroys something. Returns what the agent should know, whatever happens.
     pub fn before_command(&self, d: &Database, command: &str) -> Option<String> {
-        self.remembers(d).ok()?;
+        let not = |why: String| {
+            format!("Rowcomb could not take a checkpoint of \"{}\" before this command, so it can't be rolled back. {why}", d.name)
+        };
+        if let Err(why) = self.remembers(d) {
+            // What Rowcomb never remembers is no news. What it would remember if its add-on were here is.
+            return self.missing_addon(d).map(|_| not(why));
+        }
         let start = Instant::now();
         // The start of the memory has to be before the first command, so that the changes can be seen from there.
         let kind = if self.store(d).start().is_some() { Kind::Command } else { Kind::Start };
@@ -369,9 +376,7 @@ impl App {
                     start.elapsed().as_secs_f64()
                 )
             }
-            Err(why) => {
-                format!("Rowcomb could not take a checkpoint of \"{}\" before this command, so it can't be rolled back. {why}", d.name)
-            }
+            Err(why) => not(why),
         })
     }
 }
@@ -387,6 +392,18 @@ pub fn about(c: &Checkpoint) -> Value {
 }
 
 /// The same changes with a column for each field, for documents that are kept as one text.
+/// What changed in a table, for the page. `reviewed` names the changes that somebody has looked at.
+pub(crate) fn shown(d: &Database, t: &TableChanges, reviewed: &[String]) -> Value {
+    // The marks belong to what is kept, and people see it with its fields.
+    let mut one = json!(fields(d, t));
+    for (r, row) in t.rows.iter().zip(one["rows"].as_array_mut().into_iter().flatten()) {
+        let id = crate::short_name(&json!([t.table, r]).to_string());
+        row["reviewed"] = json!(reviewed.contains(&id));
+        row["id"] = json!(id);
+    }
+    one["seen"] = json!(t.seen);
+    one
+}
 fn fields(d: &Database, t: &TableChanges) -> TableChanges {
     let mut t = t.clone();
     if d.address.kind != address::Kind::Mongo || t.columns != ["_id", "document"] {
@@ -419,14 +436,16 @@ fn fields(d: &Database, t: &TableChanges) -> TableChanges {
 }
 
 /// Changes in words. With `rows`, the rows themselves as well.
-fn tell(c: &Changes, rows: bool) -> String {
+/// In words. `between` names two databases, if this isn't about two times.
+pub(crate) fn tell(c: &Changes, rows: bool, between: Option<(&str, &str)>) -> String {
     if c.tables.is_empty() && c.others.is_empty() {
         return "  Nothing has changed".into();
     }
     let n = |sign: &str, n: u64| if n == 0 { String::new() } else { format!("{sign}{n}") };
     let note = |t: &TableChanges| match () {
-        _ if t.made => "a new table".to_string(),
-        _ if t.dropped => "the table is gone".to_string(),
+        _ if t.made => between.map_or("a new table".to_string(), |b| format!("the table is only in {}", b.0)),
+        _ if t.dropped => between.map_or("the table is gone".to_string(), |b| format!("the table is only in {}", b.1)),
+        _ if between.is_some() && t.too_large => "too large to copy, so its rows weren't compared".to_string(),
         _ if t.unknown => "too large to copy, so what changed in it isn't known, and it can't be rolled back".to_string(),
         _ if t.too_large => "too large to copy, so it can't be rolled back".to_string(),
         _ => t.structure.join(", "),

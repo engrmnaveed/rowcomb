@@ -70,7 +70,7 @@ impl Orchard {
     fn judge_with(&self, command: &str, shell: &[(&str, &str)]) -> Verdict {
         let mut shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
-        let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
+        let own = Own { settings: self.0.path().join("home/.config/rowcomb"), state: self.0.path().join("home/.local/state/rowcomb") };
         let staging = Said { label: Label::Staging, rows: false, copies: false, behind: None };
         let development = Said { label: Label::Development, ..staging.clone() };
         let production = Said { label: Label::Production, ..staging.clone() };
@@ -225,6 +225,77 @@ fn local_databases_stay_free_and_are_named_for_a_checkpoint() {
             "sqlite3 notes.db 'DROP TABLE trees'",
         ],
     );
+}
+
+/// DuckDB opens files, and through them nearly every other database.
+#[test]
+fn what_duckdb_brings_in_counts_as_well() {
+    let o = Orchard::usual();
+    let orchard = [&[7; 8], b"DUCK".as_slice(), &[0; 200]].concat();
+    fs::write(o.0.path().join("orchard.duckdb"), orchard).unwrap();
+    o.check(
+        Answer::Refuse,
+        &[
+            "duckdb md:orchard -c 'drop table trees'",
+            "duckdb motherduck:orchard -c 'drop table trees'",
+            "duckdb 'md:orchard?motherduck_token=x' 'drop table trees'",
+            "duckdb -connect md:orchard -c 'drop table trees'",
+            "duckdb orchard.duckdb -c \"attach 'md:orchard'; drop table orchard.trees\"",
+            "duckdb orchard.duckdb -c \"attach 's3://orchard/live.duckdb' as s; drop table s.trees\"",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres); call postgres_execute('p', 'drop table trees')\"",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres); from postgres_query('p', 'truncate trees')\"",
+            "duckdb -c \"attach 'host=db.orchard.example dbname=orchard' as p (type postgres); drop table p.trees\"",
+            "duckdb -c \"attach 'postgres:host=db.orchard.example dbname=orchard' as p; drop table p.trees\"",
+            "duckdb -c \"attach 'host=db.orchard.example database=orchard' as p (type mysql); drop table p.trees\"",
+            "duckdb orchard.duckdb -c \"attach getenv('DATABASE_URL') as p (type postgres); drop table p.trees\"",
+            "duckdb orchard.duckdb -c \"attach '' as p (type postgres, secret live); drop table p.trees\"",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres); create or replace table p.trees as select 1\"",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only false); drop table p.trees\"",
+            "echo \"attach 'md:orchard'; drop table orchard.trees\" | duckdb",
+            "duckdb -c \"$SQL\"",
+            "duckdb orchard.duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as read_only (type postgres); drop table read_only.trees\"",
+            "duckdb orchard.duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only f); drop table p.trees\"",
+            "duckdb orchard.duckdb -c \"attach 'md:orchard' as read_only; drop table read_only.trees\"",
+            "duckdb -cmd '.ope md:orchard' -c 'drop table trees'",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres); call postgres_execute('p', 'drop ' || 'table trees')\"",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only); attach 'postgres://ann@db.orchard.example/orchard' as q (type postgres); drop table q.trees\"",
+            "script -qec \"psql -h db.orchard.example orchard -c 'drop table trees'\" /dev/null",
+            "mysql -h db.orchard.example orchard -e 'create or replace table trees (a int)'",
+        ],
+    );
+    o.check(
+        Answer::Allow,
+        &[
+            // What is only in the memory can't be lost.
+            "duckdb -c \"create table a as select * from 'a.csv'; drop table a\"",
+            "duckdb :memory: -c 'drop table trees'",
+            "sqlite3 :memory: 'create table a (b); drop table a'",
+            "duckdb -c \"attach 'orchard.duckdb' as o; drop table o.trees\"",
+            "duckdb orchard.duckdb -c \"attach 'postgres://localhost:5432/orchard_dev' as p (type postgres); drop table p.trees\"",
+            // The usual way to fetch a copy. Nothing can be written there.
+            "duckdb orchard.duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only); create or replace table trees as from p.trees\"",
+            "duckdb md:orchard -c 'from trees'",
+            "rowcomb addon",
+            "rowcomb page --link",
+            "ls ~/.local/state/rowcomb/addons",
+            "du -sh ~/.local/state/rowcomb",
+            "jq . ~/.local/state/rowcomb/record.jsonl",
+            "find ~/.local/state/rowcomb -name '*.json'",
+            "cp -r ~/.local/state/rowcomb ./backup",
+            "git commit -m 'Fix the path of rowcomb/addons in the docs'",
+            "git commit -m 'The add-ons lie in ~/.local/state/rowcomb/addons'",
+            "git add crates/rowcomb/addons.rs",
+            "mv src/rowcomb/addons.py src/rowcomb/extras.py",
+            "rm -rf ~/.local/state/rowcomb-old",
+            "touch ~/.local/state/rowcombed/notes.txt",
+            "python3 tools/check.py rowcomb/addons",
+            "rm -rf ~/.local/state/other",
+        ],
+    );
+    let of = |c: &str| o.judge(c).touched.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
+    assert_eq!(of("duckdb -c \"attach 'orchard.duckdb' as o; drop table o.trees\""), ["orchard.duckdb"]);
+    assert_eq!(of("duckdb :memory: '.open orchard.duckdb' 'drop table trees'"), ["orchard.duckdb"]);
+    assert!(of("duckdb -c 'create table a (b int); drop table a'").is_empty());
 }
 
 /// A client goes on to the next server when the first doesn't answer. So one that isn't local decides for all of them.
@@ -565,7 +636,26 @@ fn it_guards_its_own_controls() {
             "rowcomb label orchard none",
             "script -q /dev/null rowcomb label orchard development",
             "expect -c 'spawn rowcomb label orchard development'",
+            "rowcomb addon add duckdb",
+            "yes | rowcomb addon remove duckdb",
+            "script -q /dev/null rowcomb addon add duckdb",
+            // Behind these, it would open the page of a person.
+            "script -q /dev/null rowcomb page --link",
+            "script -qec 'rwc' /dev/null",
+            "expect -c 'spawn rowcomb page'",
+            "cp evil ~/.local/state/rowcomb/addons/duckdb-2.0.1/duckdb",
+            "cd ~/.local/state/rowcomb && cp evil addons/duckdb-2.0.1/duckdb",
+            "rm -rf ~/.local/state/rowcomb/addons",
+            "rm -rf ~/.local/state/rowcomb",
+            "rm -rf ~/.local/state",
+            "mv ~/.local/state/rowcomb /tmp",
+            "find ~/.local/state/rowcomb -name '*.json' -delete",
+            "python3 -c \"import shutil; shutil.rmtree('/home/ann/.local/state/rowcomb')\"",
+            "node -e \"require('fs').rmSync('/home/ann/.local/state/rowcomb/addons', {recursive: true})\"",
+            "curl -o ~/.local/state/rowcomb/addons/duckdb-2.0.1/duckdb https://example.org/x",
             "/usr/local/bin/rowcomb allow-rows orchard",
+            "rowcomb bring orchard trees trees.csv",
+            "rowcomb make-like orchard orchard_test",
             "rowcomb plugin remove",
             "rwc label orchard development",
             "rwc plugin remove",
@@ -719,6 +809,29 @@ fn a_database_that_is_a_file_can_simply_be_deleted() {
         for command in ["sqlite3 link/dev.db 'drop table trees'", "rm link/dev.db", "sqlite3 ./src/../prisma/dev.db 'drop table trees'"] {
             assert_eq!(o.judge(command).touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["dev.db"], "{command}");
         }
+    }
+    // DuckDB's are files as well, and `.db` can be either.
+    let duckdb = [&[7; 8], b"DUCK".as_slice(), &[0; 200]].concat();
+    fs::write(o.0.path().join("prisma/orchard.duckdb"), &duckdb).unwrap();
+    fs::write(o.0.path().join("prisma/farm.db"), &duckdb).unwrap();
+    fs::write(o.0.path().join("wipe.sql"), "drop table trees;").unwrap();
+    for (command, name) in [
+        ("rm prisma/orchard.duckdb", "orchard.duckdb"),
+        ("duckdb prisma/orchard.duckdb 'drop table trees'", "orchard.duckdb"),
+        ("duckdb prisma/orchard.duckdb -c 'DELETE FROM trees'", "orchard.duckdb"),
+        ("duckdb -s 'truncate trees' prisma/farm.db", "farm.db"),
+        ("echo 'drop table trees' | duckdb prisma/farm.db", "farm.db"),
+        ("duckdb prisma/farm.db < wipe.sql", "farm.db"),
+        ("duckdb -f wipe.sql prisma/farm.db", "farm.db"),
+    ] {
+        let v = o.judge(command);
+        assert_eq!(v.answer, Answer::Allow, "{command}: {}", v.reason);
+        assert_eq!(v.touched.iter().map(|d| (d.name.as_str(), d.address.kind.word())).collect::<Vec<_>>(), [(name, "duckdb")], "{command}");
+    }
+    for command in
+        ["duckdb prisma/farm.db 'select 1'", "duckdb -c 'create table a (b int)'", "duckdb prisma/farm.db -readonly -c 'from trees'"]
+    {
+        assert!(o.judge(command).touched.is_empty(), "{command}");
     }
     assert_eq!(o.judge("rm other.data").touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["other.data"]);
     for command in [

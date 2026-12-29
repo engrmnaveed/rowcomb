@@ -133,10 +133,20 @@ fn one(s: &Statement, deep: usize) -> Option<String> {
     let first = *w.first()?;
     // Text that is put together and then run as a statement of its own.
     let runs = ["EXECUTE", "EXEC", "PREPARE", "GEXEC", "SP_EXECUTESQL"];
-    if first != "CREATE" && deep < 3 && w.iter().any(|x| runs.contains(x)) {
+    // DuckDB sends the second text of these on to another server as it is, also in the middle of a question.
+    let sends = ["POSTGRES_EXECUTE", "POSTGRES_QUERY", "MYSQL_EXECUTE", "MYSQL_QUERY"];
+    let sent = w.iter().position(|x| sends.contains(x));
+    if deep < 3 && (sent.is_some() || first != "CREATE" && w.iter().any(|x| runs.contains(x))) {
         let found = s.texts.iter().find_map(|t| destroys_in(t, deep + 1));
         if found.is_some() {
             return found;
+        }
+    }
+    // `postgres_execute('p', 'drop ' || 'table trees')`: a text that is put together there isn't seen here.
+    if let Some(i) = sent {
+        let inside: Vec<&str> = (i + 1..w.len()).take_while(|k| s.deep[*k] > s.deep[i]).map(|k| w[k]).collect();
+        if !matches!(inside[..], ["'…'", "'…'"] | ["'…'", "'…'", "USE_TRANSACTION" | "PARAMS", ..]) {
+            return Some("run something that can't be seen here".into());
         }
     }
     // Only what is asked for or explained isn't done.
@@ -157,6 +167,8 @@ fn one(s: &Statement, deep: usize) -> Option<String> {
             ("DROP", "SCHEMA") => "drop a schema with everything in it",
             ("DROP", "FOREIGN") if after(i + 1) == "KEY" => continue,
             ("DROP", "TABLE" | "OWNED" | "FOREIGN" | "COLLECTION" | "KEYSPACE" | "TABLESPACE") => "drop tables",
+            // `CREATE OR REPLACE TABLE`, in MariaDB, DuckDB, ClickHouse and others.
+            ("REPLACE", "TABLE") if first == "CREATE" && i == 2 => "drop a table and put a new one in its place",
             ("DROP", "COLUMN" | "PARTITION") => "drop a column with its data",
             // `ALTER TABLE x DROP y` drops a column too.
             ("DROP", next)
@@ -215,6 +227,80 @@ pub fn moves_on(text: &str) -> Option<Move> {
         last = Some(Move::Database(own.unwrap_or_else(quoted)));
     }
     last
+}
+
+/// What a text for DuckDB or SQLite brings in beside the file that the command names.
+#[derive(Debug, PartialEq)]
+pub enum Brought {
+    /// As it is written there, and what kind it is said to be.
+    Named(String, Option<String>),
+    /// It is put together there, or stands somewhere else.
+    Unseen,
+}
+
+/// What stands behind a word of a statement.
+fn behind<'a>(s: &'a Statement, n: &str) -> Option<&'a str> {
+    s.words.iter().position(|x| x == n).map(|i| s.words.get(i + 1).map_or("", String::as_str))
+}
+/// Whether it brings something in only to read there: `(TYPE postgres, READ_ONLY)`. Whatever else stands in the brackets could change that, so
+/// only what is known here counts.
+fn only_reads(s: &Statement) -> bool {
+    if s.words[0] != "ATTACH" {
+        return false;
+    }
+    let mut options = s.words.iter().zip(&s.deep).filter(|(_, d)| **d > 0).map(|(w, _)| w.as_str()).peekable();
+    let mut only = false;
+    while let Some(w) = options.next() {
+        match w {
+            "READ_ONLY" => {
+                only = true;
+                options.next_if(|v| ["TRUE", "ON", "YES", "1"].contains(v));
+            }
+            "TYPE" if options.next_if(|v| ["POSTGRES", "MYSQL", "SQLITE", "DUCKDB", "'…'"].contains(v)).is_some() => {}
+            "SCHEMA" if options.next_if_eq(&"'…'").is_some() => {}
+            // Where the password lies. It says nothing about writing.
+            "SECRET" if options.next_if(|v| *v != "READ_ONLY" && *v != "READ_WRITE").is_some() => {}
+            _ => return false,
+        }
+    }
+    only
+}
+
+/// A text without the names of what it brings in only to read there. Fetching rows from somewhere is no danger to that place.
+pub fn without_what_it_reads(text: &str) -> String {
+    let mut left = text.to_string();
+    for t in statements(text, false).iter().filter(|s| only_reads(s)).filter_map(|s| s.texts.first()).filter(|t| !t.is_empty()) {
+        left = left.replacen(t.as_str(), "", 1);
+    }
+    left
+}
+
+/// Everything that a text brings in and could write to.
+pub fn brings_in(text: &str) -> Vec<Brought> {
+    let one = |s: &Statement| {
+        let w: Vec<&str> = s.words.iter().map(String::as_str).collect();
+        if w[0] != "ATTACH" || only_reads(s) {
+            return None;
+        }
+        let what = w[1..].iter().find(|x| !["OR", "REPLACE", "DATABASE", "IF", "NOT", "EXISTS"].contains(*x));
+        Some(match s.texts.first() {
+            Some(t) if what == Some(&"'…'") && behind(s, "SECRET").is_none() => {
+                // `TYPE postgres` or `TYPE 'postgres'`
+                let at = s.words.iter().position(|w| w == "TYPE").map_or(0, |i| i + 1);
+                let quoted = || s.texts.get(s.words[..at].iter().filter(|w| *w == "'…'").count()).map(|t| t.to_uppercase());
+                Brought::Named(t.clone(), behind(s, "TYPE").and_then(|k| if k == "'…'" { quoted() } else { Some(k.into()) }))
+            }
+            _ => Brought::Unseen,
+        })
+    };
+    // `.open other.db`, a command of their own programs. They take the beginning of the word as well.
+    let opened = text.lines().filter_map(|l| {
+        let mut words = l.trim().strip_prefix('.')?.split_whitespace();
+        let is = words.next().is_some_and(|w| "open".starts_with(w));
+        words.next_back().filter(|_| is)
+    });
+    let opened = opened.map(|f| Brought::Named(f.trim_matches(['\'', '"']).to_string(), None));
+    statements(text, false).iter().filter_map(one).chain(opened).collect()
 }
 
 /// The same for Redis, where `SELECT` picks a database.
@@ -375,6 +461,13 @@ mod tests {
             "/*!40000 DROP DATABASE orchard */",
             "DROP TABLE \"harvests\"",
             "explain analyze delete from harvests",
+            "create or replace table harvests (id int)",
+            "call postgres_execute('p', 'drop table harvests')",
+            "from postgres_query('p', 'truncate harvests')",
+            "call postgres_execute('p', 'drop ' || 'table harvests')",
+            "call postgres_execute('p', concat('drop ', 'table harvests'))",
+            "create table gone as from postgres_query('p', 'delete from harvests returning *')",
+            "select * from postgres_query('p', x) where a > 1",
         ] {
             assert!(destroys(text).is_some(), "{text}");
         }
@@ -397,6 +490,11 @@ mod tests {
             "explain delete from harvests",
             "create table truncate_log (id int)",
             "comment on table harvests is 'truncate this'",
+            "create or replace view heavy as select 1",
+            "create or replace temp table harvests (id int)",
+            "from postgres_query('p', 'select * from harvests')",
+            "select count(*) from postgres_query('p', 'select a from harvests') q where a > 1 and b = 'x' limit 5",
+            "create table copy as from postgres_query('p', 'select * from harvests')",
         ] {
             assert_eq!(destroys(text), None, "{text}");
         }
@@ -426,12 +524,52 @@ mod tests {
     }
 
     #[test]
+    fn what_is_brought_in() {
+        let named = |t: &str, kind: Option<&str>| vec![Brought::Named(t.into(), kind.map(String::from))];
+        assert_eq!(brings_in("attach 'a.db'"), named("a.db", None));
+        assert_eq!(
+            brings_in("ATTACH OR REPLACE DATABASE IF NOT EXISTS 'host=x' AS p (TYPE postgres, SCHEMA 'a')"),
+            named("host=x", Some("POSTGRES"))
+        );
+        assert_eq!(brings_in("attach 'a.db' as a (read_only false)"), named("a.db", None));
+        assert_eq!(brings_in(".open 'b.db'\nselect 1"), named("b.db", None));
+        assert_eq!(brings_in("attach 'b.db' as b (type 'duckdb')"), named("b.db", Some("DUCKDB")));
+        assert_eq!(brings_in(".op --new b.db"), named("b.db", None));
+        for text in [
+            "attach 'a.db' as read_only (type sqlite)",
+            "attach 'a.db' as a (read_only f)",
+            "attach 'a.db' as a (read_only not true)",
+            "attach 'a.db' as a (read_only 'false')",
+            "attach 'a.db' as a (type sqlite, schema read_only)",
+            "attach 'a.db' as a (read_only, read_write)",
+            "attach 'a.db' as a (type read_only)",
+        ] {
+            assert_eq!(brings_in(text).len(), 1, "{text}");
+        }
+        for text in ["attach getenv('X') as p", "attach '' as p (type postgres, secret s)", "attach 'a' || 'b'"] {
+            let all = brings_in(text);
+            assert!(all == [Brought::Unseen] || text.contains("||"), "{text}: {all:?}");
+        }
+        for text in [
+            "attach 'postgres://x/y' as p (type postgres, read_only)",
+            "attach 'a' (read_only true)",
+            "attach 'a' as a (schema 'b', type mysql, read_only)",
+            "attach '' as a (type postgres, read_only, secret live)",
+            "select 'attach'",
+            "detach a",
+        ] {
+            assert_eq!(brings_in(text), vec![], "{text}");
+        }
+    }
+
+    #[test]
     fn strange_text_never_crashes() {
         let odd = ["'", "\"", "$$", "/*", "*/", "--", ";", "\\", "é", "DROP", "#", "`", "/*!", "\n"];
         for a in odd {
             for b in odd {
                 for c in odd {
                     let _ = (destroys(&format!("{a}{b}{c}")), destroys_other(&format!("{a} {b} {c}")), moves_on(&format!("{a}{b}{c}")));
+                    brings_in(&format!("attach {a}{b}{c}"));
                 }
             }
         }

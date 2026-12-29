@@ -90,9 +90,21 @@ impl Orchard<'_> {
     }
     /// All tables in one go, because every call of Docker costs a tenth of a second.
     fn all(&self) -> Vec<Option<Truth>> {
-        let there = self.sql(&TABLES.map(|t| format!("select to_regclass('{}') is not null", t.0.replace('\'', "''"))).join("; "));
-        let there: Vec<bool> = there.lines().map(|l| l == "t").collect();
+        let known = |t: (&str, &str, &str)| {
+            let n = t.2.split(", ").count();
+            format!(
+                "select case when to_regclass('{0}') is null then 'no' when (select count(*) from pg_attribute where attrelid = to_regclass('{0}') and not attisdropped and attname = any('{{{1}}}')) = {n} then 'yes' else 'other' end",
+                t.0, t.2
+            )
+        };
+        let known = self.sql(&TABLES.map(known).join("; "));
+        // One that has other columns now is shown as a whole.
+        let known: Vec<&str> = known.lines().collect();
+        let there: Vec<bool> = known.iter().map(|l| *l != "no").collect();
         let ask = |i: usize, t: &(&str, &str, &str)| {
+            if known[i] == "other" {
+                return format!("select {i}, '', md5(x::text) from {} x order by 3", t.0);
+            }
             let key = if t.1.is_empty() { "''".to_string() } else { format!("row({})::text", t.1) };
             format!("select {i}, {key}, md5(row({})::text) from {} order by 2, 3", t.2, t.0)
         };
@@ -102,7 +114,7 @@ impl Orchard<'_> {
             let (i, rest) = line.split_once('|').unwrap();
             let (key, row) = rest.rsplit_once('|').unwrap();
             let i: usize = i.parse().unwrap();
-            let key = if TABLES[i].1.is_empty() { format!("{row} {n}") } else { key.to_string() };
+            let key = if TABLES[i].1.is_empty() || known[i] == "other" { format!("{row} {n}") } else { key.to_string() };
             all[i].as_mut().unwrap().insert(key, row.to_string());
         }
         all
@@ -320,6 +332,67 @@ fn with_docker_changes_of_structure_are_rolled_back() {
             o.store.roll_back(&mut db, &point, &What::Everything, None).unwrap_or_else(|e| panic!("{e}\nafter: {what}"));
             same_rows(&o.all(), &before, &what);
             same_text(&o.structure(), &structure, &what);
+        }
+    });
+}
+
+/// Two databases that began alike and went different ways. Who owns something, and who may do what, belongs to each of them.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_differs_between_two_databases_is_found_and_made_alike() {
+    let c = Container::postgres("postgres", &[]);
+    let made = |o: &Orchard| {
+        let text = o.c.run(&["pg_dump", "-U", "postgres", "--schema-only", "--no-owner", "--no-acl", &o.name]);
+        text.lines().filter(|l| !l.starts_with("\\restrict") && !l.starts_with("\\unrestrict")).collect::<Vec<_>>().join("\n")
+    };
+    let counters = |o: &Orchard| o.sql("select schemaname, sequencename, last_value from pg_sequences order by 1, 2");
+    let rights = |o: &Orchard| {
+        o.sql("select concat(relkind, ' ', relnamespace::regnamespace, '.', relname, ' ', relowner::regrole, ' ', relacl) from pg_class where relnamespace::regnamespace::text in ('public', 'shed') and relkind in ('r', 'p', 'v', 'm', 'S') order by 1")
+    };
+    rounds(&c, "one", 6, |a, d| {
+        let b = Orchard::new(a.c, &a.name.replace("one", "other"));
+        // Another login has rights here that nobody has there, also on the counter of a table.
+        b.sql("alter table trees owner to gardener; grant usage on sequence trees_id_seq to picker; grant select on heavy to picker; alter function touch() owner to gardener");
+        for _ in 0..3 {
+            let mut some = |o: &Orchard| {
+                let all: Vec<String> = (0..d.roll(4)).map(|_| if d.roll(3) == 0 { change_structure(d) } else { change_rows(d) }).collect();
+                all.iter().for_each(|s| try_sql(o, s));
+                all.join("; ")
+            };
+            let what = format!("{} // {}", some(a), some(&b));
+            let (there, here, may) = ((a.all(), made(a), counters(a)), (b.all(), made(&b), counters(&b)), rights(&b));
+            let p = a.store.take(&mut a.open(), Kind::Compare, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap().against("A", "B");
+            let found = a.store.changes(&mut b.open(), &p, None, 100_000).unwrap();
+            for (i, t) in TABLES.iter().enumerate() {
+                let (Some(x), Some(y)) = (&there.0[i], &here.0[i]) else { continue };
+                let is = found.tables.iter().find(|f| f.table == t.0.replace("\"Odd \"\"name\"", "Odd \"name"));
+                // Rows without their key, because the columns are others.
+                let whole = |t: &Truth| t.iter().any(|(k, v)| k.starts_with(v.as_str()));
+                if !t.1.is_empty() && (whole(x) || whole(y)) || is.is_some_and(|f| !f.structure.is_empty()) {
+                    continue;
+                }
+                assert_eq!(is.map_or((0, 0, 0), |f| (f.new, f.changed, f.gone)), truth(t, x, y), "{} after: {what}", t.0);
+            }
+            let same = there.0 == here.0 && there.1 == here.1;
+            assert_eq!(found.tables.is_empty() && found.others.is_empty(), same, "after: {what}\n{found:#?}");
+            let done = a
+                .store
+                .make_like(&b.store, &mut b.open(), &p, &What::Everything, Some(&found.seen))
+                .unwrap_or_else(|e| panic!("{e}\nafter: {what}"));
+            same_rows(&b.all(), &there.0, &what);
+            same_text(&made(&b), &there.1, &what);
+            assert_eq!(counters(&b), there.2, "counters after: {what}");
+            // What is in both of them still belongs to whom it belonged here.
+            let (now, theirs) = (rights(&b), rights(a));
+            let called = |l: &str| l.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            for l in may.lines().filter(|l| theirs.lines().any(|t| called(t) == called(l))) {
+                assert!(now.lines().any(|n| n == l), "{l} isn't in\n{now}\nafter: {what}");
+            }
+            b.store.roll_back(&mut b.open(), &done.before, &What::Everything, None).unwrap_or_else(|e| panic!("{e}\nback after: {what}"));
+            same_rows(&b.all(), &here.0, &what);
+            same_text(&made(&b), &here.1, &what);
+            assert_eq!((counters(&b), rights(&b)), (here.2, may), "back after: {what}");
+            assert!((a.all(), made(a), counters(a)) == there, "the other one after: {what}");
         }
     });
 }

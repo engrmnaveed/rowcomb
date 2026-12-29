@@ -2,9 +2,11 @@
 //!
 //! Everything here answers with data and with words for people. It must never know whether a terminal, a page or an agent asked,
 //! except where only a person may decide. Then it has to be told that a person is there.
+pub mod addons;
 pub mod beside;
 pub mod bring;
 pub mod change;
+pub mod compare;
 pub mod connections;
 pub mod data;
 pub mod files;
@@ -101,8 +103,12 @@ pub struct App {
     found: Mutex<Option<Found>>,
     /// Connections that nobody uses right now, by the identity of their database.
     idle: Mutex<BTreeMap<String, Vec<(Instant, Line)>>>,
+    /// Files that a page has sent to this program.
+    coming_in: Mutex<std::collections::BTreeSet<String>>,
     /// Passwords that were typed in and that no keychain keeps, for as long as this runs.
     typed: Mutex<BTreeMap<String, rowcomb_reach::address::Secret>>,
+    /// An add-on that is being fetched.
+    fetching: Mutex<addons::Fetching>,
     /// Who works on the whole of a database now, by its identity.
     at_work: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
@@ -187,7 +193,9 @@ impl App {
             large_from: rowcomb_memory::LARGE,
             found: Mutex::default(),
             idle: Mutex::default(),
+            coming_in: Mutex::default(),
             typed: Mutex::default(),
+            fetching: Mutex::default(),
             at_work: Mutex::default(),
         }
     }

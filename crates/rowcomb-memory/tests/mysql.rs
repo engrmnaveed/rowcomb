@@ -46,8 +46,11 @@ type Truth = BTreeMap<String, Vec<(String, String)>>;
 
 impl Orchard<'_> {
     fn new<'a>(c: &'a Container, name: &str) -> Orchard<'a> {
+        Self::made(c, name, ORCHARD)
+    }
+    fn made<'a>(c: &'a Container, name: &str, orchard: &str) -> Orchard<'a> {
         c.mysql_ask("mysql", &format!("create database {name}; set global log_bin_trust_function_creators = 1"));
-        c.mysql_ask(name, &format!("delimiter //{ORCHARD}"));
+        c.mysql_ask(name, &format!("delimiter //{orchard}"));
         let dir = tempfile::tempdir().unwrap();
         Orchard { c, name: name.into(), store: Store::new(dir.path(), name), _dir: dir }
     }
@@ -159,7 +162,9 @@ fn step(d: &mut Dice) -> String {
 
 /// What Rowcomb says must be what the server says.
 fn compare(o: &Orchard, before: &Truth, what: &str) {
-    let (now, changes) = (o.truth(), o.changes());
+    numbers(before, &o.truth(), &o.changes(), what);
+}
+fn numbers(before: &Truth, now: &Truth, changes: &Changes, what: &str) {
     for (table, key, _) in TABLES {
         let empty = vec![];
         let said = changes.tables.iter().find(|t| t.table == table);
@@ -222,6 +227,74 @@ fn with_docker_whatever_happened_to_mysql_comes_back() {
                                 assert_eq!(o.truth(), before, "after {what}");
                                 assert_eq!(o.structure(), structure, "after {what}");
                                 assert_eq!(o.counter("trees"), counter, "after {what}");
+                            }
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Two databases that began alike and went different ways. In one of them, somebody else has made the views and programs.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_differs_between_two_databases_of_mysql_is_found_and_made_alike() {
+    let given: u64 = std::env::var("ROWCOMB_DICE").ok().and_then(|d| d.parse().ok()).unwrap_or(0);
+    let other = ORCHARD
+        .replace("create view ", "create definer = 'gard ener'@'%' view ")
+        .replace("create trigger ", "create definer = 'gard ener'@'%' trigger ");
+    // Who has made something is the only thing that may stay different.
+    let plain = |o: &Orchard| {
+        let text = o.structure().replace(&o.name, "orchard");
+        ["`root`@`%`", "`root`@`localhost`", "`gard ener`@`%`"].iter().fold(text, |t, d| t.replace(d, "somebody"))
+    };
+    let makers = |o: &Orchard| {
+        o.c.mysql_ask("mysql", &format!("select 'view', table_name, definer from information_schema.views where table_schema = '{0}' union all select 'trigger', trigger_name, definer from information_schema.triggers where trigger_schema = '{0}' order by 1, 2", o.name))
+    };
+    std::thread::scope(|s| {
+        for image in SERVERS {
+            let (other, plain, makers) = (&other, &plain, &makers);
+            s.spawn(move || {
+                let c = Container::mysql(image, "first", &[]);
+                c.mysql_ask("mysql", "create user 'gard ener'@'%'; grant all on *.* to 'gard ener'@'%'");
+                std::thread::scope(|s| {
+                    for n in 0..3u64 {
+                        let c = &c;
+                        s.spawn(move || {
+                            let mut d = Dice(given * 1000 + 500 + n);
+                            let (a, b) = (Orchard::new(c, &format!("one_{n}")), Orchard::made(c, &format!("other_{n}"), other));
+                            for round in 0..3 {
+                                let (one, two): (Vec<String>, Vec<String>) =
+                                    ((0..d.roll(4)).map(|_| step(&mut d)).collect(), (0..d.roll(4)).map(|_| step(&mut d)).collect());
+                                one.iter().for_each(|s| drop(c.try_mysql(&a.name, s)));
+                                two.iter().for_each(|s| drop(c.try_mysql(&b.name, s)));
+                                let what = format!("{image}, run {n}, round {round}: {} // {}", one.join(" / "), two.join(" / "));
+                                let (there, here, made) = ((a.truth(), plain(&a)), (b.truth(), plain(&b)), makers(&b));
+                                let p = a
+                                    .store
+                                    .take(&mut a.db(), Kind::Compare, "Test", Copy::Usual, &mut |_, _, _| {})
+                                    .unwrap()
+                                    .against("A", "B");
+                                let found = a.store.changes(&mut b.db(), &p, None, 1000).unwrap();
+                                numbers(&there.0, &here.0, &found, &what);
+                                assert_eq!(found.tables.is_empty() && found.others.is_empty(), there == here, "{what}: {found:?}");
+                                let done = a
+                                    .store
+                                    .make_like(&b.store, &mut b.db(), &p, &What::Everything, Some(&found.seen))
+                                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                                assert_eq!((b.truth(), plain(&b)), there, "after {what}");
+                                // What was there in both of them still belongs to whom it belonged here.
+                                let (was, is, theirs) = (made.clone(), makers(&b), makers(&a));
+                                let called = |l: &str| l.rsplit_once('\t').map(|(n, _)| n.to_string());
+                                for l in was.lines().filter(|l| theirs.lines().any(|t| called(t) == called(l))) {
+                                    assert!(is.lines().any(|i| i == l), "{l} isn't in {is}, after {what}");
+                                }
+                                b.store
+                                    .roll_back(&mut b.db(), &done.before, &What::Everything, None)
+                                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                                assert_eq!((b.truth(), plain(&b), makers(&b)), (here.0, here.1, made), "back after {what}");
+                                assert_eq!((a.truth(), plain(&a)), there, "the other one after {what}");
                             }
                         });
                     }

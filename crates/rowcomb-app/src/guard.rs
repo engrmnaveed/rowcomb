@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 impl App {
     fn own(&self) -> Own {
-        Own { settings: self.places.settings.clone() }
+        Own { settings: self.places.settings.clone(), state: self.places.state.clone() }
     }
 
     /// The same Rowcomb in another folder.

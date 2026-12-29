@@ -131,6 +131,46 @@ impl Mysql {
     }
 }
 
+impl Mysql {
+    /// A view can lead to a table that isn't there any more. The server only makes such a one as long as something stands in for that table,
+    /// and what stands in goes again at once. It has no name of anything that is there.
+    fn make_over_nothing(&mut self, o: &Object) -> Result<()> {
+        // Views as well, because a table under that name would have to fit to all links that still point to it.
+        let mut stands: Vec<String> = vec![];
+        let mut columns = vec!["'' as `stands in`".to_string()];
+        let mut done = self.make(o);
+        // One step for each table and each column that is missing.
+        for _ in 0..1000 {
+            let Err(why) = &done else { break };
+            let named = why.split('\'').nth(1).unwrap_or("");
+            if why.ends_with("(1146)") {
+                match named.strip_prefix(&format!("{}.", self.db)).map(name) {
+                    Some(t) if !stands.contains(&t) => stands.push(t),
+                    _ => break,
+                }
+            } else if why.ends_with("(1054)") && !stands.is_empty() {
+                let column = format!("'' as {}", name(named.rsplit('.').next().unwrap_or(named)));
+                if columns.contains(&column) {
+                    break;
+                }
+                columns.push(column);
+            } else {
+                break;
+            }
+            let all = columns.join(", ");
+            if let Err(e) = stands.iter().try_for_each(|t| self.run(&format!("create or replace view {t} as select {all}"))) {
+                done = Err(e);
+                break;
+            }
+            done = self.make(o);
+        }
+        for t in &stands {
+            self.run(&format!("drop view if exists {t}"))?;
+        }
+        done
+    }
+}
+
 impl Keep for Mysql {
     /// The server can't tell which rows are new, so there is nothing that a name of the server would be good for.
     fn identity(&mut self) -> Result<Option<String>> {
@@ -237,6 +277,31 @@ impl Keep for Mysql {
         Ok(())
     }
 
+    /// Views and programs say who has made them. That login may not be there on this server.
+    fn as_here(&mut self, was: &[Object], _: &[Counter], is: &[Object]) -> Result<Vec<Object>> {
+        let of = |sql: &str| {
+            let from = sql.find("DEFINER=")? + "DEFINER=".len();
+            // `ann`@`%`, where a backtick inside of a name stands there twice.
+            let mut quoted = false;
+            let end = sql[from..].find(|c: char| {
+                quoted ^= c == '`';
+                c == ' ' && !quoted
+            })?;
+            Some(from..from + end)
+        };
+        let me = self.texts("select concat('`', replace(substring_index(current_user(), '@', 1), '`', '``'), '`@`', substring_index(current_user(), '@', -1), '`')")?;
+        let me = me.first().and_then(|r| r[0].clone()).ok_or("The server doesn't say who this login is")?;
+        let one = |o: &Object| {
+            let mut o = o.clone();
+            if let Some(at) = of(&o.sql).filter(|_| o.kind != "table") {
+                let here = is.iter().find(|i| i.kind == o.kind && i.name == o.name).and_then(|i| Some(i.sql[of(&i.sql)?].to_string()));
+                o.sql.replace_range(at, here.as_ref().unwrap_or(&me));
+            }
+            o
+        };
+        Ok(was.iter().map(one).collect())
+    }
+
     fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
         let now = Mysql::objects(self)?;
         let planned: Vec<String> = plan.iter().map(|b| name(&b.table.name)).collect();
@@ -341,6 +406,10 @@ impl Keep for Mysql {
             }
             left = next;
             if left.len() == before {
+                if let Some(i) = left.iter().position(|o| o.kind == "view" && self.make_over_nothing(o).is_ok()) {
+                    left.remove(i);
+                    continue;
+                }
                 return Err(format!("The {} {} can't be made again. {why}", left[0].kind, left[0].name));
             }
         }

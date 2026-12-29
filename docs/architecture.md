@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 29, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, MongoDB, Redis, Valkey and ClickHouse. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 30, 2026. This describes what is built, for PostgreSQL, SQLite, DuckDB, MySQL, MariaDB, MongoDB, Redis, Valkey and ClickHouse. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -35,7 +35,12 @@ Each part becomes a crate named `rowcomb-<part>` when its first code is written,
 
 **A driver answers a small set of questions:** what is there, a window of rows after a given key, all rows sorted by key, one question that only reads, and writing rows back. Every family answers the same set, so the memory and the page don't care which database is behind it.
 
-**A downloaded part is a small program of its own,** asked through pipes. If it crashes, only one answer is lost. Its address and checksum are part of Rowcomb, so nothing in a project can change them.
+**An add-on is a program that others have made,** asked through pipes. There is one, DuckDB's own, because it is several times as large as Rowcomb and only some people need it. If it crashes, only one answer is lost.
+
+- **Nothing is fetched before a person says yes,** in a terminal or on a page that they have opened. Before that, they see how large it is, where it comes from and where it goes. An agent hears which command the user can type
+- **Its address and its checksum [are part of Rowcomb](../crates/rowcomb-app/src/addons.rs),** so nothing in a project, and nobody on the way, can bring another program in its place. Whatever has another sum is thrown away without being unpacked
+- **The computer's own `curl` or `wget` fetches it,** because they know the way through a proxy. Where that doesn't work, a package that was downloaded in another way is taken, if it has the same sum
+- **It lies in Rowcomb's own state folder.** `rowcomb addon remove duckdb` takes it away again, and so does uninstalling Rowcomb
 
 ## The rules
 
@@ -106,7 +111,7 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 1. **It recognises commands that destroy:** `DROP`, `TRUNCATE` and deletes without a condition, and the reset and forced-push commands of Prisma, Drizzle, Rails, Laravel, Django and others. The rules are data
 2. **It finds where the command lands:** an address in the command, a setting given with it, a file it loads, the environment it names, and then the project's settings for that tool
 3. **The label decides**
-4. **If it can't tell,** it refuses when production or a database without a label is within reach
+4. **If it can't tell,** it refuses when production or a database without a label is within reach, and also when the command itself asks for production or staging, as `RAILS_ENV=production` or `flyway -environment=production` do, and nothing says where that is. The same goes for settings that ask a variable which isn't set, or that decide it in their own code
 5. **It looks a second time,** at each whole command and without caring how it is put together. If it holds something that destroys, names a program for databases or an address, and names production, it is refused, also if the first look has understood it in another way. Options and tools change faster than any list of them
 
 It follows a line as a shell would: variables, `export $(cat .env.production | xargs)`, files that the line itself has written, pipes and text on the input, scripts of `npm`, `make`, `just` and `composer`, containers and `ssh`. What it can't see counts as unseen, and not as harmless. [One test](../crates/rowcomb-guard/tests/ordinary.rs) puts ten ways to destroy into 38 surroundings, once towards production and once towards this computer.
@@ -124,6 +129,7 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Rolling back** happens in one transaction: lock the rows, compare them with what the user saw, write, read again, compare with the checkpoint, and only then make it final. If someone changed the same rows meanwhile, nothing is rolled back
 - **Before every roll back** a checkpoint is taken, so that it can be taken back too. It holds every table that the roll back can touch, however large
 - **Rolling back one table** brings back what belongs to it as well: its columns, indexes, links and triggers. It is refused if rows of another table would point nowhere afterwards, or if something that was made since, such as a view, can't be made again. **Rolling back single rows** touches nothing else
+- **They make room for newer ones:** five that were taken by hand or when an agent began, and a few of the other kinds. Together those of one database take at most 2 GB, then the oldest go earlier. The last one of each kind and those with a name always stay
 - **Tables above 1 GB** are only copied if you say so, with `rowcomb checkpoint <database> --large`. Without a copy, Rowcomb says that it doesn't know what changed in them, if the server can't tell either. Everything can't be rolled back then, but the other tables one by one
 - **Checkpoints belong to a project.** Two projects can have a database with the same name on the same port, one after the other, and the rows of one must never get into the other
 - **A checkpoint holds the structure as well:** schemas, extensions, types, sequences, functions, tables with their constraints, indexes and links, views, triggers, policies, owners, rights and comments. What isn't there any more is made again
@@ -148,6 +154,17 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **A deleted file can be put back,** because the guard knows that `rm dev.db`, `git clean -fdx` and an overwritten file destroy a database
 - **What changed** is found by reading everything, unless the file is the same as before
 - **Structure is rolled back in the same single step as rows.** Not covered are full-text indexes and other virtual tables. A full-text index that belongs to a table is built again from it
+
+### DuckDB
+
+- **Its own program does the work,** started anew for each request, which takes about 20 milliseconds. Its safe mode keeps it from other files, extensions, the network and the shell, and `-readonly` from writing. Both hold until the program ends, and no question can undo them. What somebody asks goes through its function `query`, which takes one question that reads, and gets a quarter of the memory. [A test](../crates/rowcomb-drivers/tests/duckdb.rs) tries the ways past that
+- **Its safe mode leaves one folder open,** the one for what doesn't fit into the memory. So there is none when somebody else's words run, and otherwise it lies in Rowcomb's own folder and not beside your file
+- **A trial can write nothing.** Before a statement by hand is written, it is tried, to say how many rows it is about. The system lets that program write to no file at all, whatever stands in the statement. A statement that brings in so many rows that DuckDB would have to write them before the end can't be tried, and Rowcomb says so. Windows has no such limit. There, only the rule that a statement has one end protects a trial, and that rule rather says no too often. A trial of very many rows can make the file larger there, although none of them is in it
+- **Nothing goes on without Rowcomb.** If Rowcomb is stopped in the middle of a long question, DuckDB's program ends in the same moment, and the file is free. On Windows it goes on until it has its answer
+- **DuckDB lets only one program in when somebody writes.** So Rowcomb has the file open only while it reads or writes. Its own requests for one file queue up, readers together and writers alone. If somebody else has it, Rowcomb waits a few seconds and then says who. It works the other way round as well: a program that opens the file at the very moment in which Rowcomb reads is turned away by DuckDB, and has to try again. A page that only watches a file looks at its size and time, and opens nothing. When somebody writes, it reads again only after half a second of quiet
+- **Rows are remembered as text** that DuckDB turns back into the same value. That was tried with 27 types. Where it doesn't hold, as with some unions and with lists of JSON, the table isn't remembered, and Rowcomb says so
+- **Structure is rolled back in the same single step as rows.** DuckDB watches over links at every moment, so tables that hang together are made again when their rows can't go one by one. A single table to which others point can then only be rolled back together with them. Not covered are macros, and types of one's own except for lists of words
+- [Random changes](../crates/rowcomb-memory/tests/duckdb.rs) to real files come back exactly, structure included
 
 ### MySQL and MariaDB
 
@@ -191,7 +208,7 @@ Rowcomb only looks at it. Its tables have no key that names a single row, and no
 
 - **It speaks HTTP,** at 8123, or at 8443 with encryption. The ports of its own programs are others. Rowcomb doesn't guess the right one from the wrong one, because another port of this computer can lead somewhere else
 - **Reading only:** each request says `readonly=1`, and the server refuses to write, to change a setting, to read a file and to reach another server. It would still end the queries of others with `kill query`. So the server first has to accept a question as a part of another one, which only something that reads can be
-- **Rows are counted from the start,** as in a view. An answer that would never end stops at the server after the rows that are shown
+- **Rows are counted from the start,** as in a view. An answer that would never end stops at the server after the rows that are shown. `describe` isn't answered, because it can go to a file or to another server without the right for it
 
 ## The page, and how its port is protected
 
@@ -222,9 +239,24 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 
 [A test](../crates/rowcomb-app/tests/change.rs) does this in every family of databases.
 
+**The structure** is changed by forms: columns, indexes, links, new tables, other names. A form does nothing by itself. It writes a statement in the language of the database, which stands in the form and follows every letter, and only that statement runs, on the same way as one that somebody has written. [Each of them is made on a real server](../page/test/shapes.mjs), the server says whether it came out as meant, and all are rolled back in the end. What SQLite can't change in a table that is there isn't offered.
+
+## Comparing two databases
+
+- **The other database is remembered, and this one is compared with that,** by the same code that says what changed since a checkpoint. So nothing is written to either of them, and random differences between two real databases [are found exactly](../crates/rowcomb-memory/tests/postgres.rs)
+- **Rows are only compared where a checkpoint may copy them,** which is local and development databases. For all others, only how both are made is compared: no row is read, and none is counted
+- **Making one like the other is a roll back** to what the other one held when both were compared. It has the same protections: a checkpoint of now comes first, what somebody has written since isn't lost without a word, and all of it is read again before it is final. MySQL and MariaDB can't do that in one step if the structure differs, and Rowcomb says so before
+- **Who owns something, and who may do what, stays as it is here.** That belongs to a server and not to its data, and the logins of the other one may not even be there. So it isn't listed as a difference either
+- Only databases of the same kind can be compared
+
+## What others share
+
+- **A connection to PostgreSQL can belong to many programs.** A pooler hands it out for one transaction at a time. So every setting that Rowcomb makes ends with a transaction of its own, and no statement with a name stays behind. [A test](../crates/rowcomb-memory/tests/pooler.rs) does everything that Rowcomb can do through a pooler with a single connection, and looks at that connection after each step
+- **A SQLite file can be written by many programs.** On Unix, a program that closes a file loses every lock that it has on it, also through another handle. So Rowcomb opens such a file once to see what it is, and never closes that handle. [A test](../crates/rowcomb-drivers/tests/locks.rs) lets another program try to write in between
+
 ## Files, out and in
 
-- **Saving** writes every row that a table or a filter shows, in the order of the page. It goes through the table in windows, inside of one moment where the database can hold one, so [ten million rows](../crates/rowcomb/tests/limits.rs) need no more memory than ten thousand. A file only has its name once it is whole
+- **Saving** writes every row that a table or a filter shows, in the order of the page. It is one single statement that is read piece by piece, so each row is there once, whoever writes meanwhile, and [ten million rows](../crates/rowcomb/tests/limits.rs) need no more memory than ten thousand. A file only has its name once it is whole
 - **CSV and JSON as others read them.** In CSV, nothing between two commas is NULL, and `""` is an empty text. JSON keeps every digit of a number, and writes MongoDB's own types as Extended JSON
 - **Bringing in** reads the whole file once before anything is written: which columns it has, how many rows, and which types would hold all of them. The person sees that, and the statement that makes a new table, and can change it
 - **All of it, or nothing.** A checkpoint comes first, and then everything is written in one step. If a row doesn't fit, its number is named, and not even a new table is left. A MongoDB that stands alone has no such step, so there what was written is taken out again, and never a document that somebody else has put there
@@ -236,6 +268,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 **Nothing is sent before the server has proved its name.** Its certificate must be valid, made for this name, and signed by somebody whom this computer trusts, or whom the address names with `sslrootcert`. Settings that ask for less, such as `sslmode=require` or `sslmode=disable`, change nothing about that.
 
 - **A server that can't prove it is refused,** with the reason. `rowcomb trust <database>` shows the certificate's fingerprint, and from then on exactly this certificate is accepted for this server. The next one is refused again
+- **A server that wants a certificate from the user** gets the one that the address names, such as `sslcert` and `sslkey`. It is read at that moment and never copied
 - **A server without encryption is refused as well,** until the user has said with the same command that they know
 - **Through `ssh`:** `rowcomb connect <name> <address> --ssh <server>` uses the user's own `ssh`, with its keys, names and known servers. `ssh -W` hands over a single connection, so no port stays open, and it ends when Rowcomb does. Behind the tunnel, encryption is used if the server offers it, and no certificate is asked for, because `ssh` has proved where the way leads
 - **A group of MongoDB servers:** all that the address names are asked at once, and the one that is written to is taken. If none is, another one can be looked at, but nothing is remembered, compared or rolled back there, because it can be behind. A server that belongs to another group than the address names isn't taken, and beside others none that runs alone. A server also says where the others of its group are, and Rowcomb doesn't follow that: only the address decides where a password goes. When the group chooses another server, the next connection goes there
@@ -244,7 +277,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **No project can start `ssh`.** Only a database that the user has added by hand has a tunnel
 - **Only a person can add a database, remove it, or accept a certificate**
 
-[One test](../crates/rowcomb-drivers/tests/servers.rs) shows a real server's refused and accepted certificates, and [another](../crates/rowcomb-app/tests/servers.rs) goes through a real SSH server. What isn't there yet: certificates that a client shows, and an `ssh` that has to ask for something.
+[One test](../crates/rowcomb-drivers/tests/servers.rs) shows a real server's refused and accepted certificates, and [another](../crates/rowcomb-app/tests/servers.rs) goes through a real SSH server. What isn't there yet: an `ssh` that has to ask for something, and a key of your own that has a password.
 
 ## Where things live
 
@@ -253,6 +286,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 | A password from a project's file | Stays there |
 | A password typed into Rowcomb | The system's keychain: on macOS and Windows directly, on Linux through `secret-tool`. Where there is none, only in memory until the program ends, and `PGPASSWORD` and its like can stand in. It is kept once it has opened the database |
 | Labels, databases added by hand without their password, accepted certificates, and what the user allowed | Rowcomb's own settings folder |
+| DuckDB's own program, if you have fetched it | `addons` in Rowcomb's own state folder |
 | Checkpoints and the record | Rowcomb's own state folder, readable by the user only. They hold data as plainly as the development database does |
 | In the project | Nothing |
 
@@ -291,6 +325,7 @@ It is a seat belt, not a wall:
 - It asks whether a person is typing before it loosens a label, but a determined program can pretend to be one
 - An agent that may read rows can be misled by text inside them. Rowcomb marks rows as data, which helps and guarantees nothing
 - What you look at in an agent's own pane, the agent can read too
+- An agent that may write anywhere in your home folder can replace programs, Rowcomb and its add-on among them. The guard refuses the ordinary ways
 
 ## Open questions
 

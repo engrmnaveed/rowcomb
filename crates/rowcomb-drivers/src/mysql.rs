@@ -5,7 +5,9 @@
 mod memory;
 mod protocol;
 
-use crate::{Column, Driver, Edit, Link, Next, Object, Plan, Result, Rights, Rows, Run, Table, Way, Window, edit, plan};
+use crate::{
+    Column, Driver, Edit, HOURS, Link, Next, Object, Piece, Pieces, Plan, Result, Rights, Rows, Run, Table, Way, Window, edit, plan,
+};
 use protocol::{Cell, Line, Told};
 use rowcomb_reach::address::Address;
 use std::time::Duration;
@@ -92,6 +94,43 @@ pub(crate) fn literal(value: &[u8], kind: &str) -> Vec<u8> {
     }
     text(value)
 }
+/// What `enum('a','b''c')` or a `set` lists.
+fn members(kind: &str) -> Option<Vec<String>> {
+    let (what, mut rest) = kind.split_once('(')?;
+    if !["enum", "set"].contains(&what) {
+        return None;
+    }
+    let mut all = vec![];
+    while let Some(own) = rest.strip_prefix('\'') {
+        let mut one = String::new();
+        let mut letters = own.char_indices().peekable();
+        while let Some((i, c)) = letters.next() {
+            match c {
+                '\'' if letters.peek().is_some_and(|n| n.1 == '\'') => {
+                    letters.next();
+                    one.push(c);
+                }
+                '\'' => {
+                    rest = own[i + 1..].trim_start_matches(',');
+                    break;
+                }
+                _ => one.push(c),
+            }
+        }
+        all.push(one);
+    }
+    Some(all)
+}
+/// The server sorts these by their place in the list, and compares them with a text by their letters. So their number is compared.
+fn number_of(value: &str, kind: &str) -> Option<u64> {
+    let all = members(kind)?;
+    let at = |v: &str| all.iter().position(|m| m == v);
+    if kind.starts_with("set(") {
+        return value.split(',').filter(|v| !v.is_empty()).map(|v| at(v).map(|i| 1u64 << i)).sum();
+    }
+    at(value).map(|i| i as u64 + 1).or(value.is_empty().then_some(0))
+}
+
 fn shown(v: Cell, binary: bool) -> Option<String> {
     v.map(|v| if binary { format!("\\x{}", hex(v)) } else { String::from_utf8_lossy(v).into_owned() })
 }
@@ -287,6 +326,7 @@ impl Mysql {
         let sql = format!("select count(*) from {}{condition}", self.full(&t.name));
         self.read_rows(&sql, w.condition().is_some(), &mut |row| {
             n = row[0].and_then(|v| std::str::from_utf8(v).ok()?.parse().ok());
+            Ok(())
         })?;
         n.ok_or("The database didn't count".into())
     }
@@ -294,24 +334,14 @@ impl Mysql {
     /// Reads rows of a table. A condition that somebody has written makes all of it a question, with the protections that questions have. But
     /// it runs in our own session, so that a time in the condition means the same as one on the screen.
     #[allow(clippy::type_complexity)]
-    fn read_rows(&mut self, sql: &str, foreign: bool, each: &mut dyn FnMut(&[Option<&[u8]>])) -> Result<()> {
+    fn read_rows(&mut self, sql: &str, foreign: bool, each: &mut dyn FnMut(&[Option<&[u8]>]) -> Result<()>) -> Result<()> {
         if !foreign {
-            return self.limited(|m| {
-                m.line.ask(sql, &mut |_, row| {
-                    each(row);
-                    Ok(())
-                })?;
-                Ok(())
-            });
+            return self.limited(|m| m.line.ask(sql, &mut |_, row| each(row)).map(drop));
         }
         let done = self.only_known_functions().and_then(|()| self.only_reads(sql)).and_then(|()| {
             self.limited(|m| {
                 m.run("start transaction read only")?;
-                m.line.ask(sql, &mut |_, row| {
-                    each(row);
-                    Ok(())
-                })?;
-                Ok(())
+                m.line.ask(sql, &mut |_, row| each(row)).map(drop)
             })
         });
         // Whatever happened, the session forgets it.
@@ -346,6 +376,31 @@ impl Mysql {
         }
     }
 
+    /// All columns of a table, for a statement that reads them.
+    fn listed(t: &Table) -> String {
+        let one = |c: &crate::Column| if c.kind.starts_with("bit") { format!("{} + 0", name(&c.name)) } else { name(&c.name) };
+        t.columns.iter().map(one).collect::<Vec<_>>().join(", ")
+    }
+    fn all_rows(&mut self, t: &Table, w: &Window, out: &mut Pieces) -> Result<()> {
+        let wanted = Self::wanted(t, w);
+        let mut order: Vec<String> = t.key.iter().map(|k| name(k)).collect();
+        if let Some((column, falling)) = &w.sort {
+            if !t.columns.iter().any(|c| c.name == *column) {
+                return Err(format!("{} has no column {column}", t.name));
+            }
+            order.insert(0, format!("{} {}", name(column), if *falling { "desc" } else { "asc" }));
+        }
+        let mut sql = format!("select {} from {}", Self::listed(t), self.full(&t.name));
+        if !wanted.is_empty() {
+            sql += &format!(" where {}", wanted.join(" and "));
+        }
+        if !order.is_empty() {
+            sql += &format!(" order by {}", order.join(", "));
+        }
+        let binary: Vec<bool> = t.columns.iter().map(|c| is_binary(&c.kind)).collect();
+        self.read_rows(&sql, w.condition().is_some(), &mut |row| out.push(row.iter().zip(&binary).map(|(v, b)| shown(*v, *b)).collect()))
+    }
+
     pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("", |x| x.kind.as_str());
         let from = self.full(&t.name);
@@ -378,23 +433,28 @@ impl Mysql {
             if w.after.len() != t.key.len() {
                 return Err(format!("The key of {} has {} parts", t.name, t.key.len()));
             }
-            let values: Vec<String> =
-                t.key.iter().zip(&w.after).map(|(k, v)| String::from_utf8_lossy(&literal(v.as_bytes(), kind(k))).into_owned()).collect();
+            let (keys, values): (Vec<String>, Vec<String>) = t
+                .key
+                .iter()
+                .zip(&w.after)
+                .map(|(k, v)| match number_of(v, kind(k)) {
+                    Some(n) => (format!("({} + 0)", name(k)), n.to_string()),
+                    None => (name(k), String::from_utf8_lossy(&literal(v.as_bytes(), kind(k))).into_owned()),
+                })
+                .unzip();
             let up = if w.back { "<" } else { ">" };
             // The server uses its index for this form, and not for `(a, b) > (1, 2)`.
             let steps: Vec<String> = (0..values.len())
                 .map(|i| {
-                    let same = (0..i).map(|j| format!("{} = {}", name(&t.key[j]), values[j]));
-                    format!("({})", same.chain([format!("{} {up} {}", name(&t.key[i]), values[i])]).collect::<Vec<_>>().join(" and "))
+                    let same = (0..i).map(|j| format!("{} = {}", keys[j], values[j]));
+                    format!("({})", same.chain([format!("{} {up} {}", keys[i], values[i])]).collect::<Vec<_>>().join(" and "))
                 })
                 .collect();
-            wanted.push(format!("{} {up}= {}", name(&t.key[0]), values[0]));
+            wanted.push(format!("{} {up}= {}", keys[0], values[0]));
             wanted.push(format!("({})", steps.join(" or ")));
         }
-        let columns: Vec<String> =
-            t.columns.iter().map(|c| if c.kind.starts_with("bit") { format!("{} + 0", name(&c.name)) } else { name(&c.name) }).collect();
         let order = if order.is_empty() { String::new() } else { format!(" order by {}", order.join(", ")) };
-        let sql = format!("select {} from {from}{}{order} limit {limit} offset {skip}", columns.join(", "), condition(&wanted));
+        let sql = format!("select {} from {from}{}{order} limit {limit} offset {skip}", Self::listed(t), condition(&wanted));
         let binary: Vec<bool> = t.columns.iter().map(|c| is_binary(&c.kind)).collect();
         let mut rows: Vec<Vec<Option<String>>> = vec![];
         self.read_rows(&sql, w.condition().is_some(), &mut |row| {
@@ -403,6 +463,7 @@ impl Mysql {
                 one.push(Some((skip + rows.len() as u64 + 1).to_string()));
             }
             rows.push(one);
+            Ok(())
         })?;
         let from_place = by_place && w.back && w.sort.is_none();
         let more = if from_place { skip > 0 } else { rows.len() > w.limit };
@@ -496,6 +557,13 @@ impl Mysql {
 }
 
 impl Driver for Mysql {
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()> {
+        let mut out = Pieces::new(t, each);
+        let patience = std::mem::replace(&mut self.patience, HOURS);
+        let done = self.all_rows(t, w, &mut out);
+        self.patience = patience;
+        done.and_then(|()| out.end())
+    }
     fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
         edit::check(t, &[])?;
         if self.without_steps()?.contains(&t.name) {
@@ -507,14 +575,18 @@ impl Driver for Mysql {
         let kinds: Vec<&str> = columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("", |x| x.kind.as_str())).collect();
         let into = format!("insert into {} ({})", self.full(&t.name), columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "));
         self.run("start transaction")?;
+        self.run("savepoint rowcomb")?;
         let done = edit::many(
             self,
             (&into, ""),
             next,
             &|i, v| v.as_ref().map_or("null".into(), |v| String::from_utf8_lossy(&literal(v.as_bytes(), kinds[i])).into_owned()),
-            |m, sql| m.line.ask_bytes(sql.as_bytes()).map(drop),
-            // A statement that failed has written nothing by itself.
-            |_| Ok(()),
+            |m, sql| {
+                let n = m.line.ask_bytes(sql.as_bytes())?;
+                m.run("savepoint rowcomb").map(|()| n)
+            },
+            // This fails if the server has given up the whole transaction, and then nothing more may be written.
+            |m| m.run("rollback to savepoint rowcomb"),
         );
         self.run(if done.is_ok() { "commit" } else { "rollback" })?;
         done
@@ -591,8 +663,7 @@ impl Driver for Mysql {
         let statement = statement.trim().trim_end_matches(';');
         // Everything else is made final by the server at once, so it can't be tried. This only decides whether we try, and not whether it
         // is allowed.
-        let first = statement.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
-        let rows_only = ["insert", "update", "delete", "replace", "with"].contains(&first.as_str());
+        let rows_only = edit::is_about_rows(statement);
         // A table of an old kind writes at once as well, and a trigger can lead there from any other.
         if !rows_only || !self.without_steps()?.is_empty() {
             return match how {
@@ -638,6 +709,6 @@ impl Driver for Mysql {
         Ok(all)
     }
     fn is_closed(&self) -> bool {
-        self.line.is_broken()
+        self.line.is_broken() || !self.line.is_alive()
     }
 }

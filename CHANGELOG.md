@@ -2,7 +2,17 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
-## Next
+## 0.3.0
+
+Rowcomb is a whole database application now: ask why a question is slow, change structure with forms, bring files in, and compare two databases. DuckDB and ClickHouse are new.
+
+**Three faults are fixed that could cost you data. Please update.**
+
+- **The guard took production for this computer** if a project only names the variable that holds its host, and that variable wasn't set where the agent worked: `host: <%= ENV['DB_HOST'] %>` in Rails, `os.environ.get('DB_HOST')` in Django, and the same with Knex, Sequelize, Drizzle and Phoenix. Then `RAILS_ENV=production rails db:drop` went through. Now such a database has no label and counts as production. A command that asks for production is also refused if no file says where that is, as in a new project of Rails or Phoenix
+- **SQLite: a row that your app wrote could get lost** if that happened in the moment in which Rowcomb wrote to the same file, for a roll back or a change by hand, and somebody looked at the page meanwhile. On macOS and Linux, looking at the file took away the protection of the write
+- **PostgreSQL behind a pooler,** such as PgBouncer, or the pooled addresses of hosting companies: settings that Rowcomb made for itself stayed on a connection that your app got next, among them a limit of 10 seconds for waiting on a lock, and for a moment an empty `search_path`. Now nothing that Rowcomb sets outlives its own transaction
+
+And this is new:
 
 - **What a table is made of,** in the words of its database: indexes, rules, triggers, links from other tables, and the text of a view. `rowcomb structure <database> <table>` says the same
 - **About a database:** its server and version, what your login may do in it, and its functions, types and the like. If a login can change production, Rowcomb says so. Also as `rowcomb about <database>`
@@ -10,9 +20,19 @@ What people notice, version by version. Everything else is in the pull requests.
 - **Add a database on the page,** if you opened it yourself from a terminal. Paste an address, or fill in its parts. It is tried first, and only a password that works goes into the keychain
 - **How a question runs:** the database's own plan, step by step, with the costly parts marked and a word where it reads a whole table. `Ctrl+Alt+P`, or `rowcomb plan`. With "Run it and measure", or `--run`, it is really run, and each step says how many rows it had and how long it took. For PostgreSQL, MySQL, MariaDB, MongoDB and SQLite
 - **Names that know the question:** behind `t.` stand the columns of the table that `t` means, after `join` the tables that are linked come first, and after `on` the whole link is offered
+- **DuckDB, as an add-on:** look, ask, change, bring in, remember and roll back, as with the others. DuckDB's own program does it, about 20 MB that are only fetched when you first open such a file, after you have seen what it is and said yes. `rowcomb addon` does the same in a terminal
 - **ClickHouse:** look at its tables, filter them, ask, see how a question runs, and save. Rowcomb changes and remembers nothing there
 - **Bring in CSV and JSON,** into a table that is there or a new one: drop the file on a table, or `rowcomb bring`. The file is looked at first, a checkpoint is taken, and all rows are written, or none if one doesn't fit
 - **Save a table however large it is,** also with `rowcomb save`. In a file, an empty text is `""` now, and nothing at all is NULL. So what goes out can come back as it was
+- **Change the structure with forms:** add, rename and remove columns, change their type or default, add indexes and links, make, rename and remove tables. Each form shows the statement that it runs, and all of it can be rolled back
+- **Compare two databases** of the same kind, in how they are made and row by row, and make one like the other: a row, a table, or everything. In the menu of a database, or with `rowcomb compare` and `rowcomb make-like`. Of production, only the structure is compared, and it is never changed
+- **MySQL and MariaDB: a view that pointed to a missing table** comes back when you roll back. Before, the roll back stopped half way
+- **Rowcomb finds more databases by itself:** WordPress, Supabase on your own computer, Cloudflare's D1, settings in TOML, INI, YAML and JSON, and addresses that stand in the code which sets up the database
+- **Servers that want a certificate from you:** `sslcert` and `sslkey` in an address of PostgreSQL, `ssl-cert` and `ssl-key` for MySQL, `tlsCertificateKeyFile` for MongoDB
+- **Checkpoints take at most 2 GB of the disk** for each database, besides the last one of each kind and those with a name. Until now, only their number had a limit
+- In the form for a new row, a column with an enum of PostgreSQL has a list to choose from
+- **The guard knows more ways to lose data:** `create or replace table`, and what DuckDB can attach, such as MotherDuck or a PostgreSQL server. Settings for staging are read as strictly as those for production
+- A checkpoint that has a name only gets another one in your own terminal. An agent could have put another state under its name
 - **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
 - In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own
 - With a menu open, a right click somewhere else opens the menu of that place. Before, it only closed the first one

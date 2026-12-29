@@ -10,6 +10,7 @@ import { languageOf } from "./lang";
 import { keep, look } from "./look";
 import { openMenu, openMenuAt, type Entry, type Item } from "./menu";
 import { act, columnsMenu, copies, databaseMenu, forms, goneEntry, keyOfAction, mac, mainMenu, saveMenu, short, tableEntries } from "./menus";
+import { shapeColumn } from "./shaping";
 import { copyText, selectAll, type Source } from "./select";
 import { apply, askRollBack, changesOf, count, db, draw, keepTabs, loadRecord, openTab, shownChanges, sortBy, state, tab, tell, type GridState, type Tab } from "./state";
 
@@ -123,6 +124,7 @@ export function columnEntries(name: string, table: string, column: string): Entr
         t.grid.where = languageOf(name).and(t.grid.filter, languageOf(name).begin(column)); t.finding = "where"; draw();
       }),
     },
+    shapeColumn(name, table, column),
     { name: "Copy its name", icon: "copy", run: () => void copyText(column, "The name") },
     "-",
     { name: "Its table", icon: "table", items: tableEntries(name, table).filter((x): x is Item | "-" => !!x) },
@@ -203,8 +205,9 @@ export function middleMenu(): Entry[] {
   if (t.kind === "structure") return [...tableEntries(t.db, t.table), refresh(), ...rest()];
   if (t.kind === "overview" || t.kind === "about") return [...databaseMenu(t.db), ...rest()];
   if (t.kind === "event") return [...eventMenu(t.entry), ...rest()];
+  if (t.kind === "addon") return rest();
   if (t.kind === "changes") {
-    const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table)?.key.length;
+    const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table, t.other)?.key.length;
     return [
       rows.length > 0 && act("Mark the Whole Table as Reviewed", { name: "The whole table is reviewed", icon: "check" }),
       rows.length > 0 && may && { name: all ? "Take all ticks away" : "Tick every row", run: () => { t.ticks = all ? [] : rows.map((r) => r.id); draw(); } },

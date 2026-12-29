@@ -3,6 +3,7 @@
 //! A certificate must be valid, made for this name, and signed by somebody this computer trusts. The only other one that is taken is the
 //! one certificate that the user has accepted for this server, in their own terminal. Everything else is refused, whatever the address says.
 use crate::{Refused, Result, Way};
+use rowcomb_reach::address::Address;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
     client::{
@@ -10,7 +11,7 @@ use rustls::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
     crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
-    pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject as _},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject as _},
 };
 use std::{
     path::Path,
@@ -99,8 +100,32 @@ impl ServerCertVerifier for Check {
     }
 }
 
+/// The certificate with which the user proves who they are, if the address names one. Every family has its own words for that, and MongoDB
+/// keeps both in one file.
+fn own_certificate(address: &Address, way: &Way) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>> {
+    let of = |names: &[&str]| names.iter().find_map(|n| address.setting(n));
+    let Some(key) = of(&["sslkey", "ssl-key", "ssl_key", "ssl_keyfile", "tlsCertificateKeyFile"]) else { return Ok(None) };
+    let certificate = of(&["sslcert", "ssl-cert", "ssl_cert", "ssl_certfile", "tlsCertificateKeyFile"])
+        .ok_or("The address names a key for a certificate of your own, and no certificate")?;
+    let at = |f: &str| match (f.strip_prefix("~/"), way.shell.get("HOME")) {
+        (Some(rest), Some(home)) => Path::new(home).join(rest),
+        _ => way.folder.join(f),
+    };
+    let odd = |f: &Path, e: String| format!("{} can't be read: {e}", f.display());
+    let (certificate, key) = (at(&certificate), at(&key));
+    let all = CertificateDer::pem_file_iter(&certificate)
+        .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
+        .map_err(|e| odd(&certificate, e.to_string()))?;
+    let text = std::fs::read_to_string(&key).map_err(|e| odd(&key, e.to_string()))?;
+    if text.contains("ENCRYPTED") {
+        return Err(format!("{} has a password of its own, and Rowcomb can't ask for that yet", key.display()));
+    }
+    let own = PrivateKeyDer::from_pem_slice(text.as_bytes()).map_err(|e| odd(&key, e.to_string()))?;
+    Ok(Some((all, own)))
+}
+
 /// `own_roots` is a file with certificates that the address names, as `sslrootcert` does.
-pub fn config(way: &Way, own_roots: Option<&Path>) -> Result<ClientConfig> {
+pub fn config(address: &Address, way: &Way, own_roots: Option<&Path>) -> Result<ClientConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = RootCertStore::empty();
     if let Some(file) = own_roots {
@@ -119,10 +144,13 @@ pub fn config(way: &Way, own_roots: Option<&Path>) -> Result<ClientConfig> {
         refused: way.refused.clone(),
         provider: provider.clone(),
     };
-    Ok(ClientConfig::builder_with_provider(provider)
+    let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(check))
-        .with_no_client_auth())
+        .with_custom_certificate_verifier(Arc::new(check));
+    match own_certificate(address, way)? {
+        Some((all, key)) => builder.with_client_auth_cert(all, key).map_err(|e| format!("Your own certificate can't be used: {e}")),
+        None => Ok(builder.with_no_client_auth()),
+    }
 }

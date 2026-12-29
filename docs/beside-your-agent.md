@@ -56,7 +56,7 @@ Everything else runs as if Rowcomb weren't there. It answers within a few millis
 
 **Say what your databases are.** `rowcomb list` shows them, and `rowcomb label <database> staging` or `development` says that one isn't production. You have to do that yourself, in your own terminal. An agent can't.
 
-**Before a destructive command runs on a local PostgreSQL, MySQL, MariaDB, SQLite, MongoDB or Redis, Rowcomb takes a checkpoint.** Deleting a SQLite file counts as one. One is taken at the start of each session as well. `rowcomb changes` shows what is different since then, and `rowcomb rollback <database>` puts it back. Only you can do that, not your agent.
+**Before a destructive command runs on a local PostgreSQL, MySQL, MariaDB, SQLite, DuckDB, MongoDB or Redis, Rowcomb takes a checkpoint.** Deleting a file of SQLite or DuckDB counts as one. For DuckDB, its add-on has to be there. One is taken at the start of each session as well. `rowcomb changes` shows what is different since then, and `rowcomb rollback <database>` puts it back. Only you can do that, not your agent.
 
 ## What it recognises
 

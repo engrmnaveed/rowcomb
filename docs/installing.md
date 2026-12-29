@@ -67,7 +67,7 @@ On Windows, in PowerShell:
 & ([scriptblock]::Create((irm https://16xlabs.com/rowcomb.ps1))) -Uninstall
 ```
 
-This closes the page once nothing is in work any more, takes the plugin out of your coding agents, and removes the program and the line in your shell's settings. If there are other programs in the same folder, such as Hexcomb, the line stays, because they are found by it as well.
+This closes the page once nothing is in work any more, removes add-ons such as DuckDB, takes the plugin out of your coding agents, and removes the program and the line in your shell's settings. If there are other programs in the same folder, such as Hexcomb, the line stays, because they are found by it as well.
 
 If Rowcomb is in another folder, nothing is removed, and the command says where it is.
 
@@ -86,7 +86,7 @@ If Rowcomb is in another folder, nothing is removed, and the command says where 
 On macOS and Linux, options go after `sh -s --`. To install a certain version:
 
 ```bash
-curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.2.1
+curl -fsSL https://16xlabs.com/rowcomb | sh -s -- --version 0.3.0
 ```
 
 To put it in another folder:

@@ -33,7 +33,8 @@ async function use(browser, width) {
     }
   };
   const see = (what) => until(what, async () => (await text()).includes(what)), dialog = page.locator(".dialog");
-  const left = async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); };
+  /** Where there is little room, the list closes by itself once something was chosen. So it counts only if it is still there a moment later. */
+  const left = () => until("the list at the left", async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); await sleep(150); return page.locator(".tool").count(); });
   const line = (name) => page.locator("[role=treeitem] .name", { hasText: new RegExp(`^${name.replace(".", "\\.")}$`) }).first();
   const choose = (what) => page.locator(".menu .what", { hasText: what }).first().click();
   const pick = async (open, path) => { const [c] = await Promise.all([page.waitForEvent("filechooser"), open()]); await c.setFiles(path); };
@@ -52,7 +53,8 @@ async function use(browser, width) {
   assert.equal(csv, 'id,kind,note,twice\r\n1,Apple,,2\r\n2,Pear,"",4\r\n3,"a, ""b""","two\nlines",6\r\n');
   await left(); await line("orchard.db").click({ button: "right" });
   await pick(() => choose("Make a table of a file…"), file("More trees.csv", csv));
-  await see("3 rows, CSV"); await see("The table is made with this");
+  await see("3 rows, CSV."); await see("The table is made with this");
+  assert.equal(await dialog.evaluate((d) => { const b = d.getBoundingClientRect(); return [...d.querySelectorAll("button, textarea, p")].filter((e) => e.getBoundingClientRect().right > b.right).length; }), 0, "nothing sticks out");
   assert.equal(await dialog.locator("textarea").inputValue(), 'create table more_trees (\n  "id" integer primary key,\n  "kind" text not null,\n  "note" text,\n  "twice" integer not null\n)');
   assert.deepEqual(await dialog.locator("tbody tr").nth(1).locator("td").allInnerTexts(), ["2", "Pear", "empty", "4"]);
   await dialog.locator("textarea").fill((await dialog.locator("textarea").inputValue()).replace("more_trees", "saplings"));

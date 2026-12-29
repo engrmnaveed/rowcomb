@@ -3,6 +3,7 @@
 //! A driver never decides what may be done. It also never puts a password into an error, and whatever only reads is kept from writing by
 //! the database itself, not by a look at the text.
 pub mod clickhouse;
+pub mod duck;
 pub mod edit;
 pub mod lines;
 pub mod mongo;
@@ -169,14 +170,28 @@ impl Object {
     /// Its name for people: without the table it belongs to, the schema that everybody uses, and quotes.
     pub fn short(&self) -> String {
         let own = self.name.strip_prefix(&format!("{} ", self.of.as_deref().unwrap_or(""))).unwrap_or(&self.name);
-        let own = own.trim_start_matches("public.");
-        // Two quotes inside of a name are one that belongs to it. A single one there means that these are two names.
-        let bare = ['"', '`'].iter().find_map(|q| {
-            let (inside, twice) = (own.strip_prefix(*q)?.strip_suffix(*q)?, format!("{q}{q}"));
-            (!inside.replace(&twice, "").contains(*q)).then(|| inside.replace(&twice, &q.to_string()))
-        });
-        bare.unwrap_or_else(|| own.to_string())
+        without_quotes(own.trim_start_matches("public."))
     }
+    /// The same where its table is known already, so the schema of that table goes without saying. Statements put it in front again.
+    pub fn own_name(&self) -> String {
+        let of = self.of.as_deref().unwrap_or("");
+        let own = self.name.strip_prefix(&format!("{of} ")).unwrap_or(&self.name);
+        let mut quoted = false;
+        let point = of.char_indices().find(|(_, c)| {
+            quoted ^= ['"', '`'].contains(c);
+            *c == '.' && !quoted
+        });
+        let own = point.and_then(|p| own.strip_prefix(&of[..=p.0])).unwrap_or(own);
+        without_quotes(own.trim_start_matches("public."))
+    }
+}
+fn without_quotes(own: &str) -> String {
+    // Two quotes inside of a name are one that belongs to it. A single one there means that these are two names.
+    let bare = ['"', '`'].iter().find_map(|q| {
+        let (inside, twice) = (own.strip_prefix(*q)?.strip_suffix(*q)?, format!("{q}{q}"));
+        (!inside.replace(&twice, "").contains(*q)).then(|| inside.replace(&twice, &q.to_string()))
+    });
+    bare.unwrap_or_else(|| own.to_string())
 }
 
 /// The state of something that counts up.
@@ -254,6 +269,11 @@ pub trait Keep {
     fn is_over(&self, _line: &[u8]) -> bool {
         false
     }
+    /// How things of another database would stand in this one. Who owns something, and who may do what, belongs to a server and not to what is
+    /// in it, so that stays as `is` has it here. `counters` are those of the other one.
+    fn as_here(&mut self, was: &[Object], _counters: &[Counter], _is: &[Object]) -> Result<Vec<Object>> {
+        Ok(was.to_vec())
+    }
     /// What a person has to know before a roll back begins, if it can't be done in one step. `structure` means that more than rows differ,
     /// `tables` are those that differ, and `rows` is how many rows do.
     fn caveat(&mut self, _structure: bool, _tables: &[String], _rows: u64) -> Result<Option<String>> {
@@ -293,10 +313,48 @@ pub(crate) fn counted_window(w: &Window, all: impl FnOnce() -> Result<u64>) -> R
     Ok((first, end - first))
 }
 
+/// Takes some rows of many.
+pub type Piece<'a> = &'a mut dyn FnMut(&Rows) -> Result<()>;
+/// Hands rows on before they take much memory, however many there are and however long they are.
+pub(crate) struct Pieces<'a> {
+    each: Piece<'a>,
+    piece: Rows,
+    bytes: usize,
+    sent: bool,
+}
+impl<'a> Pieces<'a> {
+    const ROWS: usize = 5_000;
+    const BYTES: usize = 4 << 20;
+    pub fn new(t: &Table, each: Piece<'a>) -> Pieces<'a> {
+        let of = |f: fn(&Column) -> &String| t.columns.iter().map(f).cloned().collect();
+        let piece = Rows { columns: of(|c| &c.name), kinds: of(|c| &c.kind), rows: vec![], more: false, cut: false };
+        Pieces { each, piece, bytes: 0, sent: false }
+    }
+    pub fn push(&mut self, row: Vec<Option<String>>) -> Result<()> {
+        self.bytes += row.iter().flatten().map(String::len).sum::<usize>() + 24 * row.len();
+        self.piece.rows.push(row);
+        if self.piece.rows.len() >= Self::ROWS || self.bytes >= Self::BYTES { self.send() } else { Ok(()) }
+    }
+    fn send(&mut self) -> Result<()> {
+        (self.each)(&self.piece)?;
+        self.piece.rows.clear();
+        (self.bytes, self.sent) = (0, true);
+        Ok(())
+    }
+    pub fn end(mut self) -> Result<()> {
+        if self.sent && self.piece.rows.is_empty() { Ok(()) } else { self.send() }
+    }
+}
+/// So long a single statement may take that goes through a whole table to save it.
+pub(crate) const HOURS: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
 /// One family of databases: what the memory needs, and what people and agents look at.
 pub trait Driver: Keep + Send {
     /// One window of a table's rows.
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows>;
+    /// Every row that a window would show if it had no end, in pieces: each row once, whoever writes meanwhile. The first piece names the
+    /// columns, also if there is no row at all.
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()>;
     /// How many rows a window without a limit would have. That can take long in a large table.
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64>;
     /// One question by somebody else. The database itself has to keep it from writing.
@@ -328,9 +386,9 @@ pub trait Driver: Keep + Send {
         let itself = |o: &Object| ["table", "view", "materialized view"].contains(&o.kind.as_str()) && t.is_called(&o.name);
         Ok(self.objects()?.into_iter().filter(|o| o.of.as_ref().map_or_else(|| itself(o), |of| t.is_called(of))).collect())
     }
-    /// A value as JSON, for databases whose values have more types than JSON.
-    fn as_json(&self, _v: &str) -> Option<String> {
-        None
+    /// The values that a column can only have, where its type doesn't say them by itself.
+    fn choices(&mut self, _t: &Table) -> Result<Vec<(String, Vec<String>)>> {
+        Ok(vec![])
     }
     /// Which server this is, with its version, for people.
     fn server(&mut self) -> Result<String>;
@@ -345,5 +403,25 @@ pub trait Driver: Keep + Send {
     /// Whether it still leads to the right server, after a rest.
     fn still_fits(&mut self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Object;
+
+    #[test]
+    fn a_name_is_said_without_what_goes_without_saying() {
+        for (name, of, short, own) in [
+            ("farm.\"by roof\"", "farm.barns", "farm.\"by roof\"", "by roof"),
+            ("\"my farm\".\"by.roof\"", "\"my farm\".\"a.b\"", "\"my farm\".\"by.roof\"", "by.roof"),
+            ("\"by \"\"roof\"", "\"a.b\"", "by \"roof", "by \"roof"),
+            ("farm.barns tall", "farm.barns", "tall", "tall"),
+            ("public.by_roof", "public.barns", "by_roof", "by_roof"),
+            ("other.by_roof", "farm.barns", "other.by_roof", "other.by_roof"),
+        ] {
+            let o = Object { kind: "index".into(), name: name.into(), of: Some(of.into()), sql: String::new() };
+            assert_eq!((o.short().as_str(), o.own_name().as_str()), (short, own), "{name}");
+        }
     }
 }

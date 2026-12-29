@@ -8,6 +8,7 @@ import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
 import { Count, eventName, Label, Left, openItem, showDatabase, unfold } from "./left";
 import { Bring, bringIn } from "./bring";
+import { AddonTab } from "./addon";
 import { addressOf, Connect, openConnect, taken } from "./connect";
 import { keepNow, look } from "./look";
 import { menuKey, Menus, openMenuAt } from "./menu";
@@ -18,6 +19,8 @@ import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, databaseMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, tableEntries, themeEntries } from "./menus";
 import { menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
+import { PairTab } from "./pair";
+import { Shape } from "./shaping";
 import { AboutTab, StructureTab } from "./structure";
 import { chosen, copyText, shown, unselect, type Source } from "./select";
 import { activate, nameCheckpoint, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, state, tab, tell, time, type Tab } from "./state";
@@ -100,8 +103,8 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.table);
-const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "about" ? "database" : t.kind);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? t.other === undefined ? `${t.table}: before and now` : `${t.table}: in both` : t.kind === "overview" ? t.other === undefined ? "What changed" : `With ${t.other}` : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.kind === "addon" ? "Add-ons" : t.table);
+const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "about" ? "database" : t.kind === "addon" ? "plus" : t.kind);
 function Tabs() {
   const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
   useLayoutEffect(() => { box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [state.tab, state.tabs.length]);
@@ -149,11 +152,12 @@ function Middle() {
       {t.kind === "start" && <StartTab />}
       {t.kind === "table" && <TableTab t={t} />}
       {t.kind === "changes" && <ChangesTab t={t} />}
-      {t.kind === "overview" && <OverviewTab t={t} />}
+      {t.kind === "overview" && (t.other === undefined ? <OverviewTab t={t} /> : <PairTab t={{ ...t, other: t.other }} />)}
       {t.kind === "question" && <QuestionTab t={t} key={t.number} />}
       {t.kind === "structure" && <StructureTab t={t} />}
       {t.kind === "about" && <AboutTab t={t} />}
       {t.kind === "event" && <EventTab t={t} />}
+      {t.kind === "addon" && <AddonTab t={t} />}
     </section>
   );
 }
@@ -203,6 +207,7 @@ function Overlay() {
     );
   }
   if (state.overlay === "connect" && state.adding) return <Connect />;
+  if (state.overlay === "shape" && state.shaping) return <Shape />;
   if (state.overlay === "bring" && state.bringing) return <Bring key={state.bringing.file} />;
   if (state.overlay === "name") {
     const t = tab(), p = state.naming;
@@ -229,7 +234,7 @@ function NewRow() {
     <div class="shade"><div class="box wait dialog" role="dialog" aria-label={`A new row for ${f.table}`}><form ref={box} onSubmit={(e) => { e.preventDefault(); writeForm(); }}>
       <h2>A new row for {f.table}</h2>
       {(table?.columns ?? []).filter((c) => !c.generated).map((c) => {
-        const list = choices(c.kind), otherwise = c.default ? `otherwise ${c.default}` : c.nullable ? "may be empty" : "", hint = [c.kind, otherwise].filter(Boolean).join(", "), v = f.values[c.name] ?? "", day = /^date$/i.test(c.kind);
+        const list = f.choices?.[c.name] ?? choices(c.kind), otherwise = c.default ? `otherwise ${c.default}` : c.nullable ? "may be empty" : "", hint = [c.kind, otherwise].filter(Boolean).join(", "), v = f.values[c.name] ?? "", day = /^date$/i.test(c.kind);
         return (
           <label class="line" key={c.name}><span>{c.name}{table!.key.includes(c.name) && <small class="honey"> key</small>}</span>
             {list ? <select class="field" value={v} onChange={(e) => set(c.name, e.currentTarget.value)}><option value="">{hint}</option>{list.map((x) => <option key={x} value={x}>{x}</option>)}</select>
@@ -256,11 +261,11 @@ async function confirm() {
 function App() {
   const t = tab();
   const now = "db" in t ? db(t.db) : undefined;
-  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "about" ? "about it" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
+  const crumb = [now?.name, "table" in t ? t.table : "", (t.kind === "changes" || t.kind === "overview") && t.other !== undefined ? `compared with ${t.other}` : t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "about" ? "about it" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;
-  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Anything"]).map((n) => actions.find((a) => a.name === n)!);
+  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? t.other !== undefined ? ["Next Change", "One or Two Columns", "Only What Differs"] : ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Anything"]).map((n) => actions.find((a) => a.name === n)!);
   document.title = [t.kind === "start" ? "" : nameOf(t), now?.name, state.start?.project].filter(Boolean).join(" · ") || "Rowcomb";
   return (
     <div class={`app${now?.treated_as_production ? " live" : ""}`} onContextMenu={menuOn(pageMenu)}>
@@ -361,7 +366,7 @@ addEventListener("keydown", (e) => {
     return;
   }
   // A name is typed like in every form.
-  if (state.overlay === "name" || state.overlay === "connect" || state.overlay === "bring") {
+  if (state.overlay === "name" || ["connect", "bring", "shape"].includes(state.overlay ?? "")) {
     if (pressed === "Esc") { done(); back(); }
     return;
   }

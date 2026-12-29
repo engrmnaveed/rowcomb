@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 18. DuckDB is an add-on, and its own program does the work
+
+*December 30, 2026*
+
+**Decided:** Rowcomb doesn't contain DuckDB. When somebody opens such a file for the first time, it offers to fetch the program of DuckDB's makers, and asks it through pipes. The sums of all its packages are part of Rowcomb.
+
+**Why:** DuckDB is an engine and not a server that one could talk to, so whoever wants to read its files needs all of it. That is four times Rowcomb's own package, and most people never need it. Its program comes ready for every system, and its own switches keep a question from writing and from other files better than anything that we could build around it.
+
+**It costs:** one request over the network, after a yes. A new version of DuckDB's files needs a new version of Rowcomb. And each request starts a program, which takes about 20 milliseconds.
+
+**Think again if** its makers stop publishing the program for one of our systems, or if many people open DuckDB files first of all.
+
 ## 17. Steps 7 to 9 come before ten people have used it
 
 *December 29, 2026*

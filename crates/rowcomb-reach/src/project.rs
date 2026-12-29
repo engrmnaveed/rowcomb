@@ -1,12 +1,14 @@
 //! Looks through a project's files for its databases. It reads, and never runs anything.
 use crate::{
-    address::{Address, At, Kind, is_this_computer},
-    text::{Node, Vars, code_value, env_file, fill, in_code, is_open, yaml},
+    address::{Address, At, Kind, Secret, is_this_computer},
+    settings,
+    text::{Node, Vars, branches, code_value, env_file, fill, in_code, is_open, one_value, without_texts, written_in_code, yaml},
 };
+#[cfg(not(unix))]
+use std::io::Read as _;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -52,6 +54,11 @@ impl Tool {
             return Some(a);
         }
         let host = filled(&self.host);
+        // Whoever asks a variable for the place has set it somewhere. If that isn't here, nobody can say where this leads, and least of all that
+        // it is this computer. Only in development, and in tests, is a program really run without it.
+        let here = self.stage.as_deref().and_then(stage_of).is_some_and(|s| s == "development" || s == "test");
+        let asks = |t: &Option<String>| t.as_ref().map(|t| fill(t, known)).filter(|t| unset(t.clone()).is_empty() && t.starts_with("${"));
+        let missing = asks(&self.url).or_else(|| asks(&self.host).filter(|_| host.is_none())).filter(|_| !here);
         // `orchard_test${WORKER}` is `orchard_test` as long as nobody sets the variable.
         let database = filled(&self.database).map(|mut d| {
             while let Some((front, back)) = d.split_once("${").and_then(|(f, r)| Some((f, r.split_once('}')?.1))) {
@@ -63,8 +70,17 @@ impl Tool {
             return None;
         }
         let kind = self.kind?;
-        if kind == Kind::Sqlite {
-            return database.map(|d| Address::file(&d));
+        if kind.is_file() {
+            return database.map(|d| Address::file_of(kind, &d));
+        }
+        if let Some(name) = missing {
+            let why = match name.trim_start_matches("${").trim_end_matches('}') {
+                "" => "The project's own code says where it is, and Rowcomb doesn't run that".to_string(),
+                name => format!("The variable {name} says where it is, and it isn't set here"),
+            };
+            let database = database.unwrap_or_default();
+            let whole = Secret::new(format!("{}://…/{database}", kind.word()));
+            return Some(Address { kind, at: At::Unclear(why), database, user: None, whole });
         }
         let (port, user, password) = (filled(&self.port), filled(&self.user), filled(&self.password));
         Some(Address::from_parts(
@@ -75,6 +91,19 @@ impl Tool {
             user.as_deref(),
             password.as_deref(),
         ))
+    }
+
+    /// The variable that says where it is, if the settings ask one and nobody has set it.
+    pub fn unset(&self, known: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        if self.stage.as_deref().and_then(stage_of).is_some_and(|s| s == "development" || s == "test") {
+            return None;
+        }
+        let of = |t: &Option<String>| {
+            let t = fill(t.as_ref()?, known);
+            let name = t.strip_prefix("${")?.strip_suffix('}')?;
+            (!name.contains('$')).then(|| name.to_string())
+        };
+        of(&self.url).or_else(|| of(&self.host))
     }
 }
 
@@ -87,6 +116,12 @@ pub struct Project {
     pub env_files: BTreeMap<String, Vars>,
     /// What the shell has set where Rowcomb was started.
     pub outside: Vars,
+    /// What the project's compose files give to each of their services. Where they disagree, a variable is only its own name.
+    pub given: BTreeMap<String, Vars>,
+    /// The settings that each `manage.py` takes if nobody says others, by its folder.
+    pub modules: BTreeMap<String, String>,
+    /// Settings of Django that take everything from others: `from .base import *`.
+    pub takes: BTreeMap<String, Vec<String>>,
     compose_files: Vec<(String, Vec<(String, Node)>)>,
 }
 
@@ -137,8 +172,73 @@ pub fn is_worth_a_look(folder: &str) -> bool {
 }
 
 pub fn is_sqlite(path: &Path) -> bool {
-    let mut start = [0; 16];
-    fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"SQLite format 3\0"
+    match head_of(path) {
+        Head::Is(start) => start.starts_with(b"SQLite format 3\0"),
+        Head::Unread(bytes) => bytes >= 512 && bytes % 512 == 0,
+        Head::None => false,
+    }
+}
+/// Which kind of database a file holds, by how it begins.
+pub fn kind_of(path: &Path) -> Option<Kind> {
+    match head_of(path) {
+        Head::Is(start) if start[8..12] == *b"DUCK" => Some(Kind::DuckDb),
+        _ if is_taken(path) && path.extension().is_some_and(|e| ["duckdb", "ddb"].iter().any(|d| e.eq_ignore_ascii_case(d))) => {
+            Some(Kind::DuckDb)
+        }
+        _ => is_sqlite(path).then_some(Kind::Sqlite),
+    }
+}
+/// On Windows, DuckDB doesn't even let others read a file while it writes to it. Then only its name says what it is. Elsewhere this is never so,
+/// and there the file isn't opened for it.
+pub fn is_taken(path: &Path) -> bool {
+    cfg!(windows) && fs::File::open(path).is_err_and(|e| matches!(e.raw_os_error(), Some(32 | 33)))
+}
+/// How a file begins that may be a database.
+pub enum Head {
+    Is([u8; 20]),
+    /// There are too many such files, and only its size is known.
+    Unread(u64),
+    None,
+}
+/// On Unix, closing any handle of a file drops every lock that this whole program has on it. If SQLite is writing to it at that moment, for
+/// another request, others can write in the middle of that, and somebody's row is lost. So a database is opened once here, and that handle is
+/// never closed.
+#[cfg(unix)]
+pub fn head_of(path: &Path) -> Head {
+    use std::{
+        os::unix::fs::{FileExt as _, MetadataExt as _},
+        sync::Mutex,
+    };
+    static OPEN: Mutex<BTreeMap<(u64, u64), fs::File>> = Mutex::new(BTreeMap::new());
+    const MOST: usize = 100;
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let id = |m: &fs::Metadata| (m.dev(), m.ino());
+    let Ok(about) = fs::metadata(path).map_err(drop).and_then(|m| if m.is_file() { Ok(m) } else { Err(()) }) else { return Head::None };
+    let mut start = [0; 20];
+    if let Some(f) = open.get(&id(&about)) {
+        return if f.read_exact_at(&mut start, 0).is_ok() { Head::Is(start) } else { Head::None };
+    }
+    if open.len() >= MOST {
+        return Head::Unread(about.len());
+    }
+    let Ok(f) = fs::File::open(path) else { return Head::None };
+    let read = f.read_exact_at(&mut start, 0).is_ok();
+    // An empty one can become a database at this very moment. What holds something else never has a lock of SQLite.
+    if !read || start.starts_with(b"SQLite") {
+        match f.metadata() {
+            Ok(m) if !open.contains_key(&id(&m)) => drop(open.insert(id(&m), f)),
+            _ => std::mem::forget(f),
+        }
+    }
+    if read { Head::Is(start) } else { Head::None }
+}
+#[cfg(not(unix))]
+pub fn head_of(path: &Path) -> Head {
+    let mut start = [0; 20];
+    match fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)) {
+        Ok(()) => Head::Is(start),
+        Err(_) => Head::None,
+    }
 }
 
 /// What a word such as `prod` in a file's or section's name says about its use. Only a hint.
@@ -161,7 +261,11 @@ fn list(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let name = entry.file_name().to_string_lossy().into_owned();
         // Links aren't followed: they can lead out of the project, or in circles.
         match entry.file_type() {
-            Ok(t) if t.is_dir() && (!name.starts_with('.') || name == ".devcontainer") && !SKIP.contains(&name.as_str()) => {
+            Ok(t)
+                if t.is_dir()
+                    && (!name.starts_with('.') || [".devcontainer", ".wrangler"].contains(&name.as_str()))
+                    && !SKIP.contains(&name.as_str()) =>
+            {
                 folders.push(entry.path())
             }
             Ok(t) if t.is_file() || t.is_symlink() && name.starts_with(".env") => files.push(entry.path()),
@@ -237,9 +341,10 @@ impl Project {
     /// The value of a variable for a program that runs in `dir`: the shell first, then the `.env` files on the way up to the top.
     /// With a stage, such as `production`, that stage's own files count more.
     pub fn variable(&self, dir: &str, name: &str, stage: Option<&str>) -> Option<String> {
-        if let Some(v) = self.outside.get(name) {
-            return Some(v.clone());
-        }
+        self.outside.get(name).cloned().or_else(|| self.in_files(dir, name, stage))
+    }
+    /// The same without the shell, of which a container knows nothing.
+    pub fn in_files(&self, dir: &str, name: &str, stage: Option<&str>) -> Option<String> {
         let mut dir = Some(dir.trim_matches('/'));
         while let Some(d) = dir {
             let own = stage.map(|s| [format!(".env.{s}.local"), format!(".env.{s}")]);
@@ -254,7 +359,7 @@ impl Project {
         None
     }
 
-    fn add(&mut self, mut address: Address, file: String, name: &str, stage: Option<&str>) {
+    pub(crate) fn add(&mut self, mut address: Address, file: String, name: &str, stage: Option<&str>) {
         if let At::File(path) = &address.at {
             address.at = At::File(self.settle(&file, path));
         }
@@ -273,7 +378,7 @@ impl Project {
                 .find(|a| a.join("manage.py").exists())
                 .unwrap_or(&here)
                 .to_path_buf();
-        } else if file.ends_with("config/database.yml") {
+        } else if file.rsplit_once('/').is_some_and(|(d, n)| (d == "config" || d.ends_with("/config")) && n.starts_with("database.")) {
             here = here.parent().unwrap_or(&here).to_path_buf();
         }
         let places = [here.clone(), here.parent().unwrap_or(&here).to_path_buf(), self.top.clone(), here.join("prisma"), here.join("db")];
@@ -310,8 +415,13 @@ impl Project {
         let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
         let file = self.short(path);
         let ends = |all: &[&str]| all.iter().any(|e| name.ends_with(e));
-        if ends(&[".db", ".sqlite", ".sqlite3", ".db3"]) && is_sqlite(path) {
-            let address = Address::file(&file);
+        // Beside the databases of Cloudflare's workers lies what their tool keeps for itself.
+        let kept = file.contains(".wrangler/") && (!file.contains("/d1/") || name.starts_with("metadata"));
+        if ends(&[".db", ".sqlite", ".sqlite3", ".db3", ".duckdb", ".ddb"])
+            && !kept
+            && let Some(kind) = kind_of(path)
+        {
+            let address = Address::file_of(kind, &file);
             return self.finds.push(Find { address, file, name: String::new(), stage: None, service: None });
         }
         let wanted = |p: &mut Self, f: fn(&mut Self, &str, &str)| {
@@ -331,7 +441,7 @@ impl Project {
             wanted(self, Self::prisma)
         } else if name.starts_with("drizzle") && name.contains("config") && ends(&[".ts", ".js", ".mjs", ".cjs", ".mts", ".json"]) {
             wanted(self, Self::drizzle)
-        } else if name == "database.yml" {
+        } else if name.starts_with("database.") && name.ends_with(".yml") && (name == "database.yml" || file.contains("config/")) {
             wanted(self, Self::rails)
         } else if (name.starts_with("application") || file.contains("src/main/resources/")) && (is_yaml || name.ends_with(".properties")) {
             wanted(self, Self::spring)
@@ -339,19 +449,37 @@ impl Project {
             wanted(self, Self::dotnet)
         } else if name == "alembic.ini" {
             wanted(self, Self::alembic)
-        } else if name.ends_with(".py") && !name.starts_with("test_") && (name.contains("settings") || file.contains("settings/")) {
+        } else if name == "manage.py" {
+            wanted(self, |p, file, text| {
+                let named = text.split_once("DJANGO_SETTINGS_MODULE").and_then(|(_, t)| t.split(['"', '\'']).nth(2));
+                if let Some(module) = named.filter(|m| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || "._".contains(c))) {
+                    p.modules.insert(file.rsplit_once('/').map_or("", |f| f.0).to_string(), module.to_string());
+                }
+            })
+        } else if name.ends_with(".py")
+            && !name.starts_with("test_")
+            && (name.contains("settings") || name.ends_with("conf.py") || file.contains("settings/"))
+        {
             wanted(self, Self::django)
         } else if name.starts_with("knexfile.") {
             wanted(self, Self::knex)
         } else if ["dev.exs", "test.exs", "prod.exs", "runtime.exs"].iter().any(|n| file.ends_with(&format!("config/{n}"))) {
             wanted(self, Self::ecto)
+        } else if name == "wp-config.php" {
+            wanted(self, Self::wordpress)
+        } else if file.ends_with("supabase/config.toml") {
+            wanted(self, Self::supabase)
         } else if file.ends_with("config/config.json") {
             wanted(self, Self::sequelize)
+        } else if let Some(shape) = settings::shape(&file)
+            && let Some(text) = read(path)
+        {
+            self.own_settings(&file, &text, shape);
         }
     }
 
     /// Notes a tool's settings, and the database they lead to when nothing else is asked for.
-    fn tool(&mut self, tool: Tool, name: &str) {
+    pub(crate) fn tool(&mut self, tool: Tool, name: &str) {
         let dir = tool.file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         if let Some(a) = tool.address(&|n| self.variable(&dir, n, tool.stage.as_deref())) {
             // Settings that only name a variable add nothing to what was found where the variable is set.
@@ -399,6 +527,25 @@ impl Project {
                 _ => {}
             }
         }
+        let mut files = vec![];
+        s.get("env_file").into_iter().for_each(|n| n.flat("", &mut files));
+        let mut given = Vars::new();
+        for (_, f) in files.iter().filter(|(n, _)| !n.ends_with("required")) {
+            let path = format!("{dir}/{}", known(self, f).trim_start_matches("./"));
+            given.extend(self.env_files.get(path.trim_start_matches('/')).cloned().unwrap_or_default());
+        }
+        given.extend(env.clone());
+        match self.given.get_mut(service) {
+            Some(before) => {
+                let differ: Vec<String> = before.keys().chain(given.keys()).filter(|k| before.get(*k) != given.get(*k)).cloned().collect();
+                differ.into_iter().for_each(|k| {
+                    before.insert(k.clone(), format!("${{{k}}}"));
+                });
+            }
+            None => {
+                self.given.insert(service.to_string(), given);
+            }
+        }
         let image = known(self, s.at("image").unwrap_or(""));
         // The last part of an image's name says what it is. The rest is only where it comes from.
         let mut parts = image.rsplit('/');
@@ -418,7 +565,7 @@ impl Project {
         let by_settings =
             [("POSTGRES_PASSWORD", Kind::Postgres), ("MYSQL_ROOT_PASSWORD", Kind::MySql), ("MARIADB_ROOT_PASSWORD", Kind::MySql)];
         let given = || by_settings.iter().find(|(n, _)| built && env.contains_key(*n)).map(|b| b.1);
-        let Some(kind) = Kind::from_word(&image).or_else(given).filter(|k| !helper && !client && *k != Kind::Sqlite) else {
+        let Some(kind) = Kind::from_word(&image).or_else(given).filter(|k| !helper && !client && !k.is_file()) else {
             // An app names the databases that it uses.
             for (name, address) in databases_in(&env) {
                 self.add(address, file.to_string(), &format!("{service}.{name}"), None);
@@ -509,19 +656,26 @@ impl Project {
         if let Some(url) = in_code(block, "url") {
             let kind = in_code(block, "provider").and_then(|p| Kind::from_word(&p));
             self.tool(Tool { tool: "prisma", file: file.into(), kind, url: Some(url), ..Tool::default() }, "url");
+            // What changes the structure goes this way, past a pooler.
+            if let Some(url) = in_code(block, "directUrl") {
+                self.tool(Tool { tool: "prisma", file: file.into(), kind, url: Some(url), ..Tool::default() }, "directUrl");
+            }
         } else if block.contains("provider") {
             self.tools.push(Tool { tool: "prisma", file: file.into(), url: Some("${DATABASE_URL}".into()), ..Tool::default() });
         }
     }
 
     fn drizzle(&mut self, file: &str, text: &str) {
-        let text = without_comments(text, "//");
+        let text = without_texts(text, "//");
         let kind = in_code(&text, "dialect").or(in_code(&text, "driver")).and_then(|d| Kind::from_word(&d));
         let of = |n: &str| in_code(&text, n);
         // `config({ path: ".env.production" })` decides which file the address comes from.
         let env_file = of("path").filter(|p| p.contains(".env"));
-        let tool = Tool { tool: "drizzle", file: file.into(), env_file, kind, url: of("url").or(of("connectionString")), ..parts(&text) };
-        self.tool(tool, "dbCredentials");
+        let tool = Tool { tool: "drizzle", file: file.into(), env_file, kind, ..parts(&text) };
+        let name = ["url", "connectionString"].into_iter().find(|n| written_in_code(&text, n).is_some());
+        for (stage, url) in name.map_or(vec![(None, None)], |n| places(&text, &text, n)) {
+            self.tool(Tool { stage: stage.map(String::from), url, ..tool.clone() }, "dbCredentials");
+        }
     }
 
     fn rails(&mut self, file: &str, text: &str) {
@@ -625,21 +779,27 @@ impl Project {
     fn django(&mut self, file: &str, text: &str) {
         let text = without_comments(text, "#");
         // Each database is a block of its own with an `ENGINE`, wherever it stands in the file.
-        for (i, _) in text.match_indices("ENGINE") {
+        for line in text.lines().filter(|l| l.contains(" import ") && (l.contains('*') || l.contains("DATABASES"))) {
+            let Some(from) = line.trim().strip_prefix("from ").and_then(|l| l.split_once(" import ")).map(|l| l.0.trim()) else { continue };
+            let up = from.chars().take_while(|c| *c == '.').count();
+            let mut dir: Vec<&str> = file.split('/').collect();
+            dir.truncate(dir.len().saturating_sub(up));
+            let path = from[up..].replace('.', "/");
+            let path =
+                if up == 0 { path } else { dir.into_iter().chain([path.as_str()]).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/") };
+            self.takes.entry(file.to_string()).or_default().push(path);
+        }
+        // More than a few of them are no settings.
+        for (i, _) in text.match_indices("ENGINE").take(50) {
             let Some(block) = text[..i].rfind('{').and_then(|start| braces(&text[start..])) else { continue };
             let Some(kind) = in_code(block, "ENGINE").and_then(|e| Kind::from_word(&e)).filter(|k| *k != Kind::Redis) else { continue };
-            let of = |n: &str| in_code(block, n);
-            let host = of("HOST").filter(|h| !h.is_empty()).or((kind != Kind::Sqlite).then(|| "localhost".into()));
-            let tool = Tool {
-                tool: "django",
-                file: file.into(),
-                kind: Some(kind),
-                host,
-                port: of("PORT"),
-                database: of("NAME"),
-                ..Tool::default()
-            };
-            self.tool(Tool { user: of("USER"), password: of("PASSWORD"), ..tool }, "DATABASES");
+            let of = |n: &str| places(&text, block, n).swap_remove(0).1.filter(|v| v != "${}");
+            for (stage, host) in places(&text, block, "HOST") {
+                let host = host.filter(|h| !h.is_empty()).or((kind != Kind::Sqlite).then(|| "localhost".into()));
+                let (stage, port, database) = (stage.map(String::from), of("PORT"), of("NAME"));
+                let tool = Tool { tool: "django", file: file.into(), stage, kind: Some(kind), host, port, database, ..Tool::default() };
+                self.tool(Tool { user: of("USER"), password: of("PASSWORD"), ..tool }, "DATABASES");
+            }
         }
         // `env.db("DATABASE_URL", default="postgres://…")` and its relatives name a variable, an address or both.
         for ask in ["dj_database_url.config(", "dj_database_url.parse(", "env.db(", "env.db_url(", "env.dj_db_url("] {
@@ -661,8 +821,9 @@ impl Project {
         let env = |code: &str| {
             let after = ["get_env(\"", "fetch_env!(\""].iter().find_map(|w| code.split_once(w))?.1;
             let (name, more) = after.split_once('"')?;
-            // `System.get_env("DB_HOST") || "localhost"` and `System.get_env("DB_HOST", "localhost")`
-            let otherwise = more.lines().next().unwrap_or("").split('"').nth(1);
+            // `System.get_env("DB_HOST") || "localhost"` and `System.get_env("DB_HOST", "localhost")`. What it says before it gives up is no value.
+            let otherwise =
+                more.lines().next().unwrap_or("").split_once('"').filter(|m| !m.0.contains("raise")).and_then(|m| m.1.split('"').next());
             Some(otherwise.map_or(format!("${{{name}}}"), |o| format!("${{{name}:-{o}}}")))
         };
         let value = |block: &str, name: &str| {
@@ -671,7 +832,7 @@ impl Project {
                 // `"orchard_test#{System.get_env("MIX_TEST_PARTITION")}"`
                 return own.split(['"', '#']).next().map(String::from);
             }
-            let line = after.lines().next().unwrap_or("");
+            let line = one_value(after);
             let word: String = line.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             env(line).or_else(|| if word.is_empty() { None } else { env(text.split_once(&format!("{word} ="))?.1) })
         };
@@ -740,8 +901,43 @@ impl Project {
     }
 }
 
+/// What a setting of a block can be, and in which part of the settings, if the code decides that. `HOST: DB_HOST` is looked up where the name
+/// gets its value. What can't be read is a variable without a name, and what isn't there is none.
+fn places(text: &str, block: &str, name: &str) -> Vec<(Option<&'static str>, Option<String>)> {
+    let Some(mut code) = written_in_code(block, name) else { return vec![(None, None)] };
+    if !code.is_empty()
+        && code.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && !code.starts_with(|c: char| c.is_ascii_digit())
+        && code != "None"
+    {
+        // One that gets several values depends on something.
+        let mut all = assigned(text, code);
+        code = if all.len() == 1 { all.remove(0) } else { "?" };
+    }
+    let one = |c: &str| match c {
+        "" | "None" | "null" | "undefined" => None,
+        c => Some(code_value(c).unwrap_or(if c.bytes().all(|b| b.is_ascii_digit()) { c.into() } else { "${}".into() })),
+    };
+    match branches(code) {
+        Some((first, a, b)) => {
+            let part = |production: Option<bool>| production.map(|p| if p { "production" } else { "development" });
+            vec![(part(first), one(a)), (part(first.map(|f| !f)), one(b))]
+        }
+        None => vec![(None, one(code))],
+    }
+}
+/// Every value that a name gets in code: `DB_HOST = …`, `const url = …`
+fn assigned<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let starts = text.match_indices(name).filter(|(i, _)| {
+        let line = text[..*i].rsplit('\n').next().unwrap_or("").trim();
+        ["", "const", "let", "var", "export const", "export let"].contains(&line)
+    });
+    let value = |i: usize| text[i + name.len()..].trim_start().strip_prefix('=').filter(|v| !v.starts_with('='));
+    starts.filter_map(|(i, _)| value(i)).map(|v| one_value(v.trim_start()).trim()).collect()
+}
+
 /// The text from an opening bracket to the one that closes it.
-fn braces(text: &str) -> Option<&str> {
+pub(crate) fn braces(text: &str) -> Option<&str> {
     let mut deep = 0;
     let end = text.char_indices().find(|(_, c)| {
         deep += i32::from(*c == '{') - i32::from(*c == '}');
@@ -764,7 +960,7 @@ fn parts(code: &str) -> Tool {
 }
 
 /// Takes out comments, but not the slashes in `postgres://`.
-fn without_comments(text: &str, mark: &str) -> String {
+pub(crate) fn without_comments(text: &str, mark: &str) -> String {
     let cut = |line: &str| {
         let end = line.match_indices(mark).map(|(i, _)| i).find(|i| {
             let before = &line[..*i];
@@ -814,7 +1010,7 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
             .or_else(|| if name.contains("ConnectionStrings") || name.contains("CONNECTION_STRING") { words(value, None) } else { None });
         // `file:` is used for much more than databases.
         if let Some(mut a) = address
-            && (a.kind != Kind::Sqlite || !value.starts_with("file:") || name.contains("DATABASE") || name.contains("DB"))
+            && (!a.kind.is_file() || !value.starts_with("file:") || name.contains("DATABASE") || name.contains("DB"))
         {
             // Programs for MongoDB often keep the name of the database apart. Two different ones say nothing.
             if a.kind == Kind::Mongo && a.database.is_empty() {
@@ -844,8 +1040,12 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
         let about = front.trim_end_matches('_').to_ascii_uppercase();
         let said = of(&["CONNECTION", "DRIVER", "DIALECT", "ENGINE", "TYPE", "CLIENT", "ADAPTER"]).and_then(Kind::from_word);
         let port = of(&["PORT"]);
-        let is_database =
-            said.is_some() || Kind::from_word(&about).is_some() || about.split('_').any(|w| ["DB", "DATABASE", "SQL", "PG"].contains(&w));
+        // `EXAMPLES_HOST` beside `EXAMPLES_DB` and `EXAMPLES_USER`
+        let around = of(&["DB", "DATABASE", "DBNAME", "DB_NAME"]).is_some() && of(&["USERNAME", "USER"]).is_some();
+        let is_database = around
+            || said.is_some()
+            || Kind::from_word(&about).is_some()
+            || about.split('_').any(|w| ["DB", "DATABASE", "SQL", "PG"].contains(&w));
         // Settings for a server that aren't used, because the same settings choose a file.
         let unused = lite.as_ref().is_some_and(|l| l.starts_with(front));
         // `DB_SSL_VERIFY_SERVER` is no server.

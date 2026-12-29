@@ -11,7 +11,8 @@ mod memory;
 mod text;
 
 use crate::{
-    Do, Driver, Edit, Keep as _, Next, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, plan, wire::Need, wire::Wire,
+    Do, Driver, Edit, HOURS, Keep as _, Next, Piece, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, plan, wire::Need,
+    wire::Wire,
 };
 use bson::{Bson, Doc, at};
 use rowcomb_reach::address::{Address, place};
@@ -998,7 +999,52 @@ fn holds(d: &Bson, find: &str) -> bool {
     }
 }
 
+/// A value that a row holds, as JSON that keeps its type.
+pub fn as_json(v: &str) -> Option<String> {
+    uncell(v).ok().map(|b| text::json(&b))
+}
+
 impl Driver for Mongo {
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()> {
+        let find = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase());
+        let mut c = fields!("find" => t.name.as_str(), "maxTimeMS" => HOURS, "allowDiskUse" => true);
+        if let Some(own) = w.condition() {
+            c.push(("filter".into(), text::filter(own)?.into()));
+        }
+        let mut sort: Doc = vec![];
+        if let Some((by, falling)) = &w.sort {
+            sort.push((by.clone(), if *falling { -1 } else { 1 }.into()));
+        }
+        if !t.key.is_empty() && !sort.iter().any(|s| s.0 == "_id") {
+            sort.push(("_id".into(), 1.into()));
+        }
+        if !sort.is_empty() {
+            c.push(("sort".into(), sort.into()));
+        }
+        let mut hand_on = |some: &mut Vec<Bson>| {
+            let mut r = spread(some, usize::MAX);
+            if r.columns.is_empty() {
+                (r.columns, r.kinds) = (vec!["_id".into()], vec!["objectId".into()]);
+            }
+            some.clear();
+            each(&r)
+        };
+        let (mut some, mut bytes, mut sent) = (vec![], 0, false);
+        self.raw_documents(c, &mut |b| {
+            let d = bson::read(b).map_err(|_| STRANGE)?;
+            if find.as_ref().is_none_or(|f| holds(&d, f)) {
+                bytes += b.len();
+                some.push(d);
+            }
+            if some.len() >= 5_000 || bytes >= 4 << 20 {
+                (bytes, sent) = (0, true);
+                hand_on(&mut some)?;
+            }
+            Ok(false)
+        })
+        .map_err(told)?;
+        if !sent || !some.is_empty() { hand_on(&mut some) } else { Ok(()) }
+    }
     fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
         if t.kind != "collection" {
             return Err(format!("{} is a {}, and only collections can be changed", t.name, t.kind));
@@ -1079,9 +1125,6 @@ impl Driver for Mongo {
         let said = serde_json::Value::Object(parts.collect());
         let text = serde_json::to_string_pretty(&said).unwrap_or_default();
         Ok(plan::mongodb(&said, run, text))
-    }
-    fn as_json(&self, v: &str) -> Option<String> {
-        uncell(v).ok().map(|b| text::json(&b))
     }
     fn server(&mut self) -> Result<String> {
         let about = self.run(fields!("buildInfo" => 1)).map_err(told)?;
@@ -1329,7 +1372,7 @@ impl Driver for Mongo {
         if out.is_empty() { Err("The server doesn't say whether something was written".into()) } else { Ok(out) }
     }
     fn is_closed(&self) -> bool {
-        self.broken
+        self.broken || !self.wire.get_ref().is_alive()
     }
     fn lack(&self) -> Option<String> {
         self.second.then(|| self.only_to_look())

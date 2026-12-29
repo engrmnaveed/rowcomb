@@ -22,9 +22,9 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
 | **The basics, finished** | What people miss in the first minutes | Done |
 | **Step 7** | See how a question runs, and names that know the structure | Done |
-| **Step 8** | ClickHouse, DuckDB and SQL Server | In work |
-| **Step 9** | Bring data in, change structure by forms, compare two databases | In work |
-| **0.3.0** | All of this goes out together | After step 9 |
+| **Step 8** | ClickHouse, DuckDB and SQL Server | Done, except for SQL Server |
+| **Step 9** | Bring data in, change structure by forms, compare two databases | Done |
+| **0.3.0** | All of this goes out together, except for SQL Server | Released on December 30, 2026 |
 
 ## Step 2: checkpoints, measured
 
@@ -134,7 +134,7 @@ Found by holding the product against its own plan on December 29, 2026.
 | Piece | Proof |
 |---|---|
 | **8.3** (done) ClickHouse: look, ask, save | The server itself refuses to write, and every published way past that fails |
-| **8.4** DuckDB, as a part that is fetched when it is first needed | Its size is shown first, its checksum is part of Rowcomb, and nothing is fetched without a yes. The same tests as for SQLite |
+| **8.4** (done) DuckDB, as an add-on that is fetched when it is first needed | Its size is shown first, its checksum is part of Rowcomb, and nothing is fetched without a yes. The same tests as for SQLite |
 | **8.5** SQL Server | The same tests as for the others. If the server can't keep a question from writing, Rowcomb says so and offers no questions to agents |
 
 **We rethink if** a family needs a core of its own. Then it is only looked at, and Rowcomb says that it remembers nothing there.
@@ -145,11 +145,13 @@ Found by holding the product against its own plan on December 29, 2026.
 |---|---|
 | **9.1** (done) Bringing in CSV and JSON, into a table that is there or a new one, after a look at what will be written | What was saved from a table and brought back is the same table, for each type of each family. It can be rolled back, and nothing is written if one row doesn't fit |
 | **9.2** (done) Saving a whole table or an answer to a file from the command line, however large | Ten million rows, with the program's memory within its limit |
-| **9.3** Changing structure by forms: columns, indexes, links, new tables. The statement is always shown before it runs | Each change is made on a real server, and rolled back |
-| **9.4** Comparing two databases, in structure and in rows | Random differences between two real databases are found exactly. Nothing is written to either of them |
-| **9.5** Making one like the other, for local and development databases | Afterwards they are equal, and it can be rolled back |
+| **9.3** (done) Changing structure by forms: columns, indexes, links, new tables. The statement is always shown before it runs | Each change is made on a real server, and rolled back |
+| **9.4** (done) Comparing two databases, in structure and in rows | Random differences between two real databases are found exactly. Nothing is written to either of them |
+| **9.5** (done) Making one like the other, for local and development databases | Afterwards they are equal, and it can be rolled back |
 
 ## 0.3.0, and after it
+
+**SQL Server isn't in 0.3.0.** Its test server comes with licence terms of its own, and whether to accept them isn't decided yet.
 
 All pieces above go out together. Then the whole product is held against the original plan once more, and what is still missing gets its own pieces here.
 

@@ -6,6 +6,7 @@ pub mod address;
 pub mod labels;
 pub mod listening;
 pub mod project;
+mod settings;
 pub mod text;
 
 use address::{Address, At, Kind, is_this_computer};
@@ -81,6 +82,16 @@ pub struct Reach {
     asked: RefCell<BTreeMap<u16, Listener>>,
 }
 
+/// A file says itself which kind of database it holds. `orchard.db` can be one or the other, and settings only have its name.
+fn as_it_is(address: &Address, top: &Path) -> Address {
+    match &address.at {
+        At::File(f) if address.kind.is_file() => {
+            Address { kind: project::kind_of(&top.join(f)).unwrap_or(address.kind), ..address.clone() }
+        }
+        _ => address.clone(),
+    }
+}
+
 /// What a database is known by, also outside of this project. Two projects can both have a `dev.db`, and those are not the same.
 fn known_as(address: &Address, services: &BTreeMap<String, Option<u16>>, top: &Path) -> String {
     match &address.at {
@@ -101,21 +112,17 @@ fn known_as(address: &Address, services: &BTreeMap<String, Option<u16>>, top: &P
 }
 
 impl Reach {
-    pub fn look(folder: &Path, outside: &Vars, labels: Labels, added: &[Added], lost: &[String], here: &dyn Listening) -> Reach {
+    pub fn look(folder: &Path, outside: &Vars, labels: Labels, added: &[Added], lost: &[Address], here: &dyn Listening) -> Reach {
         let mut project = project::look(folder, outside);
         for a in added {
             let stage = project::stage_of(&a.name).map(String::from);
             project.finds.push(Find { address: a.address.clone(), file: BY_HAND.into(), name: a.name.clone(), stage, service: None });
         }
         for file in lost {
-            project.finds.push(Find {
-                address: Address::file(file),
-                file: BY_CHECKPOINT.into(),
-                name: String::new(),
-                stage: None,
-                service: None,
-            });
+            project.finds.push(Find { address: file.clone(), file: BY_CHECKPOINT.into(), name: String::new(), stage: None, service: None });
         }
+        let top = project.top.clone();
+        project.finds.iter_mut().for_each(|f| f.address = as_it_is(&f.address, &top));
         let port = |f: &Find| match &f.address.at {
             At::Host(h, p) if is_this_computer(h) => Some(*p),
             _ => None,
@@ -172,6 +179,7 @@ impl Reach {
 
     /// Judges a database that a command names, which may be one that no file mentions. `inside` says that the command runs in a container.
     pub fn of(&self, address: &Address, here: &dyn Listening, inside: bool) -> Database {
+        let address = &as_it_is(address, &self.project.top);
         let id = known_as(address, &self.hosts, &self.project.top);
         if !matches!(address.at, At::Unclear(_))
             && let Some(d) = self.databases.iter().find(|d| d.identity == id)
@@ -305,13 +313,34 @@ impl Reach {
                 (label, why, listener, idle)
             }
         };
-        // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
-        let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));
-        if label.is_some() && only_production && idle {
-            (label, why) = (
-                None,
-                "It is on this computer and not running, but it comes from settings for production. It could be meant for a tunnel".into(),
-            );
+        // A file for production that names this computer is probably meant for a tunnel that isn't open yet, or something else says where it
+        // is. The same goes for staging.
+        let far = |f: &Find| matches!(f.stage.as_deref(), Some("production" | "staging"));
+        if label.is_some() && !finds.is_empty() && finds.iter().all(far) {
+            let part = finds[0].stage.as_deref().unwrap_or("");
+            match &address.at {
+                At::Socket(s) if s.is_empty() => {
+                    (label, why) =
+                        (None, format!("It names no host, and it comes from settings for {part}. Something else could say where it is"));
+                }
+                At::Socket(_) => {
+                    (label, why) = (
+                        None,
+                        format!(
+                            "It is this computer's own socket, but it comes from settings for {part}. Something else could say where it is"
+                        ),
+                    );
+                }
+                _ if idle => {
+                    (label, why) = (
+                        None,
+                        format!(
+                            "It is on this computer and not running, but it comes from settings for {part}. It could be meant for a tunnel"
+                        ),
+                    );
+                }
+                _ => {}
+            }
         }
         // Then, what the user has said. It was about whoever listened then. For somebody else it only counts if it is stricter than what can
         // be seen, and what it allowed is over.

@@ -7,7 +7,7 @@ import { showDatabase } from "./left";
 import { Key } from "./small";
 import { draw, openTab, refreshStart, state, tell, why } from "./state";
 
-const kinds = [["postgres", "PostgreSQL", 5432], ["mysql", "MySQL or MariaDB", 3306], ["mongodb", "MongoDB", 27017], ["mongodb+srv", "MongoDB, looked up by its name (Atlas and others)", 0], ["redis", "Redis or Valkey", 6379], ["clickhouse", "ClickHouse, over HTTP", 8123], ["sqlite", "SQLite, a file on this computer", 0]] as const;
+const kinds = [["postgres", "PostgreSQL", 5432], ["mysql", "MySQL or MariaDB", 3306], ["mongodb", "MongoDB", 27017], ["mongodb+srv", "MongoDB, looked up by its name (Atlas and others)", 0], ["redis", "Redis or Valkey", 6379], ["clickhouse", "ClickHouse, over HTTP", 8123], ["sqlite", "SQLite, a file on this computer", 0], ["duckdb", "DuckDB, a file on this computer", 0]] as const;
 type Name = "address" | "name" | "kind" | "host" | "port" | "database" | "user" | "password" | "ssh" | "more";
 export interface Adding { v: Record<Name, string>; busy: boolean; why: string; /** It is only the database that didn't answer. */ closed: boolean }
 export function openConnect() {
@@ -15,11 +15,13 @@ export function openConnect() {
   state.overlay = "connect";
   draw();
 }
+const isFile = (kind: string) => kind === "sqlite" || kind === "duckdb";
 const plain = (t: string | undefined) => { try { return decodeURIComponent(t ?? ""); } catch { return t ?? ""; } };
 /** Takes an address apart. The password goes into its own field, where nobody can read it. */
 export function taken(address: string): Partial<Record<Name, string>> | null {
   const text = address.trim().replace(/^["']|["']$/g, "");
-  if (/^sqlite:/i.test(text)) return { kind: "sqlite", host: "", database: plain(text.replace(/^sqlite:(\/\/\/|\/\/)?/i, "")) };
+  const own = /^(sqlite|duckdb):(\/\/\/|\/\/)?(.*)$/i.exec(text);
+  if (own) return { kind: own[1]!.toLowerCase(), host: "", database: plain(own[3]) };
   const m = text.match(/^([a-z0-9+]+):\/\/(?:(.*)@)?([^/?#]*)(?:\/([^?#]*))?(?:\?(.*))?$/i);
   if (!m) return null;
   const word = m[1]!.toLowerCase(), kind = word.startsWith("postgres") ? "postgres" : /^(mysql|mariadb)/.test(word) ? "mysql" : word === "rediss" || word === "valkey" ? "redis" : word;
@@ -30,7 +32,7 @@ export function taken(address: string): Partial<Record<Name, string>> | null {
 }
 /** The address without its password, which is sent on its own. */
 export function addressOf(v: Record<Name, string>): string {
-  if (v.kind === "sqlite") return `sqlite:///${v.database.trim()}`;
+  if (isFile(v.kind)) return `${v.kind}:///${v.database.trim()}`;
   const user = v.user.trim() && `${encodeURIComponent(v.user.trim())}@`, port = v.port.trim() && v.kind !== "mongodb+srv" ? `:${v.port.trim()}` : "";
   return `${v.kind}://${user}${v.host.trim()}${port}/${encodeURIComponent(v.database.trim())}${v.more.trim() && `?${v.more.trim()}`}`;
 }
@@ -53,7 +55,7 @@ async function add(a: Adding, anyway: boolean) {
 }
 
 export function Connect() {
-  const a = state.adding!, v = a.v, box = useRef<HTMLFormElement>(null), file = v.kind === "sqlite", port = kinds.find((k) => k[0] === v.kind)![2];
+  const a = state.adding!, v = a.v, box = useRef<HTMLFormElement>(null), file = isFile(v.kind), port = kinds.find((k) => k[0] === v.kind)![2];
   useLayoutEffect(() => { box.current?.querySelector("input")?.focus(); }, []);
   // The password doesn't stay in the page when this closes.
   useEffect(() => () => { state.adding = null; }, []);
@@ -67,7 +69,7 @@ export function Connect() {
       <h2>Add a database</h2>
       {line("address", "Paste an address", "postgres://ann@db.orchard.example/orchard, or fill in its parts below")}
       <label class="line"><span>Kind</span><select class="field" value={v.kind} onChange={(e) => set("kind", e.currentTarget.value)}>{kinds.map(([k, name]) => <option key={k} value={k}>{name}</option>)}</select></label>
-      {file ? line("database", "File", "/srv/orchard.db") : <>
+      {file ? line("database", "File", v.kind === "duckdb" ? "/srv/orchard.duckdb" : "/srv/orchard.db") : <>
         {line("host", "Server", "db.orchard.example")}
         {v.kind !== "mongodb+srv" && line("port", "Port", String(port))}
         {line("database", "Database", v.kind === "redis" ? "0" : "orchard")}
