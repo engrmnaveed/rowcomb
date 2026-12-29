@@ -6,6 +6,7 @@ pub mod address;
 pub mod labels;
 pub mod listening;
 pub mod project;
+mod settings;
 pub mod text;
 
 use address::{Address, At, Kind, is_this_computer};

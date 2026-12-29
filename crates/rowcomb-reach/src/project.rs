@@ -1,6 +1,7 @@
 //! Looks through a project's files for its databases. It reads, and never runs anything.
 use crate::{
     address::{Address, At, Kind, is_this_computer},
+    settings,
     text::{Node, Vars, code_value, env_file, fill, in_code, is_open, yaml},
 };
 use std::{
@@ -161,7 +162,11 @@ fn list(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let name = entry.file_name().to_string_lossy().into_owned();
         // Links aren't followed: they can lead out of the project, or in circles.
         match entry.file_type() {
-            Ok(t) if t.is_dir() && (!name.starts_with('.') || name == ".devcontainer") && !SKIP.contains(&name.as_str()) => {
+            Ok(t)
+                if t.is_dir()
+                    && (!name.starts_with('.') || [".devcontainer", ".wrangler"].contains(&name.as_str()))
+                    && !SKIP.contains(&name.as_str()) =>
+            {
                 folders.push(entry.path())
             }
             Ok(t) if t.is_file() || t.is_symlink() && name.starts_with(".env") => files.push(entry.path()),
@@ -254,7 +259,7 @@ impl Project {
         None
     }
 
-    fn add(&mut self, mut address: Address, file: String, name: &str, stage: Option<&str>) {
+    pub(crate) fn add(&mut self, mut address: Address, file: String, name: &str, stage: Option<&str>) {
         if let At::File(path) = &address.at {
             address.at = At::File(self.settle(&file, path));
         }
@@ -310,7 +315,9 @@ impl Project {
         let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
         let file = self.short(path);
         let ends = |all: &[&str]| all.iter().any(|e| name.ends_with(e));
-        if ends(&[".db", ".sqlite", ".sqlite3", ".db3"]) && is_sqlite(path) {
+        // Beside the databases of Cloudflare's workers lies what their tool keeps for itself.
+        let kept = file.contains(".wrangler/") && (!file.contains("/d1/") || name.starts_with("metadata"));
+        if ends(&[".db", ".sqlite", ".sqlite3", ".db3"]) && !kept && is_sqlite(path) {
             let address = Address::file(&file);
             return self.finds.push(Find { address, file, name: String::new(), stage: None, service: None });
         }
@@ -345,13 +352,21 @@ impl Project {
             wanted(self, Self::knex)
         } else if ["dev.exs", "test.exs", "prod.exs", "runtime.exs"].iter().any(|n| file.ends_with(&format!("config/{n}"))) {
             wanted(self, Self::ecto)
+        } else if name == "wp-config.php" {
+            wanted(self, Self::wordpress)
+        } else if file.ends_with("supabase/config.toml") {
+            wanted(self, Self::supabase)
         } else if file.ends_with("config/config.json") {
             wanted(self, Self::sequelize)
+        } else if let Some(shape) = settings::shape(&file)
+            && let Some(text) = read(path)
+        {
+            self.own_settings(&file, &text, shape);
         }
     }
 
     /// Notes a tool's settings, and the database they lead to when nothing else is asked for.
-    fn tool(&mut self, tool: Tool, name: &str) {
+    pub(crate) fn tool(&mut self, tool: Tool, name: &str) {
         let dir = tool.file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         if let Some(a) = tool.address(&|n| self.variable(&dir, n, tool.stage.as_deref())) {
             // Settings that only name a variable add nothing to what was found where the variable is set.
@@ -764,7 +779,7 @@ fn parts(code: &str) -> Tool {
 }
 
 /// Takes out comments, but not the slashes in `postgres://`.
-fn without_comments(text: &str, mark: &str) -> String {
+pub(crate) fn without_comments(text: &str, mark: &str) -> String {
     let cut = |line: &str| {
         let end = line.match_indices(mark).map(|(i, _)| i).find(|i| {
             let before = &line[..*i];

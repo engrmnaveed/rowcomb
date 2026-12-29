@@ -229,7 +229,7 @@ fn quoted(code: &str) -> Option<(&str, &str)> {
 }
 
 /// How programs ask for a variable. What follows is its name, in quotes or not.
-const ASKS: [&str; 15] = [
+pub(crate) const ASKS: [&str; 15] = [
     "process.env.",
     "process.env[",
     "import.meta.env.",
