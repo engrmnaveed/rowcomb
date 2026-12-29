@@ -5,6 +5,7 @@
 pub mod beside;
 pub mod bring;
 pub mod change;
+pub mod compare;
 pub mod connections;
 pub mod data;
 pub mod files;

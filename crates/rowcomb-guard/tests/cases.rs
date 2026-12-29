@@ -566,6 +566,8 @@ fn it_guards_its_own_controls() {
             "script -q /dev/null rowcomb label orchard development",
             "expect -c 'spawn rowcomb label orchard development'",
             "/usr/local/bin/rowcomb allow-rows orchard",
+            "rowcomb bring orchard trees trees.csv",
+            "rowcomb make-like orchard orchard_test",
             "rowcomb plugin remove",
             "rwc label orchard development",
             "rwc plugin remove",

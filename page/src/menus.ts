@@ -10,7 +10,7 @@ import type { Entry, Item } from "./menu";
 import { chooseFile } from "./bring";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
 import { newTable, shapeColumn, shapeTable } from "./shaping";
-import { apply, askForName, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
+import { apply, askForName, askRollBack, changesOf, closeTabs, compareWith, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -149,6 +149,8 @@ export function tableEntries(name: string, table: string): Entry[] {
 export function databaseMenu(name: string): Entry[] {
   const d = db(name), c = state.changes[name], changed = typeof c === "object" && (c.tables.length > 0 || c.others.length > 0);
   const open = state.focus === "left" && state.shown && state.left === "databases" && state.open.has(name);
+  // Of Redis and ClickHouse nothing is known but the rows.
+  const others = (state.start?.databases ?? []).filter((o) => o.kind === d?.kind && o.name !== name && (!["redis", "clickhouse"].includes(o.kind) || (o.remembers && !!d?.remembers)));
   return [
     { name: open ? "Fold it up" : "Show its tables", icon: "table", run: () => (open ? openItem({ kind: "db", db: name }) : showDatabase(name)) },
     { name: "New question", icon: "question", key: keyOfAction("New Question"), run: () => newQuestion("", name) },
@@ -156,7 +158,8 @@ export function databaseMenu(name: string): Entry[] {
     { name: "Refresh", icon: "refresh", run: () => void loadTables(name) },
     mayChange(name) && d?.kind !== "redis" && { name: "New table…", icon: "table", run: newTable(name) },
     mayChange(name) && d?.kind !== "redis" && { name: "Make a table of a file…", icon: "plus", run: () => chooseFile(name, null) },
-    d?.remembers && "-",
+    (d?.remembers || others.length > 0) && "-",
+    others.length > 0 && { name: "Compare it with", icon: "changes", items: others.map((o) => ({ name: o.name, run: () => void compareWith(name, o.name) })) },
     d?.remembers && { name: "What changed", icon: "changes", key: keyOfAction("What Changed in This Database"), run: () => openTab({ kind: "overview", db: name }) },
     d?.remembers && { name: "Remember it as it is now", icon: "clock", key: keyOfAction("Remember This State"), run: () => void takeCheckpoint(name) },
     changed && { name: "Roll back everything…", icon: "undo", key: keyOfAction("Roll Back Everything"), run: () => askRollBack("everything", { db: name }) },
@@ -169,15 +172,15 @@ export function databaseMenu(name: string): Entry[] {
 }
 /** What can be done with one row of a comparison, or with all that are ticked if it is one of them. `column` is the one under the mouse. */
 export function changeMenu(t: Extract<Tab, { kind: "changes" }>, r: Change, column?: string): Entry[] {
-  const c = changesOf(t.db, t.table), marked = ticked(t), some = marked.some((x) => x.id === r.id) ? marked : [r], n = some.length, l = languageOf(t.db);
+  const c = changesOf(t.db, t.table, t.other), marked = ticked(t), some = marked.some((x) => x.id === r.id) ? marked : [r], n = some.length, l = languageOf(t.db);
   const i = column === undefined || !c ? -1 : c.columns.indexOf(column), was = r.before?.[i], is = r.now?.[i], kind = (k: string) => tableOf(t.db, t.table)?.columns.find((x) => x.name === k)?.kind ?? "";
   return [
-    mayChange(t.db) && !!c?.key.length && { name: n > 1 ? `Roll back these ${n} rows…` : "Roll back this row…", icon: "undo", key: keyOfAction("Roll Back This Row"), strong: true, run: () => askRollBack("row", { db: t.db, table: t.table, rows: some }) },
+    mayChange(t.db) && !!c?.key.length && { name: `${t.other === undefined ? "Roll back" : "Make"} ${n > 1 ? `these ${n} rows` : "this row"}${t.other === undefined ? "" : ` like in ${t.other}`}…`, icon: "undo", key: keyOfAction("Roll Back This Row"), strong: true, run: () => askRollBack("row", { db: t.db, other: t.other, table: t.table, rows: some }) },
     act("Mark as Reviewed", { name: some.every((x) => x.reviewed) ? "Not reviewed" : "Reviewed", icon: "check", run: () => void review(some) }),
     act("Tick This Row", { name: t.ticks?.includes(r.id) ? "Take the tick away" : "Tick it", run: () => tick(t, r.id) }),
     "-",
-    was != null && { name: "Copy the value as it was", icon: "copy", run: () => void copyText(was, "The old value") },
-    is != null && is !== was && { name: "Copy the value as it is", icon: was == null ? "copy" : undefined, run: () => void copyText(is, "The new value") },
+    was != null && { name: t.other === undefined ? "Copy the value as it was" : `Copy the value in ${t.other}`, icon: "copy", run: () => void copyText(was, "The old value") },
+    is != null && is !== was && { name: t.other === undefined ? "Copy the value as it is" : `Copy the value in ${t.db}`, icon: was == null ? "copy" : undefined, run: () => void copyText(is, "The new value") },
     "-",
     !!r.now && !!c?.key.length && { name: "Show it in the table", icon: "table", run: () => void openFiltered(t.db, t.table, c.key.reduce((f, k, j) => l.and(f, l.is(k, r.key[j] ?? null, kind(k))), "")) },
     act("Only What Differs", { checked: !!look.onlyDifferent }),

@@ -206,7 +206,7 @@ export function middleMenu(): Entry[] {
   if (t.kind === "overview" || t.kind === "about") return [...databaseMenu(t.db), ...rest()];
   if (t.kind === "event") return [...eventMenu(t.entry), ...rest()];
   if (t.kind === "changes") {
-    const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table)?.key.length;
+    const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table, t.other)?.key.length;
     return [
       rows.length > 0 && act("Mark the Whole Table as Reviewed", { name: "The whole table is reviewed", icon: "check" }),
       rows.length > 0 && may && { name: all ? "Take all ticks away" : "Tick every row", run: () => { t.ticks = all ? [] : rows.map((r) => r.id); draw(); } },

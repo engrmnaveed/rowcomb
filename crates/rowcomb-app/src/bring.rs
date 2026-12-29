@@ -317,8 +317,9 @@ impl App {
         };
         let kind = match l.form {
             Form::Json => "JSON".to_string(),
-            Form::Csv { between: b'\t' } => "CSV with tabs".into(),
-            Form::Csv { between } => format!("CSV with \"{}\"", between as char),
+            Form::Csv { between: b',' } => "CSV".into(),
+            Form::Csv { between: b'\t' } => "CSV with tabs between the values".into(),
+            Form::Csv { between } => format!("CSV with {} between the values", between as char),
         };
         let (goes, why) = goes.map_or_else(|e| (vec![], Some(e)), |g| (g, None));
         Ok(

@@ -44,6 +44,7 @@ On your own computer the same command runs, and Rowcomb takes a checkpoint first
 - **Look:** a table with ten million rows opens [in less than a tenth of a second](docs/measurements.md#a-large-table-on-the-page). Filter it in the language of your database, or with a right click on a value. Resize, move and hide columns, follow links to other tables, and copy or save what you see. Every action has a key, too
 - **Ask:** in SQL, in MongoDB's own language, or with a command of Redis. A question can only read, whatever it says. What you asked is kept, and can have a name
 - **Change:** cells, rows and statements, after you have seen how many rows it is about
+- **Shape and move:** change columns, indexes and tables with forms that show their statement, bring in CSV and JSON, save tables of any size, and compare two databases or make one like the other
 - **For agents too:** they get the same answers from commands, without ever holding a password. They see no rows of production unless you allow it
 
 ## Install

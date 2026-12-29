@@ -45,6 +45,11 @@ async function use(browser, width) {
   await line("orchard.db").click(); await line("trees").click({ button: "right" }); await choose(/^Structure$/);
   await until("its columns", () => page.locator(".pane tbody tr").count());
 
+  /** Nothing may stick out of the window or be cut off, because a mouse that isn't a program can't reach it. */
+  const fits = async (what) => {
+    const out = await dialog.evaluate((d) => { const b = d.getBoundingClientRect(); return [...d.querySelectorAll("input, button, select, textarea, label, pre")].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < b.left || r.right > b.right + 0.5); }).map((e) => e.getAttribute("aria-label") ?? e.innerText); });
+    assert.deepEqual(out, [], `${width}: ${what} is cut off`);
+  };
   // The statement follows every letter, and only runs when it is whole.
   await page.getByRole("button", { name: "Add a column…" }).click();
   assert.ok(await dialog.getByRole("button", { name: "Run it" }).isDisabled());
@@ -52,6 +57,7 @@ async function use(browser, width) {
   assert.equal(await says(), `alter table trees add column "picked on" date default '2026-10-01'`);
   await dialog.locator("label", { hasText: "may be empty" }).click();
   assert.match(await says(), /not null default/);
+  await fits("a new column");
   await page.keyboard.press("Enter"); await gone();
   await see("The column is there");
   await until("it is shown", async () => (await page.locator(".pane tbody").first().innerText()).includes("picked on"));
@@ -66,6 +72,7 @@ async function use(browser, width) {
   await page.getByRole("button", { name: "Add an index…" }).click();
   await dialog.locator("label", { hasText: /^ ?metres$/ }).click(); await dialog.locator("label", { hasText: /^ ?kind$/ }).click(); await dialog.locator("label", { hasText: "No two rows" }).click();
   assert.equal(await says(), "create unique index trees_metres_kind_idx on trees (metres, kind)");
+  await fits("a new index");
   await dialog.getByRole("button", { name: "Run it" }).click(); await gone();
   await until("the index", async () => (await page.locator(".parts").allInnerTexts()).join().includes("trees_metres_kind_idx"));
   // Removing asks first, and says what goes.
@@ -88,6 +95,7 @@ async function use(browser, width) {
   await dialog.getByRole("button", { name: "One more column" }).click();
   await dialog.getByLabel("Name of the column").nth(2).fill("since"); await dialog.getByLabel("Type of the column").nth(2).fill("date");
   assert.equal(await says(), "create table pickers ( id integer primary key, name text, since date )");
+  await fits("a new table");
   await dialog.getByRole("button", { name: "Run it" }).click(); await gone();
   await until("the new table", async () => (await page.locator("[role=tab].on").innerText()).includes("pickers"));
   // Its tab keeps up with another name, and all of it can be rolled back.

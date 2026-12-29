@@ -68,13 +68,15 @@ impl App {
         let store = self.store(d);
         let copy = if large { Copy::All } else { Copy::Usual };
         let c = self.one_at_a_time(d, || store.take(&mut *self.open(d)?, kind, why, copy, news))?;
-        if let address::At::File(file) = &d.address.at {
-            // Once the file is deleted, nothing else may say that there was one.
-            let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
-            std::fs::write(store.folder().join("file.json"), text).map_err(|e| format!("The checkpoint can't be finished: {e}"))?;
-        }
+        self.write_file_name(d, &store)?;
         self.note("checkpoint", Some(&d.name), None, why);
         Ok(c)
+    }
+    /// Once a file is deleted, nothing else may say that there was one.
+    pub(crate) fn write_file_name(&self, d: &Database, store: &Store) -> Result<()> {
+        let address::At::File(file) = &d.address.at else { return Ok(()) };
+        let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
+        std::fs::write(store.folder().join("file.json"), text).map_err(|e| format!("The checkpoint can't be finished: {e}"))
     }
 
     pub fn checkpoint(&self, name: &str, large: bool, person: &mut dyn Person, news: rowcomb_memory::News) -> Result<Answer> {
@@ -156,18 +158,7 @@ impl App {
         let pulse = self.open(&d)?.pulse().ok();
         let (c, changes) = self.changes_of(&d, table, since, most)?;
         let seen = self.reviewed(&d);
-        let mut tables = vec![];
-        for t in &changes.tables {
-            // The marks belong to what is kept, and people see it with its fields.
-            let mut one = json!(fields(&d, t));
-            for (r, row) in t.rows.iter().zip(one["rows"].as_array_mut().into_iter().flatten()) {
-                let id = crate::short_name(&json!([t.table, r]).to_string());
-                row["reviewed"] = json!(seen.contains(&id));
-                row["id"] = json!(id);
-            }
-            one["seen"] = json!(t.seen);
-            tables.push(one);
-        }
+        let tables: Vec<Value> = changes.tables.iter().map(|t| shown(&d, t, &seen)).collect();
         Ok(
             json!({"version": VERSION, "database": d.name, "since": about(&c), "tables": tables, "others": changes.others, "seen": changes.seen, "careful": changes.careful, "pulse": pulse}),
         )
@@ -212,7 +203,7 @@ impl App {
                 d.name,
                 ago(c.taken),
                 c.why.to_lowercase(),
-                tell(&changes, table.is_some())
+                tell(&changes, table.is_some(), None)
             ));
             json.push(json!({"database": d.name, "since": about(&c), "tables": changes.tables, "others": changes.others}));
         }
@@ -234,7 +225,8 @@ impl App {
         }
         let what = table.map_or("everything".to_string(), String::from);
         let careful = changes.careful.as_ref().map(|c| format!("\n{c}.")).unwrap_or_default();
-        let ask = format!("{}\nRolling back {what} in {} to the checkpoint {}.{careful}", tell(&changes, false), d.name, ago(c.taken));
+        let ask =
+            format!("{}\nRolling back {what} in {} to the checkpoint {}.{careful}", tell(&changes, false, None), d.name, ago(c.taken));
         confirm(person, &ask, &d, &format!("rowcomb rollback {}{}", d.name, table.map(|t| format!(" {t}")).unwrap_or_default()))?;
         let what = table.map_or(What::Everything, |t| What::Table(t.into()));
         let done = self.roll_back(&d, &c, &what, Some(&changes.seen))?;
@@ -387,6 +379,18 @@ pub fn about(c: &Checkpoint) -> Value {
 }
 
 /// The same changes with a column for each field, for documents that are kept as one text.
+/// What changed in a table, for the page. `reviewed` names the changes that somebody has looked at.
+pub(crate) fn shown(d: &Database, t: &TableChanges, reviewed: &[String]) -> Value {
+    // The marks belong to what is kept, and people see it with its fields.
+    let mut one = json!(fields(d, t));
+    for (r, row) in t.rows.iter().zip(one["rows"].as_array_mut().into_iter().flatten()) {
+        let id = crate::short_name(&json!([t.table, r]).to_string());
+        row["reviewed"] = json!(reviewed.contains(&id));
+        row["id"] = json!(id);
+    }
+    one["seen"] = json!(t.seen);
+    one
+}
 fn fields(d: &Database, t: &TableChanges) -> TableChanges {
     let mut t = t.clone();
     if d.address.kind != address::Kind::Mongo || t.columns != ["_id", "document"] {
@@ -419,14 +423,16 @@ fn fields(d: &Database, t: &TableChanges) -> TableChanges {
 }
 
 /// Changes in words. With `rows`, the rows themselves as well.
-fn tell(c: &Changes, rows: bool) -> String {
+/// In words. `between` names two databases, if this isn't about two times.
+pub(crate) fn tell(c: &Changes, rows: bool, between: Option<(&str, &str)>) -> String {
     if c.tables.is_empty() && c.others.is_empty() {
         return "  Nothing has changed".into();
     }
     let n = |sign: &str, n: u64| if n == 0 { String::new() } else { format!("{sign}{n}") };
     let note = |t: &TableChanges| match () {
-        _ if t.made => "a new table".to_string(),
-        _ if t.dropped => "the table is gone".to_string(),
+        _ if t.made => between.map_or("a new table".to_string(), |b| format!("the table is only in {}", b.0)),
+        _ if t.dropped => between.map_or("the table is gone".to_string(), |b| format!("the table is only in {}", b.1)),
+        _ if between.is_some() && t.too_large => "too large to copy, so its rows weren't compared".to_string(),
         _ if t.unknown => "too large to copy, so what changed in it isn't known, and it can't be rolled back".to_string(),
         _ if t.too_large => "too large to copy, so it can't be rolled back".to_string(),
         _ => t.structure.join(", "),

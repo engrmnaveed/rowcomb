@@ -23,6 +23,8 @@ export interface TableChanges {
   table: string; columns: string[]; key: string[]; new: number; changed: number; gone: number; rows: Change[]; structure: string[]; made: boolean; dropped: boolean; too_large: boolean; unknown: boolean; /** Tells these changes from all others, also those that aren't listed. */ seen: string;
 }
 export interface Changes { database: string; since: Point; tables: TableChanges[]; others: string[]; seen: string; careful: string | null; /** What the database counted when this was compared. */ pulse: string | null }
+/** Two databases compared. Without `since`, only how they are made, and `why` says why. */
+export interface Pair { database: string; other: string; since: Point | null; at: number; why: string | null; tables: TableChanges[]; others: string[]; seen: string; careful: string | null }
 export interface Entry { time: number; folder: string; what: string; database: string | null; command: string | null; more: string }
 export interface Start { project: string; folder: string; databases: Db[]; person: boolean; now: number; version: string }
 

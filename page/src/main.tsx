@@ -18,6 +18,7 @@ import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, databaseMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, tableEntries, themeEntries } from "./menus";
 import { menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
+import { PairTab } from "./pair";
 import { Shape } from "./shaping";
 import { AboutTab, StructureTab } from "./structure";
 import { chosen, copyText, shown, unselect, type Source } from "./select";
@@ -101,7 +102,7 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.table);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? t.other === undefined ? `${t.table}: before and now` : `${t.table}: in both` : t.kind === "overview" ? t.other === undefined ? "What changed" : `With ${t.other}` : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.table);
 const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "about" ? "database" : t.kind);
 function Tabs() {
   const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
@@ -150,7 +151,7 @@ function Middle() {
       {t.kind === "start" && <StartTab />}
       {t.kind === "table" && <TableTab t={t} />}
       {t.kind === "changes" && <ChangesTab t={t} />}
-      {t.kind === "overview" && <OverviewTab t={t} />}
+      {t.kind === "overview" && (t.other === undefined ? <OverviewTab t={t} /> : <PairTab t={{ ...t, other: t.other }} />)}
       {t.kind === "question" && <QuestionTab t={t} key={t.number} />}
       {t.kind === "structure" && <StructureTab t={t} />}
       {t.kind === "about" && <AboutTab t={t} />}
@@ -258,11 +259,11 @@ async function confirm() {
 function App() {
   const t = tab();
   const now = "db" in t ? db(t.db) : undefined;
-  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "about" ? "about it" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
+  const crumb = [now?.name, "table" in t ? t.table : "", (t.kind === "changes" || t.kind === "overview") && t.other !== undefined ? `compared with ${t.other}` : t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "about" ? "about it" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;
-  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Anything"]).map((n) => actions.find((a) => a.name === n)!);
+  const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? t.other !== undefined ? ["Next Change", "One or Two Columns", "Only What Differs"] : ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Anything"]).map((n) => actions.find((a) => a.name === n)!);
   document.title = [t.kind === "start" ? "" : nameOf(t), now?.name, state.start?.project].filter(Boolean).join(" · ") || "Rowcomb";
   return (
     <div class={`app${now?.treated_as_production ? " live" : ""}`} onContextMenu={menuOn(pageMenu)}>

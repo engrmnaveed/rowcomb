@@ -81,16 +81,11 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             let d = app.fresh(text(v, "database")?)?;
             let id = text(v, "since")?;
             let c = app.store(&d).all().into_iter().find(|c| c.id == id).ok_or("This checkpoint is gone")?;
-            let what = match (v["table"].as_str(), v["keys"].as_array()) {
-                (None, _) => What::Everything,
-                (Some(t), None) => What::Table(t.into()),
-                (Some(t), Some(keys)) => What::Rows(
-                    t.into(),
-                    keys.iter().map(|k| k.as_array().into_iter().flatten().map(|p| p.as_str().map(String::from)).collect()).collect(),
-                ),
-            };
-            app.roll_back(&d, &c, &what, Some(text(v, "seen")?))
+            app.roll_back(&d, &c, &part(v), Some(text(v, "seen")?))
         }
+        "compare" => app.compare_for_page(text(v, "database")?, text(v, "other")?, v["table"].as_str(), 500),
+        // Only for local and development databases, like rolling back.
+        "make-like" => app.make_like(text(v, "database")?, text(v, "other")?, &part(v), text(v, "since")?, text(v, "seen")?),
         // These refuse everything but local and development databases.
         "edit" => app.edit(text(v, "database")?, text(v, "table")?, &rowcomb_app::change::edits(&v["edits"])?),
         "try" => app.try_change(text(v, "database")?, text(v, "statement")?),
@@ -133,6 +128,18 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
         // Nobody is there to confirm, so this can only make a label stricter.
         "label" => app.label(text(v, "database")?, text(v, "label")?, &mut Nobody).map(|a| a.json),
         _ => Err("Rowcomb doesn't know this".into()),
+    }
+}
+
+/// What of the changes is meant: all of them, those of a table, or single rows.
+fn part(v: &Value) -> What {
+    match (v["table"].as_str(), v["keys"].as_array()) {
+        (None, _) => What::Everything,
+        (Some(t), None) => What::Table(t.into()),
+        (Some(t), Some(keys)) => What::Rows(
+            t.into(),
+            keys.iter().map(|k| k.as_array().into_iter().flatten().map(|p| p.as_str().map(String::from)).collect()).collect(),
+        ),
     }
 }
 

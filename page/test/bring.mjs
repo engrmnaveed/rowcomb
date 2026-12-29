@@ -52,7 +52,8 @@ async function use(browser, width) {
   assert.equal(csv, 'id,kind,note,twice\r\n1,Apple,,2\r\n2,Pear,"",4\r\n3,"a, ""b""","two\nlines",6\r\n');
   await left(); await line("orchard.db").click({ button: "right" });
   await pick(() => choose("Make a table of a file…"), file("More trees.csv", csv));
-  await see("3 rows, CSV"); await see("The table is made with this");
+  await see("3 rows, CSV."); await see("The table is made with this");
+  assert.equal(await dialog.evaluate((d) => { const b = d.getBoundingClientRect(); return [...d.querySelectorAll("button, textarea, p")].filter((e) => e.getBoundingClientRect().right > b.right).length; }), 0, "nothing sticks out");
   assert.equal(await dialog.locator("textarea").inputValue(), 'create table more_trees (\n  "id" integer primary key,\n  "kind" text not null,\n  "note" text,\n  "twice" integer not null\n)');
   assert.deepEqual(await dialog.locator("tbody tr").nth(1).locator("td").allInnerTexts(), ["2", "Pear", "empty", "4"]);
   await dialog.locator("textarea").fill((await dialog.locator("textarea").inputValue()).replace("more_trees", "saplings"));

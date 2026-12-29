@@ -23,7 +23,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **The basics, finished** | What people miss in the first minutes | Done |
 | **Step 7** | See how a question runs, and names that know the structure | Done |
 | **Step 8** | ClickHouse, DuckDB and SQL Server | In work |
-| **Step 9** | Bring data in, change structure by forms, compare two databases | In work |
+| **Step 9** | Bring data in, change structure by forms, compare two databases | Done |
 | **0.3.0** | All of this goes out together | After step 9 |
 
 ## Step 2: checkpoints, measured
@@ -145,9 +145,9 @@ Found by holding the product against its own plan on December 29, 2026.
 |---|---|
 | **9.1** (done) Bringing in CSV and JSON, into a table that is there or a new one, after a look at what will be written | What was saved from a table and brought back is the same table, for each type of each family. It can be rolled back, and nothing is written if one row doesn't fit |
 | **9.2** (done) Saving a whole table or an answer to a file from the command line, however large | Ten million rows, with the program's memory within its limit |
-| **9.3** Changing structure by forms: columns, indexes, links, new tables. The statement is always shown before it runs | Each change is made on a real server, and rolled back |
-| **9.4** Comparing two databases, in structure and in rows | Random differences between two real databases are found exactly. Nothing is written to either of them |
-| **9.5** Making one like the other, for local and development databases | Afterwards they are equal, and it can be rolled back |
+| **9.3** (done) Changing structure by forms: columns, indexes, links, new tables. The statement is always shown before it runs | Each change is made on a real server, and rolled back |
+| **9.4** (done) Comparing two databases, in structure and in rows | Random differences between two real databases are found exactly. Nothing is written to either of them |
+| **9.5** (done) Making one like the other, for local and development databases | Afterwards they are equal, and it can be rolled back |
 
 ## 0.3.0, and after it
 

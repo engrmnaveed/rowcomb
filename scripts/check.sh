@@ -56,8 +56,9 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
       node test/adding.mjs & adding=$!
       node test/bring.mjs & bring=$!
       node test/forms.mjs & forms=$!
+      node test/compare.mjs & compare=$!
       failed=0
-      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring $forms; do wait "$test" || failed=1; done
+      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring $forms $compare; do wait "$test" || failed=1; done
       exit $failed
     })
   fi

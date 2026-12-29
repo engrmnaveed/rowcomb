@@ -13,6 +13,9 @@ What people notice, version by version. Everything else is in the pull requests.
 - **ClickHouse:** look at its tables, filter them, ask, see how a question runs, and save. Rowcomb changes and remembers nothing there
 - **Bring in CSV and JSON,** into a table that is there or a new one: drop the file on a table, or `rowcomb bring`. The file is looked at first, a checkpoint is taken, and all rows are written, or none if one doesn't fit
 - **Save a table however large it is,** also with `rowcomb save`. In a file, an empty text is `""` now, and nothing at all is NULL. So what goes out can come back as it was
+- **Change the structure with forms:** add, rename and remove columns, change their type or default, add indexes and links, make, rename and remove tables. Each form shows the statement that it runs, and all of it can be rolled back
+- **Compare two databases** of the same kind, in how they are made and row by row, and make one like the other: a row, a table, or everything. In the menu of a database, or with `rowcomb compare` and `rowcomb make-like`. Of production, only the structure is compared, and it is never changed
+- **MySQL and MariaDB: a view that pointed to a missing table** comes back when you roll back. Before, the roll back stopped half way
 - **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
 - In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own
 - With a menu open, a right click somewhere else opens the menu of that place. Before, it only closed the first one

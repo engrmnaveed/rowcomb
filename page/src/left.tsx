@@ -56,9 +56,10 @@ export const Label = ({ d }: { d: Db }) =>
   d.label === "production" ? <span class="lab prod">■ production</span> : d.label === "staging" ? <span class="lab stage">staging</span> : d.label === "development" ? <span class="lab dev">development</span> : d.label ? <span class="lab">local</span> : <span class="lab none">? no label</span>;
 const short: Record<string, string> = { postgresql: "PG", mysql: "MY", sqlite: "SL", redis: "RD", mongodb: "MG", sqlserver: "MS", clickhouse: "CH", unknown: "?" };
 
-export const Count = ({ n, c, g, words }: { n: number; c: number; g: number; words?: boolean }) => (
-  <span class="cnt">{n > 0 && <span class="n">+{n.toLocaleString("en")}{words && " new"} </span>}{c > 0 && <span class="c">~{c.toLocaleString("en")}{words && " changed"} </span>}{g > 0 && <span class="g">−{g.toLocaleString("en")}{words && " gone"}</span>}</span>
-);
+export const Count = ({ n, c, g, words }: { n: number; c: number; g: number; words?: true | readonly [string, string, string] }) => {
+  const [a, b, d] = words === true ? ["new", "changed", "gone"] : words ?? [];
+  return <span class="cnt">{n > 0 && <span class="n">+{n.toLocaleString("en")}{a && ` ${a}`} </span>}{c > 0 && <span class="c">~{c.toLocaleString("en")}{b && ` ${b}`} </span>}{g > 0 && <span class="g">−{g.toLocaleString("en")}{d && ` ${d}`}</span>}</span>;
+};
 const what: Record<string, [string, string]> = {
   stopped: ["■", "Stopped"], asked: ["!", "You were asked"], "let through": ["✓", "Ran after a checkpoint"], checkpoint: ["●", "Checkpoint"], "rolled back": ["✓", "Rolled back"], label: ["◆", "Label"],
   "allowed rows": ["◆", "Allowed rows"], "refused rows": ["◆", "No more rows"], forgot: ["○", "Deleted checkpoints"],

@@ -44,6 +44,8 @@ Without a command, it opens its page in your browser. In the same way:
   keep <database> <checkpoint> <name>
                                   Gives one a name, so that it isn't cleaned away
   changes [database] [table]      What changed since the checkpoint. --since <checkpoint>
+  compare <database> <other database> [table]
+                                  What differs between two of them, in how they are made and in their rows
   status                          What waits for you
   guard <command>                 Whether a command may run, or would destroy data in the wrong place
 
@@ -58,6 +60,8 @@ Only for you, in your own terminal:
                                   --leave <column> leaves one out
   allow-rows <database> [no]      Let agents see rows of a production database
   rollback <database> [table]     Put back what changed. --since <checkpoint>
+  make-like <database> <other database> [table]
+                                  Make the first one like the other. Only for local and development databases
   forget <database> [checkpoint]  Delete its checkpoints, or a single one
 
 For coding agents:
@@ -278,6 +282,17 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
                 let done = done?;
                 let more = if done["more"] == true { ". There are more, and only a table is saved whole" } else { "" };
                 Ok(Answer { text: format!("{} rows are in {file}{more}", done["rows"]), json: done })
+            })
+        }
+        "compare" | "make-like" => {
+            let w = read(&[], &[])?;
+            let (here, there, table) = match w.words.as_slice() {
+                [a, b] => (a, b, None),
+                [a, b, t] => (a, b, Some(t.as_str())),
+                _ => return Err(format!("Say which two: rowcomb {name} <database> <other database> [table]")),
+            };
+            app().and_then(|a| {
+                if name == "compare" { a.compare(here, there, table) } else { a.make_like_by_hand(here, there, table, &mut Terminal) }
             })
         }
         "bring" => {

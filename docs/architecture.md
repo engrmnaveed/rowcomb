@@ -222,6 +222,16 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 
 [A test](../crates/rowcomb-app/tests/change.rs) does this in every family of databases.
 
+**The structure** is changed by forms: columns, indexes, links, new tables, other names. A form does nothing by itself. It writes a statement in the language of the database, which stands in the form and follows every letter, and only that statement runs, on the same way as one that somebody has written. [Each of them is made on a real server](../page/test/shapes.mjs), the server says whether it came out as meant, and all are rolled back in the end. What SQLite can't change in a table that is there isn't offered.
+
+## Comparing two databases
+
+- **The other database is remembered, and this one is compared with that,** by the same code that says what changed since a checkpoint. So nothing is written to either of them, and random differences between two real databases [are found exactly](../crates/rowcomb-memory/tests/postgres.rs)
+- **Rows are only compared where a checkpoint may copy them,** which is local and development databases. For all others, only how both are made is compared: no row is read, and none is counted
+- **Making one like the other is a roll back** to what the other one held when both were compared. It has the same protections: a checkpoint of now comes first, what somebody has written since isn't lost without a word, and all of it is read again before it is final. MySQL and MariaDB can't do that in one step if the structure differs, and Rowcomb says so before
+- **Who owns something, and who may do what, stays as it is here.** That belongs to a server and not to its data, and the logins of the other one may not even be there. So it isn't listed as a difference either
+- Only databases of the same kind can be compared
+
 ## Files, out and in
 
 - **Saving** writes every row that a table or a filter shows, in the order of the page. It goes through the table in windows, inside of one moment where the database can hold one, so [ten million rows](../crates/rowcomb/tests/limits.rs) need no more memory than ten thousand. A file only has its name once it is whole

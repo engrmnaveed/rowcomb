@@ -1,6 +1,6 @@
 // Every action with its key. This is data, so another place can bring other keys, and each action can be found without one.
 import {
-  apply, askRollBack, changesOf, closeTab, current, currentChange, db, draw, isComparing, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
+  apply, askRollBack, changesIn, changesOf, closeTab, compareWith, current, currentChange, db, draw, isComparing, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
   activate, refreshStart, reload, review, reviewTable, runQuestion, setTheme, showPlan, sortBy, state, stricter, tab, takeCheckpoint, tell, tick, load, rowName, shownChanges, meantChanges, type Window3,
 } from "./state";
 import { moveColumn, setWidth, widthOf } from "./grid";
@@ -37,21 +37,23 @@ export function show(w: Window3) {
 }
 const inTable = () => tab().kind === "table";
 const inChanges = () => tab().kind === "changes";
+/** Reviewing is about what somebody has changed, and not about how two databases differ. */
+const mayReview = () => { const t = tab(); return t.kind === "changes" && t.other === undefined; };
 const inQuestion = () => tab().kind === "question";
 const remembers = () => !!db(current() ?? "")?.remembers;
 
 function nextChange(step: 1 | -1) {
   const t = tab();
   if (t.kind === "changes") {
-    const c = changesOf(t.db, t.table);
+    const c = changesOf(t.db, t.table, t.other);
     if (!c) return;
     const next = t.row + step;
     if (next >= 0 && next < shownChanges(t).length) { t.row = next; return draw(); }
     // On to the next table with changes.
-    const all = state.changes[t.db];
+    const all = changesIn(t.db, t.other);
     if (typeof all !== "object") return;
     const other = all.tables[all.tables.findIndex((x) => x.table === t.table) + step];
-    if (other) openTab({ kind: "changes", db: t.db, table: other.table, row: step > 0 ? 0 : Math.max(0, other.rows.length - 1), wide: null });
+    if (other) openTab({ kind: "changes", db: t.db, other: t.other, table: other.table, row: step > 0 ? 0 : Math.max(0, other.rows.length - 1), wide: null });
     else tell(step > 0 ? "That was the last change" : "That was the first change");
     return;
   }
@@ -143,6 +145,7 @@ function structure() {
 }
 function refresh() {
   const t = tab();
+  if ((t.kind === "overview" || t.kind === "changes") && t.other !== undefined) return void compareWith(t.db, t.other, false);
   if (t.kind === "table") void reload(t);
   void refreshStart();
   const c = current();
@@ -188,14 +191,14 @@ export const actions: Action[] = [
   { name: "Next Change", key: "F7", letter: "J", menu: "Changes", when: () => inTable() || inChanges(), run: () => nextChange(1) },
   { name: "Previous Change", key: "Shift+F7", letter: "K", menu: "Changes", when: () => inTable() || inChanges(), run: () => nextChange(-1) },
   { name: "What Changed in This Database", key: "Ctrl+Alt+O", menu: "Changes", when: remembers, run: () => { const name = current(); if (name) openTab({ kind: "overview", db: name }); } },
-  { name: "Mark as Reviewed", key: "Space", letter: "V", menu: "Changes", when: inChanges, run: () => void review() },
+  { name: "Mark as Reviewed", key: "Space", letter: "V", menu: "Changes", when: mayReview, run: () => void review() },
   { name: "Tick This Row", key: "T", menu: "Changes", when: inChanges, run: () => { const t = tab(), r = currentChange(); if (t.kind !== "changes" || !r) return; tick(t, r.id); if (t.row < shownChanges(t).length - 1) t.row++; draw(); } },
   { name: "Only What Differs", key: "D", menu: "Changes", when: inChanges, run: () => { look.onlyDifferent = !look.onlyDifferent; keep(); draw(); } },
-  { name: "Mark the Whole Table as Reviewed", key: "Shift+Space", menu: "Changes", when: inChanges, run: () => void reviewTable() },
+  { name: "Mark the Whole Table as Reviewed", key: "Shift+Space", menu: "Changes", when: mayReview, run: () => void reviewTable() },
   { name: "One or Two Columns", key: "U", letter: "U", menu: "Changes", when: inChanges, run: () => { const t = tab(); if (t.kind === "changes") { t.wide = !t.shown; draw(); } } },
   { name: "Open the Table", key: "F4", letter: "T", menu: "Changes", when: () => inChanges() || tab().kind === "structure", run: () => { const t = tab(); if ("table" in t) void openTable(t.db, t.table); } },
   { name: "Roll Back This Row", key: "Ctrl+Alt+Z", letter: "Z", menu: "Changes", when: () => meantChanges().length > 0, run: () => askRollBack("row") },
-  { name: "Roll Back This Table", key: "Ctrl+Alt+T", letter: "Y", menu: "Changes", when: () => { const m = meant(); return !!m?.table && !!changesOf(m.db, m.table); }, run: () => askRollBack("table") },
+  { name: "Roll Back This Table", key: "Ctrl+Alt+T", letter: "Y", menu: "Changes", when: () => { const m = meant(); return !!m?.table && !!changesOf(m.db, m.table, m.other); }, run: () => askRollBack("table") },
   { name: "Roll Back Everything", key: "Shift+Ctrl+Alt+Z", letter: "X", menu: "Changes", when: remembers, run: () => askRollBack("everything") },
   { name: "Remember This State", key: "Ctrl+Alt+S", letter: "M", menu: "Changes", when: remembers, run: () => void takeCheckpoint() },
 

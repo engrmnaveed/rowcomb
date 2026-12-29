@@ -16,6 +16,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000. `--where` takes a condition in the database's language | Refused, unless the user allowed rows |
 | `rowcomb ask <database> "<question>"` | One question that only reads, in SQL, as in `mongosh` or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
 | `rowcomb plan <database> "<question>"` | How the database would answer it, step by step. `--run` really does it, and measures | Refused, unless the user allowed rows |
+| `rowcomb compare <database> <other database> [table]` | What differs between two of them, in how they are made and in their rows | Rows only of local and development databases. Of all others, only how they are made |
 | `rowcomb save <database> <table or question> <file>` | Writes every row to a file, as CSV or JSON, by the end of its name. `--where` takes a condition | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
@@ -26,7 +27,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb plugin add [agent]` | Adds the plugin to the coding agents on this computer, with their own command | The same |
 | `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
-**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb bring`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
+**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb bring`, `rowcomb make-like`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
 
 ### What every answer keeps to
 
@@ -87,6 +88,8 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 
 **Everything is still there after a reload:** tabs, filters, questions, and how you have arranged the columns. Rowcomb keeps that on your computer, for each project. Of production, only the arrangement of the columns is kept, and neither tabs nor filters, which can hold somebody's name.
 
+- **Changing the structure:** the menu of a table, a column or an index has what can be done with it, and the menu of a database has "New table…". Each form shows the statement that it will run while you fill it in
+
 ## Finding your way, and asking
 
 - **The right mouse button answers everywhere,** and says what can be done with the thing under the mouse. Empty room counts as well: below the rows you add one, choose columns or save them, and below the databases you look for a table. The innermost place that has something to say answers, and at last the page itself, so no spot is silent. [A test](../page/test/menus.mjs) asks each one
@@ -108,6 +111,8 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **One table, before and now:** side by side, or in one. Switches hide new, changed or gone rows, and "only what differs" leaves out columns in which nothing changed
 - **Rolling back is where the change is:** a button at each row, ticks for several of them, with **Shift** for all in between, and the menu on a selection in the table itself. A tick belongs to what you saw. When that row changes again, the tick is gone
 - **Before anything is written or rolled back,** it is shown once more: each row by its key, each value as it is and as it will be, or the statement itself. The answer is about exactly that. If anything of it has changed in the meantime, also something that is too much to be listed, nothing happens. Only of a new table that is too large to copy, Rowcomb knows no more than the number of its rows
+
+- **Two databases:** "Compare it with" in the menu of a database holds it against another one of the same kind, in a tab of its own. It looks like what changed since a checkpoint, only that both sides have the name of their database. A row, a table or everything can be made like the other one. "Turn it around" swaps them
 
 ## While somebody else changes the table
 
