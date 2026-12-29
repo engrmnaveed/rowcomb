@@ -10,7 +10,7 @@ mod login;
 mod memory;
 mod text;
 
-use crate::{Do, Driver, Edit, Keep as _, Refused, Result, Rows, Run, Table, Way, Window, edit, wire::Need, wire::Wire};
+use crate::{Do, Driver, Edit, Keep as _, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, wire::Need, wire::Wire};
 use bson::{Bson, Doc, at};
 use rowcomb_reach::address::{Address, place};
 use std::{
@@ -997,6 +997,42 @@ fn holds(d: &Bson, find: &str) -> bool {
 }
 
 impl Driver for Mongo {
+    fn server(&mut self) -> Result<String> {
+        let about = self.run(fields!("buildInfo" => 1)).map_err(told)?;
+        Ok(format!("MongoDB {}", at(&about, "version").and_then(Bson::str).unwrap_or("")))
+    }
+    fn rights(&mut self, tables: &[Table]) -> Result<Option<Rights>> {
+        let said = self.run(fields!("connectionStatus" => 1, "showPrivileges" => true)).map_err(told)?;
+        let Some(info) = at(&said, "authInfo").and_then(Bson::doc) else { return Ok(None) };
+        let list = |n: &str| match at(info, n) {
+            Some(Bson::List(all)) => all.iter().filter_map(Bson::doc).cloned().collect::<Vec<_>>(),
+            _ => vec![],
+        };
+        let own: Vec<&Table> = tables.iter().filter(|t| t.holds_rows()).collect();
+        let n = own.len();
+        let Some(me) = list("authenticatedUsers").first().and_then(|u| at(u, "user").and_then(Bson::str).map(String::from)) else {
+            // Without a login one only gets here if the server asks nobody who they are.
+            return Ok(Some(Rights { login: None, all: true, tables: n, reads: n, changes: n }));
+        };
+        let rules = list("authenticatedUserPrivileges");
+        let may = |t: &Table, some: &[&str]| {
+            rules.iter().any(|r| {
+                let on = at(r, "resource").and_then(Bson::doc);
+                let is = |n: &str, v: &str| on.and_then(|o| at(o, n)).and_then(Bson::str).is_some_and(|x| x.is_empty() || x == v);
+                let here = is("db", &self.db) && is("collection", &t.name) || on.is_some_and(|o| at(o, "anyResource").is_some());
+                let does = |a: &Bson| a.str().is_some_and(|a| some.contains(&a));
+                here && matches!(at(r, "actions"), Some(Bson::List(all)) if all.iter().any(does))
+            })
+        };
+        let count = |some: &[&str]| own.iter().filter(|t| may(t, some)).count();
+        Ok(Some(Rights {
+            login: Some(me),
+            all: false,
+            tables: n,
+            reads: count(&["find"]),
+            changes: count(&["insert", "update", "remove"]),
+        }))
+    }
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
         let own = w.condition().map(text::filter).transpose()?.unwrap_or_default();
         let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()).map(|f| f.to_lowercase()) else {

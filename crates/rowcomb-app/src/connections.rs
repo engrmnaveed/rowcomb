@@ -172,7 +172,18 @@ impl App {
         } else if [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
-                Ok(db) => text += &db.lack().map_or("\nIt can be opened.".to_string(), |l| format!("\n{l}")),
+                Ok(mut db) => {
+                    text += &db.lack().map_or("\nIt can be opened.".to_string(), |l| format!("\n{l}"));
+                    // What the login may do is worth knowing at once, but not worth failing for.
+                    if let Some(r) = db.tables().and_then(|t| db.rights(&t)).ok().flatten() {
+                        if a.kind != Kind::Redis {
+                            text += &format!(" {}.", r.told(if a.kind == Kind::Mongo { "collections" } else { "tables" }));
+                        }
+                        if d.is_production() && (r.all || r.changes > 0) {
+                            text += &format!("\n{}.", crate::data::too_much(&d));
+                        }
+                    }
+                }
                 Err(why) => text += &format!("\n{why}"),
             }
         }

@@ -5,7 +5,7 @@
 mod memory;
 mod protocol;
 
-use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Way, Window, edit};
+use crate::{Column, Driver, Edit, Link, Object, Result, Rights, Rows, Run, Table, Way, Window, edit};
 use protocol::{Cell, Line, Told};
 use rowcomb_reach::address::Address;
 use std::time::Duration;
@@ -484,6 +484,22 @@ impl Mysql {
 }
 
 impl Driver for Mysql {
+    fn server(&mut self) -> Result<String> {
+        let version = self.line.version.trim_start_matches("5.5.5-").split('-').next().unwrap_or("").to_string();
+        Ok(format!("{} {version}", if self.maria { "MariaDB" } else { "MySQL" }))
+    }
+    fn rights(&mut self, tables: &[Table]) -> Result<Option<Rights>> {
+        let one = |r: Vec<Vec<Option<String>>>| r.into_iter().next().and_then(|r| r.into_iter().next().flatten());
+        let login = one(self.texts("select current_user()")?);
+        // MySQL only counts what comes from roles if they are named.
+        let roles = if self.maria { None } else { one(self.texts("select current_role()")?).filter(|r| r != "NONE") };
+        let sql = roles.map_or("show grants".to_string(), |r| format!("show grants for current_user() using {r}"));
+        let lines: Vec<String> = self.texts(&sql)?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect();
+        let own: Vec<String> = tables.iter().filter(|t| t.kind != "view").map(|t| t.name.clone()).collect();
+        let all = lines.iter().any(|l| l.starts_with("GRANT ALL PRIVILEGES ON *.* ") || l.contains("SUPER") && l.contains(" ON *.* "));
+        let (reads, changes) = crate::rights::from_grants(&lines, &self.db, &own);
+        Ok(Some(Rights { login, all, tables: own.len(), reads, changes }))
+    }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Mysql::rows(self, t, w)
     }

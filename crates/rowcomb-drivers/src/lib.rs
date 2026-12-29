@@ -9,11 +9,13 @@ pub mod mysql;
 pub mod names;
 pub mod postgres;
 pub mod redis;
+pub mod rights;
 pub mod sqlite;
 pub mod tls;
 mod wire;
 
 pub use edit::{Do, Edit, Run};
+pub use rights::Rights;
 use serde::{Deserialize, Serialize};
 
 /// What went wrong, as a sentence for people. It never holds a password.
@@ -315,6 +317,10 @@ pub trait Driver: Keep + Send {
         let itself = |o: &Object| ["table", "view", "materialized view"].contains(&o.kind.as_str()) && t.is_called(&o.name);
         Ok(self.objects()?.into_iter().filter(|o| o.of.as_ref().map_or_else(|| itself(o), |of| t.is_called(of))).collect())
     }
+    /// Which server this is, with its version, for people.
+    fn server(&mut self) -> Result<String>;
+    /// What this login may do with these tables. `None` if the server doesn't say it.
+    fn rights(&mut self, tables: &[Table]) -> Result<Option<Rights>>;
     /// Lets go of what others may need, until the next use.
     fn let_go(&mut self) {}
     /// What it can't be used for, if there is anything.

@@ -72,6 +72,11 @@ fn plainly(why: &str, at: &At) -> String {
     format!("{what} ({own})")
 }
 
+/// A login that can change production is more than anybody needs to look at it.
+pub(crate) fn too_much(d: &Database) -> String {
+    format!("{} is treated as production, and this login can change it. A login that can only read is safer here, whoever uses it", d.name)
+}
+
 fn part(o: &Object) -> Value {
     json!({"kind": o.kind, "name": o.short(), "sql": o.sql})
 }
@@ -257,15 +262,28 @@ impl App {
         })
     }
 
-    /// What there is in a database that belongs to no table: functions, types, sequences and the like.
-    pub fn others(&self, name: &str) -> Result<Answer> {
+    /// What this database is, what the login may do in it, and what there is that belongs to no table: functions, types, sequences and so on.
+    pub fn about(&self, name: &str) -> Result<Answer> {
         let d = self.database(name)?;
-        let mut all = self.open(&d)?.objects()?;
+        let mut db = self.open(&d)?;
+        let (server, tables) = (db.server()?, db.tables()?);
+        let rights = db.rights(&tables)?;
+        let mut others = db.objects()?;
+        drop(db);
         let own = ["table", "view", "materialized view", "schema", "owner", "rights", "comment", "sequence owner"];
-        all.retain(|o| o.of.is_none() && !own.contains(&o.kind.as_str()));
-        let text = all.iter().map(|o| format!("{} {}\n{}", o.kind, o.short(), o.sql.trim())).collect::<Vec<_>>().join("\n\n");
-        let text = if all.is_empty() { "There is nothing in it besides its tables and views".into() } else { text };
-        Ok(Answer { json: json!({"version": VERSION, "database": d.name, "others": all.iter().map(part).collect::<Vec<_>>()}), text })
+        others.retain(|o| o.of.is_none() && !own.contains(&o.kind.as_str()));
+        let what = if d.address.kind == Kind::Mongo { "collections" } else { "tables" };
+        let may = rights.as_ref().filter(|_| d.address.kind != Kind::Redis).map(|r| r.told(what));
+        let careful = rights.as_ref().filter(|r| r.changes > 0 || r.all).and_then(|_| d.is_production().then(|| too_much(&d)));
+        let mut text = columns(&[
+            vec!["Server".into(), server.clone()],
+            vec!["Address".into(), d.address.shown()],
+            vec!["Label".into(), d.label.map_or("none, so it is treated as production", Label::word).into()],
+        ]);
+        text += &may.iter().chain(&careful).map(|t| format!("\n{t}")).collect::<String>();
+        text += &others.iter().map(|o| format!("\n\n{} {}\n{}", o.kind, o.short(), o.sql.trim())).collect::<String>();
+        let json = json!({"version": VERSION, "database": describe(&d), "server": server, "rights": rights, "may": may, "careful": careful, "others": others.iter().map(part).collect::<Vec<_>>()});
+        Ok(Answer { json, text })
     }
 
     pub fn structure(&self, name: &str, table: Option<&str>) -> Result<Answer> {
