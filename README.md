@@ -1,41 +1,15 @@
-![Rowcomb. See what changed in your database, and roll it back. A table with three changed rows, six new and two gone](docs/images/hero.png)
+![Rowcomb. Your databases, in one light application. It remembers what changed, and rolls it back. A table with three changed rows, six new and two gone](docs/images/hero.png)
 
 # Rowcomb
 
-**Your coding agent has just worked on your database. What did it change?** Rowcomb shows you row by row, and puts back what shouldn't have happened.
+**Your databases, in one light application. It remembers what changed.**
 
-It is a light database application: one program of 12 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey,** with **DuckDB** through an add-on, and looks into **ClickHouse.**
+Look, ask, change, compare, and roll back. Rowcomb works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey,** with **DuckDB** through an add-on, and looks into **ClickHouse.** It is one program of 12 MB that opens a page in your browser, or beside your agent's chat.
 
 [Install](#install) · [First steps](#first-steps) · [Add it to your agent](docs/beside-your-agent.md) · [What it can't do](#good-to-know)
 
 > [!IMPORTANT]
 > **This is an early version.** Names, commands and limits may still change.
-
-## See what changed
-
-![The page of Rowcomb: what was and what is in the table harvests, with three changed rows, six new ones and two that are gone. Two rows are ticked, and a button rolls them back](docs/images/page.png)
-
-A **checkpoint** remembers what your database holds. From then on, every table shows what is new, changed or gone, whoever did it: your agent, a migration, or you. Changes of structure show up as well.
-
-## Roll it back
-
-Tick the rows that shouldn't have changed and put them back. Or a whole table, or everything, with its structure. A dropped table comes back with its rows, and so does a SQLite file that was deleted. Before anything is rolled back, Rowcomb remembers what is there now, so you can also go the other way.
-
-**This is for development:** it works for databases on your own computer, and for those that you label as development.
-
-## Keep agents away from production
-
-With [the plugin](docs/beside-your-agent.md) for Claude Code or Codex, Rowcomb looks at each command before your agent runs it, and stops those that would destroy data in production:
-
-```text
-Blocked by Rowcomb: this command would empty tables in "orchard"
-at postgresql://db.orchard.example:5432/orchard, which is
-labelled production.
-Nothing was run. Do not try another way to run it.
-If the user wants this on production, they will run it themselves.
-```
-
-On your own computer the same command runs, and Rowcomb takes a checkpoint first. A database that nobody has labelled is treated as production.
 
 ## Look, ask and change
 
@@ -46,6 +20,32 @@ On your own computer the same command runs, and Rowcomb takes a checkpoint first
 - **Change:** cells, rows and statements, after you have seen how many rows it is about
 - **Shape and move:** change columns, indexes and tables with forms that show their statement, bring in CSV and JSON, save tables of any size, and compare two databases or make one like the other
 - **For agents too:** they get the same answers from commands, without ever holding a password. They see no rows of production unless you allow it
+
+## See what changed
+
+![The page of Rowcomb: what was and what is in the table harvests, with three changed rows, six new ones and two that are gone. Two rows are ticked, and a button rolls them back](docs/images/page.png)
+
+A **checkpoint** remembers what your database holds. From then on, every table shows what is new, changed or gone, whoever did it: your agent, a migration, or you. Changes of structure show up as well.
+
+## Roll it back
+
+Tick the rows that shouldn't have changed and put them back. Or a whole table, or everything, with its structure. A dropped table comes back with its rows, and so does a file of SQLite or DuckDB that was deleted. Before anything is rolled back, Rowcomb remembers what is there now, so you can also go the other way.
+
+**This is for development:** it works for databases on your own computer, and for those that you label as development.
+
+## Do you work with a coding agent?
+
+Then Rowcomb helps to keep it away from production. With [the plugin](docs/beside-your-agent.md) for Claude Code or Codex, it looks at each command before your agent runs it, and stops those that would destroy data in production:
+
+```text
+Blocked by Rowcomb: this command would empty tables in "orchard"
+at postgresql://db.orchard.example:5432/orchard, which is
+labelled production.
+Nothing was run. Do not try another way to run it.
+If the user wants this on production, they will run it themselves.
+```
+
+On your own computer the same command runs, and Rowcomb takes a checkpoint first. A database that nobody has labelled is treated as production.
 
 ## Install
 
@@ -107,7 +107,7 @@ rowcomb label orchard production
 rowcomb checkpoint orchard_dev
 ```
 
-**4. Let your agent work, and look at what it did.** On the page, or in the terminal:
+**4. Work, or let your agent work, and look at what changed.** On the page, or in the terminal:
 
 ```bash
 rowcomb changes orchard_dev harvests

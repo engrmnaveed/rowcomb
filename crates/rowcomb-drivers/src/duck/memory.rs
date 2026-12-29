@@ -57,9 +57,9 @@ fn together(some: &[String], all: &[Table]) -> Vec<String> {
 fn is_bound(why: &str) -> bool {
     why.contains("Constraint Error")
 }
-/// Types whose text doesn't say everything, such as which of several kinds a value has.
+/// Types whose text doesn't say everything, such as which of several kinds a value has, or where JSON inside of a list ends.
 fn is_odd(kind: &str) -> bool {
-    ["UNION(", "VARIANT", "GEOMETRY"].iter().any(|w| kind.contains(w))
+    ["UNION(", "VARIANT", "GEOMETRY"].iter().any(|w| kind.contains(w)) || kind != "JSON" && kind.contains("JSON")
 }
 
 impl Duck {
@@ -336,14 +336,16 @@ impl Keep for Duck {
     /// The number that comes next. In a program that has just begun, DuckDB shows it as the first one, and what it calls the last one can be
     /// from before somebody has set it back.
     fn counters(&mut self) -> Result<Vec<Counter>> {
-        let sql = "select schema_name s, sequence_name n, start_value b from duckdb_sequences()
+        let sql = "select schema_name s, sequence_name n, start_value b, increment_by i, min_value l, max_value h from duckdb_sequences()
             where database_name = current_database() and not temporary order by s, n";
         let all = self.now()?.all(sql)?;
-        let one = |c: &serde_json::Value| Counter {
-            name: full(&super::of(c, "s"), &super::of(c, "n")),
-            of: None,
-            last: c["b"].as_i64().unwrap_or(1),
-            used: false,
+        let one = |c: &serde_json::Value| {
+            let of = |n: &str, or: i64| c[n].as_i64().unwrap_or(or);
+            let next = of("b", 1);
+            // One that is used up has no next number. Then the last one says it.
+            let over = next < of("l", i64::MIN) || next > of("h", i64::MAX);
+            let last = if over { next.saturating_sub(of("i", 1)) } else { next };
+            Counter { name: full(&super::of(c, "s"), &super::of(c, "n")), of: None, last, used: over }
         };
         Ok(all.iter().map(one).collect())
     }
@@ -379,7 +381,7 @@ impl Keep for Duck {
         let odd: Vec<(&&str, &str)> = columns.iter().zip(kinds(t, columns)).filter(|(_, k)| is_odd(k)).collect();
         for (c, kind) in odd {
             let n = name(c);
-            let sql = format!("select 1 as one from {} where (cast({n}::varchar as {kind})) is distinct from {n} limit 1", called(t));
+            let sql = format!("select 1 as one from {} where (try_cast({n}::varchar as {kind})) is distinct from {n} limit 1", called(t));
             if !self.now()?.all(&sql)?.is_empty() {
                 return Err(format!(
                     "{} has values in {c} that DuckDB can't write as text and read again, so its rows can't be remembered",
@@ -414,7 +416,7 @@ impl Keep for Duck {
     fn begin(&mut self, _: &[Table]) -> Result<()> {
         (self.look, self.still) = (None, None);
         self.made = !self.file.is_file();
-        let mut c = self.start(true)?;
+        let mut c = self.start(super::Use::Write)?;
         c.run("begin transaction")?;
         self.write = Some(c);
         Ok(())

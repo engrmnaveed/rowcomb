@@ -559,7 +559,8 @@ impl Walk<'_> {
             let set = c.set.iter().map(|(_, v)| self.word(v, around));
             let mut text: Vec<String> = words.iter().cloned().chain(set).collect();
             text.extend(input.clone());
-            self.hit(what, Aim::Mentions(text.join(" ")), around);
+            let text = text.iter().map(|t| sql::without_what_it_reads(t)).collect::<Vec<_>>().join(" ");
+            self.hit(what, Aim::Mentions(text), around);
         }
     }
 
@@ -677,7 +678,14 @@ impl Walk<'_> {
             "nice" | "ionice" | "stdbuf" => return go(self, skip_options(&rest, &["-n", "-c", "-o", "-e", "-i"]), around),
             "timeout" | "gtimeout" => return go(self, skip_options(&rest, &["-s", "-k"]).into_iter().skip(1).collect(), around),
             "xargs" => return go(self, skip_options(&rest, &["-n", "-I", "-P", "-L", "-d", "-a", "-E", "-s"]), around),
-            "script" => return go(self, skip_options(&rest, &["-c"]).into_iter().skip(1).collect(), around),
+            "script" => {
+                // `script -qec "rowcomb page" /dev/null` on Linux, and `script -q /dev/null rowcomb page` elsewhere.
+                let is_code = |w: &String| w == "--command" || w.starts_with('-') && !w.starts_with("--") && w.ends_with('c');
+                if let Some(code) = rest.iter().position(is_code).and_then(|i| rest.get(i + 1)) {
+                    return self.script(&format!("script -q /dev/null {code}"), input, around, deep);
+                }
+                return go(self, skip_options(&rest, &[]).into_iter().skip(1).collect(), around);
+            }
             "env" | "cross-env" | "cross-env-shell" => {
                 let mut rest = skip_options(&rest, &["-u", "-C", "--unset", "--chdir"]);
                 while !rest.is_empty() && self.take_settings(&rest[0], around) {
@@ -1518,12 +1526,18 @@ impl Walk<'_> {
         let name = c.words.iter().map(|w| plain_name(w)).position(|w| w == "rowcomb" || w == "rwc");
         if let Some(i) = name {
             let verb = c.words.get(i + 1).map_or("", |s| s);
-            let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production");
+            let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production")
+                || verb == "addon" && c.words.get(i + 2).is_none_or(|w| !["add", "remove"].contains(&w.as_str()));
             if ["label", "allow-rows", "rollback", "forget", "change", "bring", "make-like", "connect", "disconnect", "trust", "addon"]
                 .contains(&verb)
                 && !stricter
             {
                 self.found.own = Some(format!("only the user may run rowcomb {verb}."));
+            }
+            // Behind these, Rowcomb takes an agent for a person in front of a terminal, and opens a page that may do more.
+            let posing = c.words[..i].iter().any(|w| ["script", "unbuffer", "spawn"].contains(&plain_name(w).as_str()));
+            if posing && ["", "page"].contains(&verb) {
+                self.found.own = Some("only the user may open Rowcomb's page as a person. For an agent, it is: rowcomb page --link".into());
             }
             let moved = |k: &str| {
                 k.starts_with("ROWCOMB_") || ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"].contains(&k)
@@ -1560,10 +1574,10 @@ impl Walk<'_> {
         let settings = plain_text(&self.own.settings);
         let names = |w: &str| {
             let w = plain_text(Path::new(w));
-            ["rowcomb/labels.json", "rowcomb/connections.json", settings.as_str()].iter().any(|n| w.contains(n))
+            ["rowcomb/labels.json", "rowcomb/connections.json", "rowcomb/addons/", settings.as_str()].iter().any(|n| w.contains(n))
         };
         if written || !looks && c.words.iter().skip(1).any(|w| near(w) || names(w)) {
-            self.found.own = Some("this command works on the folder where Rowcomb keeps what the user has said.".into());
+            self.found.own = Some("this command works on a folder where Rowcomb keeps what the user has said, or its add-ons.".into());
         }
     }
 }

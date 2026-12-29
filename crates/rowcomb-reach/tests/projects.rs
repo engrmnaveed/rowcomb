@@ -251,6 +251,20 @@ fn files_of_duckdb_are_told_apart() {
     assert_eq!(found, [("farm.db", "duckdb", true), ("later.duckdb", "duckdb", true), ("orchard.duckdb", "duckdb", true)]);
 }
 
+/// Windows lets nobody read a file that DuckDB writes to. It is still a database, and still found.
+#[cfg(windows)]
+#[test]
+fn a_file_that_somebody_else_holds_is_found_by_its_name() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let o = Orchard::new(&[("orchard.duckdb", "held"), ("notes.db", "held")]);
+    let hold = |name: &str| std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(o.0.path().join(name)).unwrap();
+    let held = (hold("orchard.duckdb"), hold("notes.db"));
+    let r = o.look(&Ports(vec![]));
+    assert_eq!(r.databases.iter().map(|d| (d.name.as_str(), d.address.kind.word())).collect::<Vec<_>>(), [("orchard.duckdb", "duckdb")]);
+    drop(held);
+    assert!(o.look(&Ports(vec![])).databases.is_empty(), "now it can be seen that it is only a text");
+}
+
 /// Files that end in the middle, or that somebody has made to be slow.
 #[test]
 fn odd_files_are_read_to_their_end() {

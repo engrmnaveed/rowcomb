@@ -1,13 +1,17 @@
 //! DuckDB: databases that are files, and that only DuckDB's own program can read.
 //!
 //! That program is an add-on, asked through pipes. DuckDB lets nobody write to a file while somebody else has it open, so the program runs
-//! only as long as one piece of work takes. Its own switches keep it in its place: `-safe` from other files, extensions and the shell, and
-//! `-readonly` from writing. What somebody else has asked goes through its function `query`, which takes one question that reads.
+//! only as long as one piece of work takes. Its own switches keep it in its place: the safe mode from other files, extensions and the shell,
+//! and `-readonly` from writing. What somebody else has asked goes through its function `query`, which takes one question that reads.
 mod memory;
 
 use crate::{
     Column, Driver, Edit, HOURS, Link, Next, Object, Piece, Pieces, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit,
     plan,
+};
+use rowcomb_reach::{
+    address::Kind,
+    project::{is_taken, kind_of},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -43,22 +47,59 @@ pub struct Duck {
 pub(crate) fn name(n: &str) -> String {
     format!("\"{}\"", n.replace('"', "\"\""))
 }
+/// A text as it stands in a statement. Its program reads line by line and takes the return away that stands at the end of one, so a text that
+/// has one is written in another way.
 fn text(t: &str) -> String {
-    format!("'{}'", t.replace('\'', "''"))
+    let t = t.replace('\'', "''");
+    if t.contains('\r') { format!("e'{}'", t.replace('\\', "\\\\").replace('\r', "\\r")) } else { format!("'{t}'") }
 }
 fn full(schema: &str, n: &str) -> String {
     if schema == "main" { name(n) } else { format!("{}.{}", name(schema), name(n)) }
 }
 fn typed(v: &Option<String>, kind: &str) -> String {
-    v.as_ref().map_or("null".into(), |v| format!("cast({} as {kind})", text(v)))
+    // Nothing behind a NUL would arrive.
+    let whole = |v: &String| match v.split('\0').map(text).collect::<Vec<_>>() {
+        one if one.len() == 1 => one.concat(),
+        parts => format!("concat({})", parts.join(", chr(0), ")),
+    };
+    v.as_ref().map_or("null".into(), |v| format!("cast({} as {kind})", whole(v)))
 }
 /// What somebody else has written, for the one function that takes a single question which reads. A comment at its end mustn't swallow more.
 fn asked(question: &str) -> String {
     format!("query({})", text(&format!("{question}\n")))
 }
 
+/// What a run of DuckDB's program is for, because that decides what it may use.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Use {
+    /// Reading for Rowcomb itself, however much there is.
+    Own,
+    /// A question that somebody else has written. It gets a part of the computer.
+    Question,
+    /// All rows of a condition that somebody else has written.
+    Condition,
+    /// Writing what Rowcomb has put together itself.
+    Write,
+    /// A statement that somebody else has written.
+    Statement,
+}
+impl Use {
+    fn writes(self) -> bool {
+        matches!(self, Use::Write | Use::Statement)
+    }
+    /// DuckDB lets a statement read and write in the folder for what doesn't fit into the memory. So there is none for the words of others.
+    fn has_folder(self) -> bool {
+        matches!(self, Use::Own | Use::Write)
+    }
+}
+
 /// One run of DuckDB's program.
 struct Line {
+    what: Use,
+    /// Where it puts what doesn't fit into the memory.
+    aside: Option<PathBuf>,
+    /// Ends it when Rowcomb is gone.
+    watch: Option<Child>,
     child: Child,
     input: Option<ChildStdin>,
     /// Its answer, in pieces of whole lines.
@@ -78,9 +119,10 @@ struct One<'a> {
 type Values<'a> = &'a mut dyn FnMut(&[Option<Cow<str>>]) -> Result<()>;
 
 impl Line {
-    fn start(program: &Path, file: &Path, writing: bool) -> Result<Line> {
+    fn start(program: &Path, file: &Path, what: Use) -> Result<Line> {
+        let writing = what.writes();
         let mut c = Command::new(program);
-        c.args(["-no-init", "-batch", "-no-agent", "-bail", "-safe", "-jsonlines"]);
+        c.args(["-no-init", "-batch", "-no-agent", "-bail", "-jsonlines"]);
         // A file that is gone counts as empty, and nothing is made by looking. What is only in the memory can't be opened for reading alone.
         let there = file.is_file();
         if !writing && there {
@@ -99,6 +141,7 @@ impl Line {
         }
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| format!("DuckDB's own program can't be started: {e}"))?;
+        let watch = watch(&child);
         let (input, output, errors) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         // Few pieces wait here, so that a long answer doesn't fill the memory. Each of them ends with the end of a line.
         let (tell, out) = sync_channel(16);
@@ -122,10 +165,29 @@ impl Line {
             String::from_utf8_lossy(&all).into_owned()
         });
         let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
-        Ok(Line { child, input, out, errors: Some(errors), mark: format!("rowcomb {random:x}"), file: file.to_path_buf() })
+        let aside = program.parent().filter(|_| what.has_folder()).map(|p| p.join(format!("aside-{random:x}")));
+        let (mark, file) = (format!("rowcomb {random:x}"), file.to_path_buf());
+        let mut line = Line { what, aside, watch, child, input, out, errors: Some(errors), mark, file };
+        // Behind the safe mode, nothing of this can be changed any more, and it can't be left. So it comes last, and before any other word.
+        let folder = line.aside.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut first = format!("set temp_directory={};\n", text(&folder));
+        if what == Use::Question {
+            first += &format!("set memory_limit='25%';\nset threads={THREADS};\n");
+        }
+        let safe = "select current_setting('lock_configuration') l, current_setting('enable_external_access') x";
+        let is = line.all(&format!("{first}.safe_mode\n{safe}"))?;
+        if is.len() == 1 && is[0]["l"] == true && is[0]["x"] == false {
+            Ok(line)
+        } else {
+            Err("DuckDB's own program can't be kept from other files".into())
+        }
     }
 
     fn tell(&mut self, sql: &str) -> Result<()> {
+        // Behind it, nothing of the line would arrive, also not the end of a text.
+        if sql.contains('\0') {
+            return Err("There is a NUL in it, and DuckDB's own program reads nothing behind one".into());
+        }
         let Some(input) = &mut self.input else { return Err("DuckDB has ended already".into()) };
         // If it has ended, its last words say why.
         let sent = input.write_all(sql.as_bytes()).and_then(|()| input.write_all(b"\n;\n")).and_then(|()| input.flush());
@@ -160,8 +222,11 @@ impl Line {
     }
     /// The answer to one of our own questions, whose columns have names of our own.
     fn all(&mut self, sql: &str) -> Result<Vec<Value>> {
+        self.all_within(sql, HOURS)
+    }
+    fn all_within(&mut self, sql: &str, patience: Duration) -> Result<Vec<Value>> {
         let mut all = vec![];
-        self.each(sql, HOURS, &mut |line| {
+        self.each(sql, patience, &mut |line| {
             all.push(serde_json::from_slice(line).map_err(|e| format!("DuckDB's answer can't be read: {e}"))?);
             Ok(())
         })?;
@@ -181,6 +246,7 @@ impl Line {
     /// Why it has ended, in its own words or in better ones.
     fn why(&mut self) -> String {
         self.input = None;
+        self.unwatch();
         let _ = self.child.wait();
         let all = self.errors.take().and_then(|e| e.join().ok()).unwrap_or_default();
         let file = self.file.file_name().unwrap_or_default().to_string_lossy();
@@ -188,13 +254,29 @@ impl Line {
     }
     fn stop(&mut self) {
         self.input = None;
+        self.unwatch();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.tidy();
+    }
+    /// Before anybody waits for the program: afterwards its number can belong to another one.
+    fn unwatch(&mut self) {
+        if let Some(mut w) = self.watch.take() {
+            let _ = w.kill();
+            let _ = w.wait();
+        }
+    }
+    /// DuckDB takes this folder away itself, unless it was stopped.
+    fn tidy(&mut self) {
+        if let Some(p) = self.aside.take() {
+            let _ = fs::remove_dir_all(p);
+        }
     }
     /// Lets it end by itself, so that everything is in the file and nothing beside it.
     fn end(mut self) -> Result<()> {
         self.input = None;
         while self.out.recv().is_ok() {}
+        self.unwatch();
         match self.child.wait() {
             Ok(s) if s.success() => Ok(()),
             _ => Err(self.why()),
@@ -207,6 +289,19 @@ impl Drop for Line {
     }
 }
 
+/// Rowcomb can be stopped in the middle, for example by an agent whose patience has ended. A long question would go on without it, and nobody else
+/// could write to the file. So a shell waits for the end of a pipe that only Rowcomb holds, and then ends DuckDB's program. Windows has no
+/// such shell. There, a question goes on until it has its answer.
+fn watch(child: &Child) -> Option<Child> {
+    if cfg!(windows) {
+        return None;
+    }
+    let mut c = Command::new("/bin/sh");
+    c.args(["-c", "read x; kill -9 \"$0\"", &child.id().to_string()]).env_clear();
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+}
+/// How many a question gets. An answer hardly comes later than with all of them, and the computer stays usable meanwhile.
+const THREADS: u64 = 4;
 const TAKEN: &str = "and DuckDB lets nobody else in meanwhile";
 fn said(all: &str, file: &str) -> String {
     // Only what went wrong, without colours and without the picture of the place, because that shows more than what was asked.
@@ -225,6 +320,15 @@ fn said(all: &str, file: &str) -> String {
     if has("Could not set lock on file") {
         let who = first.split_once("Conflicting lock is held in ").and_then(|(_, w)| w.split_once(" by user")).map(|w| w.0);
         let who = who.map_or("Another program".into(), |w| w.rsplit(['/', '\\']).next().unwrap_or(w).to_string());
+        return format!("{who} has {file} open, {TAKEN}. Close it there, and try again");
+    }
+    // The same in Windows' words, and there it can be several of them.
+    if has("File is already open in") || has("being used by another process") {
+        let who = first.split_once("File is already open in").and_then(|(_, w)| {
+            let id = w.find(" (PID ")?;
+            Some(w[..id + w[id..].find(')')? + 1].trim())
+        });
+        let who = who.map_or("Another program", |w| w.rsplit(['/', '\\']).next().unwrap_or(w));
         return format!("{who} has {file} open, {TAKEN}. Close it there, and try again");
     }
     // Some other files, such as CSV, it would take in as a view of an empty database.
@@ -246,7 +350,13 @@ fn said(all: &str, file: &str) -> String {
 
 /// The columns that the database works out by itself. Only the statement that makes the table says so.
 fn worked_out(sql: &str) -> Vec<String> {
-    let Some((_, inside)) = sql.split_once('(') else { return vec![] };
+    // The table's own name can hold a bracket as well.
+    let mut named = false;
+    let begin = sql.char_indices().find(|(_, c)| {
+        named ^= *c == '"';
+        *c == '(' && !named
+    });
+    let Some(inside) = begin.map(|b| &sql[b.0 + 1..]) else { return vec![] };
     let (mut parts, mut deep, mut quote, mut from) = (vec![], 0, None, 0);
     for (i, c) in inside.char_indices() {
         match (quote, c) {
@@ -274,8 +384,9 @@ fn worked_out(sql: &str) -> Vec<String> {
     parts.iter().filter(is_one).map(|p| named(p)).collect()
 }
 
-/// Views in an order in which they can be made: behind those that they are built on. The numbers that DuckDB gives them don't say it, so it
-/// takes each of them apart, and that says which others it names.
+/// Views in an order in which they can be made: behind those that they are built on. They come in the order in which they were made, which is
+/// right unless one was made anew. So DuckDB takes each of them apart, and that says which others it names. Where it doesn't, as in
+/// `query_table('trees')`, the name of another one in the text is a hint.
 fn in_order(mut views: Vec<Value>, c: &mut Line) -> Result<Vec<Value>> {
     fn names(v: &Value, all: &mut Vec<(String, String)>) {
         match v {
@@ -313,9 +424,15 @@ fn in_order(mut views: Vec<Value>, c: &mut Line) -> Result<Vec<Value>> {
     }
     let mut done = vec![];
     while !views.is_empty() {
-        let is = |v: &Value, n: &(String, String)| of(v, "s") == n.0 && of(v, "n") == n.1;
+        // `create view Able as select * from zed` finds `Zed`.
+        let is = |v: &Value, n: &(String, String)| of(v, "s").eq_ignore_ascii_case(&n.0) && of(v, "n").to_lowercase() == n.1.to_lowercase();
         let free = |i: &usize| !needs[*i].iter().any(|n| views.iter().enumerate().any(|(o, v)| o != *i && is(v, n)));
-        let i = (0..views.len()).find(free).unwrap_or(0);
+        let hinted = |i: &usize| {
+            let sql = of(&views[*i], "sql").to_lowercase();
+            let sql = sql.split_once(" as ").map_or("", |s| s.1);
+            views.iter().enumerate().any(|(o, v)| o != *i && sql.contains(&of(v, "n").to_lowercase()))
+        };
+        let i = (0..views.len()).find(|i| free(i) && !hinted(i)).or((0..views.len()).find(free)).unwrap_or(0);
         needs.remove(i);
         done.push(views.remove(i));
     }
@@ -343,7 +460,8 @@ impl Duck {
         }
         // The file says itself what it is. DuckDB's program is only started for the first question, because whoever watches a file has none, and
         // must not keep others from writing to it.
-        if file.is_file() && rowcomb_reach::project::kind_of(file) != Some(rowcomb_reach::address::Kind::DuckDb) {
+        let is_one = || is_taken(file) || kind_of(file) == Some(Kind::DuckDb);
+        if file.is_file() && !is_one() {
             return Err("This file is no DuckDB database, or it is encrypted".into());
         }
         let (program, file) = (program.to_path_buf(), file.to_path_buf());
@@ -352,43 +470,48 @@ impl Duck {
 
     /// Whoever has the file open mostly has it for a moment, as another look of this very page. So this waits a little before it gives up. Nothing
     /// was asked yet, so nothing can happen twice.
-    fn start(&self, writing: bool) -> Result<Line> {
-        let end = Instant::now() + Duration::from_secs(if writing { 8 } else { 3 });
+    fn start(&self, what: Use) -> Result<Line> {
+        let end = Instant::now() + Duration::from_secs(if what.writes() { 8 } else { 3 });
         loop {
-            let mut line = Line::start(&self.program, &self.file, writing)?;
-            match line.run("select 1") {
-                Ok(()) => return Ok(line),
-                Err(why) if why.contains(TAKEN) && Instant::now() < end => std::thread::sleep(Duration::from_millis(40)),
+            match Line::start(&self.program, &self.file, what) {
+                Ok(line) => return Ok(line),
+                Err(why) if (why.contains(TAKEN) || is_taken(&self.file)) && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(40))
+                }
                 Err(why) => return Err(why),
             }
         }
     }
     /// For a change by hand, in one step.
-    fn open_to_change(&mut self) -> Result<Line> {
+    fn open_to_change(&mut self, what: Use) -> Result<Line> {
         self.look = None;
         if !self.file.is_file() {
             return Err(format!("There is no file {}", self.file.display()));
         }
-        let mut line = self.start(true)?;
+        let mut line = self.start(what)?;
         line.run("begin transaction")?;
         Ok(line)
     }
     fn now(&mut self) -> Result<&mut Line> {
-        // One that an error has ended is of no use any more. But what is held still, or written, can't go on in another one.
-        if self.still.is_none() && self.look.as_ref().is_some_and(|l| l.input.is_none()) {
+        self.now_for(Use::Own)
+    }
+    fn now_for(&mut self, what: Use) -> Result<&mut Line> {
+        // One that an error has ended is of no use any more, and neither is one for something else. But what is held still, or written, can't go
+        // on in another one.
+        if self.still.is_none() && self.look.as_ref().is_some_and(|l| l.input.is_none() || l.what != what) {
             self.look = None;
         }
         if self.write.is_none() && self.look.is_none() {
-            self.look = Some(self.start(false)?);
+            self.look = Some(self.start(what)?);
         }
         self.write.as_mut().or(self.look.as_mut()).ok_or("It isn't open".into())
     }
     /// Asks in a program that has just begun, because an error ends the one that heard it.
-    fn anew(&mut self) -> Result<&mut Line> {
+    fn anew(&mut self, what: Use) -> Result<&mut Line> {
         if self.write.is_none() && self.still.is_none() {
             self.look = None;
         }
-        self.now()
+        self.now_for(what)
     }
 
     /// Different when the file was written.
@@ -508,7 +631,7 @@ impl Duck {
             comments.extend(t["comment"].as_str().map(|c| (n.clone(), format!("table {n}"), c.to_string())));
             add("table", n, None, of(&t, "sql"));
         }
-        let views = c.all(&format!("select schema_name s, view_name n, sql, comment from duckdb_views() where {OWN} order by s, n"))?;
+        let views = c.all(&format!("select schema_name s, view_name n, sql, comment from duckdb_views() where {OWN} order by view_oid"))?;
         for v in in_order(views, c)? {
             let n = full(&of(&v, "s"), &of(&v, "n"));
             comments.extend(v["comment"].as_str().map(|c| (n.clone(), format!("view {n}"), c.to_string())));
@@ -527,7 +650,8 @@ impl Duck {
             comments.push((t.clone(), format!("column {t}.{}", name(&of(&x, "n"))), of(&x, "c")));
         }
         for (table, on, comment) in comments {
-            add("comment", on.clone(), Some(table), format!("comment on {on} is {}", text(&comment)));
+            // Here DuckDB takes no text with a return in it, so the ends of lines of Windows count as plain ones.
+            add("comment", on.clone(), Some(table), format!("comment on {on} is {}", text(&comment.replace("\r\n", "\n"))));
         }
         Ok(all)
     }
@@ -544,9 +668,9 @@ impl Duck {
         wanted
     }
     /// Lets DuckDB look first at what somebody else has written: whether it is a condition of one question that reads, and nothing more.
-    fn checked(&mut self, t: &Table, w: &Window) -> Result<&mut Line> {
+    fn checked(&mut self, t: &Table, w: &Window, what: Use) -> Result<&mut Line> {
         let patience = self.patience;
-        let c = self.anew()?;
+        let c = self.anew(what)?;
         if let Some(own) = w.condition() {
             let one = format!("select 1 from {} where (\n{own}\n) limit 0", full(&t.schema, &t.name));
             c.each(&format!("select 1 from {}", asked(&one)), patience, &mut |_| Ok(()))?;
@@ -579,7 +703,7 @@ impl Driver for Duck {
         let wanted = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
         let (sql, patience) = (format!("select [count(*)::varchar] as r from {}{wanted}", full(&t.schema, &t.name)), self.patience);
         let mut n = 0;
-        self.checked(t, w)?.rows(&sql, patience, &mut |r| {
+        self.checked(t, w, Use::Question)?.rows(&sql, patience, &mut |r| {
             n = r.first().cloned().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
             Ok(())
         })?;
@@ -620,7 +744,7 @@ impl Driver for Duck {
         sql += &format!(" limit {most} offset {first}");
         let patience = self.patience;
         let mut rows = vec![];
-        self.checked(t, w)?.rows(&sql, patience, &mut |r| {
+        self.checked(t, w, Use::Question)?.rows(&sql, patience, &mut |r| {
             // It can't come to more, and nobody's memory should depend on that.
             if rows.len() <= w.limit {
                 rows.push(r);
@@ -646,7 +770,8 @@ impl Driver for Duck {
         }
         let order = if order.is_empty() { String::new() } else { format!(" order by {}", order.join(", ")) };
         let sql = Self::read(t, w, false) + &order;
-        self.checked(t, w)?.rows(&sql, HOURS, &mut |r| out.push(r))?;
+        let what = if w.condition().is_some() { Use::Condition } else { Use::Own };
+        self.checked(t, w, what)?.rows(&sql, HOURS, &mut |r| out.push(r))?;
         out.end()
     }
 
@@ -656,7 +781,8 @@ impl Driver for Duck {
             return Err("There is no question".into());
         }
         let from = asked(question);
-        let described = self.anew()?.all(&format!("select column_name n, column_type k from (describe from {from})"));
+        let described =
+            self.anew(Use::Question)?.all_within(&format!("select column_name n, column_type k from (describe from {from})"), patience);
         let about = match described {
             Ok(about) => about,
             // What tells about the database, such as `pragma table_info('trees')`, isn't taken by the function. It is still kept from writing.
@@ -667,7 +793,7 @@ impl Driver for Duck {
         let texts = names.iter().map(|n| format!("{n}::varchar")).collect::<Vec<_>>().join(", ");
         let sql = format!("select [{texts}] as r from {from} as q({}) limit {}", names.join(", "), limit + 1);
         let mut rows = vec![];
-        self.now()?.rows(&sql, patience, &mut |r| {
+        self.now_for(Use::Question)?.rows(&sql, patience, &mut |r| {
             rows.push(r);
             Ok(())
         })?;
@@ -681,7 +807,7 @@ impl Driver for Duck {
         let how = if run { "analyze, format json" } else { "format json" };
         let (sql, patience) = (format!("explain ({how}) from {}", asked(question.trim().trim_end_matches(';'))), self.patience);
         let mut text = String::new();
-        self.anew()?.each(&sql, patience, &mut |line| {
+        self.anew(Use::Question)?.each(&sql, patience, &mut |line| {
             text += &format!("{}\n", String::from_utf8_lossy(line));
             Ok(())
         })?;
@@ -691,12 +817,12 @@ impl Driver for Duck {
     fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()> {
         edit::check(t, edits)?;
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("varchar", |x| x.kind.as_str());
-        let mut c = self.open_to_change()?;
+        let mut c = self.open_to_change(Use::Write)?;
         for e in edits {
             let mut value = |c: &str, v: &Option<String>, _: bool| typed(v, kind(c));
             let same = |c: &str, v: String| format!("{} is not distinct from {v}", name(c));
             let sql = edit::sql(t, e, &full(&t.schema, &t.name), &|c| name(c), &mut value, &same);
-            if c.all(&format!("{sql} returning 1 as one"))?.len() != 1 {
+            if c.all_within(&format!("{sql} returning 1 as one"), Duration::from_secs(300))?.len() != 1 {
                 return Err(edit::NOT_THE_SAME.into());
             }
         }
@@ -709,7 +835,7 @@ impl Driver for Duck {
         let kinds: Vec<&str> =
             columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("varchar", |x| x.kind.as_str())).collect();
         let names: Vec<&str> = columns.iter().map(String::as_str).collect();
-        let mut c = self.open_to_change()?;
+        let mut c = self.open_to_change(Use::Write)?;
         let mut n = 0u64;
         loop {
             let (mut rows, mut bytes) = (vec![], 0);
@@ -723,7 +849,7 @@ impl Driver for Duck {
             }
             if let Err(why) = c.run(&memory::insert(t, &names, &kinds, &rows)?) {
                 // The program has ended, and with it everything is taken back. The rows of this piece say one by one which of them it was.
-                let mut again = self.open_to_change()?;
+                let mut again = self.open_to_change(Use::Write)?;
                 for (i, row) in rows.iter().enumerate() {
                     again
                         .run(&memory::insert(t, &names, &kinds, std::slice::from_ref(row))?)
@@ -740,8 +866,18 @@ impl Driver for Duck {
 
     fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
         let one = edit::only_one(statement)?;
-        let mut c = self.open_to_change()?;
+        let mut c = self.open_to_change(Use::Statement)?;
         let mut n = 0;
+        // Which transaction this is. Between the answers stand lines about changes, which aren't meant here.
+        let which = |c: &mut Line| {
+            let mut one = vec![];
+            c.each("select txid_current() t", HOURS, &mut |l| {
+                one.extend(l.starts_with(b"{").then(|| l.to_vec()));
+                Ok(())
+            })?;
+            Ok::<_, String>(one)
+        };
+        let begun = which(&mut c)?;
         c.run(".changes on\nselect 1")?;
         c.each(one, HOURS, &mut |line| {
             // `changes: 5   total_changes: 6`
@@ -751,6 +887,11 @@ impl Driver for Duck {
             }
             Ok(())
         })?;
+        // If it wasn't one statement after all, it could have made something final. That can't happen as far as anybody knows, so it isn't passed
+        // over in silence.
+        if which(&mut c)? != begun {
+            return Err("This statement has ended its own transaction, so something may have been written. Look at what changed".into());
+        }
         match how {
             Run::Try => c.run("rollback")?,
             Run::Write(Some(seen)) if seen != n => return Err(edit::other_number(seen, n)),
@@ -790,7 +931,7 @@ impl Duck {
         let patience = self.patience;
         let mut rows: Vec<Vec<(String, Value)>> = vec![];
         let mut texts = vec![];
-        self.anew()?.each(one, patience, &mut |line| {
+        self.anew(Use::Question)?.each(one, patience, &mut |line| {
             if rows.len() + texts.len() > limit {
                 return Ok(());
             }
@@ -853,12 +994,25 @@ mod tests {
     }
 
     #[test]
+    fn texts_arrive_as_they_are() {
+        assert_eq!(text(r"it's a \ b"), r"'it''s a \ b'");
+        assert_eq!(text("a\\\r\n'"), "e'a\\\\\\r\n'''");
+        assert_eq!(typed(&Some("a\0b".into()), "varchar"), "cast(concat('a', chr(0), 'b') as varchar)");
+        assert_eq!(worked_out("CREATE TABLE \"trees (old)\"(id INTEGER, b INTEGER GENERATED ALWAYS AS((1)));"), ["b"]);
+    }
+
+    #[test]
     fn errors_are_told_in_plain_words() {
         let lock = "IO Error: Could not set lock on file \"/a/orchard.duckdb\": Conflicting lock is held in /usr/bin/python3.12 (PID 77) by user ann. See also https://duckdb.org/docs\n";
         assert_eq!(
             said(lock, "orchard.duckdb"),
             "python3.12 (PID 77) has orchard.duckdb open, and DuckDB lets nobody else in meanwhile. Close it there, and try again"
         );
+        // As Windows says it, with every program that has it, or with none.
+        let taken = "IO Error: Cannot open file \"C:\\a\\orchard.duckdb\": The process cannot access the file because it is being used by another process.\r\r\n\r\nFile is already open in \r\nC:\\Program Files (x86)\\Orchard\\press.exe (PID 77)\r\nDuckDB shell (PID 78)";
+        assert!(said(taken, "orchard.duckdb").starts_with("press.exe (PID 77) has orchard.duckdb open, and DuckDB lets nobody else in"));
+        let short = taken.split("\r\r").next().unwrap();
+        assert!(said(short, "orchard.duckdb").starts_with("Another program has orchard.duckdb open, and DuckDB lets nobody else in"));
         let odd = "\u{1b}[31mBinder Error: Referenced column \"zz\" not found in FROM clause!\nCandidate bindings: \"id\"\n\nLINE 1: select 1 from query('…')\n   ^";
         assert_eq!(
             said(odd, "a"),

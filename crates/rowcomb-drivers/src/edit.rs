@@ -53,16 +53,25 @@ pub(crate) fn is_about_rows(statement: &str) -> bool {
 /// of them at once: then one could make final what is only tried. When in doubt, it says no.
 pub(crate) fn only_one(text: &str) -> Result<&str, String> {
     let text = text.trim();
+    if text.contains('\0') {
+        return Err("There is a NUL in it, and DuckDB's own program reads nothing behind one".into());
+    }
     if text.lines().any(|l| l.trim_start().starts_with('.')) {
         return Err("A line that begins with a dot is a command for DuckDB's own program, and not a statement".into());
     }
     let several = || Err("Only one statement at a time".to_string());
+    let unsure = || {
+        Err("It isn't certain where this statement ends, because a ; stands in it together with a \\ or a $. Write it without one of them"
+            .to_string())
+    };
     let open = || Err("Something in it was opened and isn't closed: a quote or a comment".to_string());
+    // Whether something can begin here that needs a sign of its own in front of it, and not the end of a name.
+    let apart = |i: usize| !text[..i].ends_with(|c: char| c.is_alphanumeric() || ['_', '$'].contains(&c) || !c.is_ascii());
     let mut i = 0;
     while let Some(c) = text[i..].chars().next() {
         let rest = &text[i..];
         i += match c {
-            '-' if rest.starts_with("--") => rest.find('\n').unwrap_or(rest.len()),
+            '-' if rest.starts_with("--") => rest.find(['\n', '\r']).unwrap_or(rest.len()),
             '/' if rest.starts_with("/*") => match rest[2..].find("*/") {
                 // A comment inside of a comment ends somewhere else for some.
                 Some(e) if !rest[2..2 + e].contains("/*") => e + 4,
@@ -70,7 +79,7 @@ pub(crate) fn only_one(text: &str) -> Result<&str, String> {
             },
             // `e'it\'s'` knows a backslash, and `'\'` doesn't. Which of them it is depends on what stands before.
             '\'' | '"' => {
-                let escapes = c == '\'' && text[..i].ends_with(['e', 'E']);
+                let escapes = c == '\'' && text[..i].ends_with(['e', 'E']) && apart(i - 1);
                 let mut all = rest[1..].char_indices();
                 let end = loop {
                     match all.next() {
@@ -80,13 +89,27 @@ pub(crate) fn only_one(text: &str) -> Result<&str, String> {
                         None => return open(),
                     }
                 };
+                // For these, the end of the text would be another one if this were read in another way.
+                if rest[..end + 2].contains(';') && rest[..end + 2].contains('\\') {
+                    return unsure();
+                }
+                if rest[..end + 2].contains("\r\n") {
+                    return Err(
+                        "The end of a line of Windows inside of a text would get lost on its way to DuckDB. Write it as chr(13) || chr(10)"
+                            .into(),
+                    );
+                }
                 end + 2
             }
             // `$$ … $$` and `$a$ … $a$`
-            '$' => match rest[1..].find('$').filter(|e| rest[1..1 + e].chars().all(|c| c.is_alphanumeric() || c == '_')) {
+            '$' if !apart(i) => 1,
+            '$' => match rest[1..].find('$').filter(|e| {
+                rest[1..1 + e].chars().all(|c| c.is_alphanumeric() || c == '_') && !rest[1..].starts_with(|c: char| c.is_ascii_digit())
+            }) {
                 Some(e) => {
                     let mark = &rest[..e + 2];
                     match rest[mark.len()..].find(mark) {
+                        Some(end) if rest[..end + 2 * mark.len()].contains(';') => return unsure(),
                         Some(end) => end + 2 * mark.len(),
                         None => return open(),
                     }
@@ -94,7 +117,7 @@ pub(crate) fn only_one(text: &str) -> Result<&str, String> {
                 None => 1,
             },
             ';' => {
-                let more = rest[1..].lines().map(|l| l.split("--").next().unwrap_or("").trim()).any(|l| !l.is_empty());
+                let more = rest[1..].split(['\n', '\r']).map(|l| l.split("--").next().unwrap_or("").trim()).any(|l| !l.is_empty());
                 return if more { several() } else { Ok(text[..i].trim_end()) };
             }
             c => c.len_utf8(),
@@ -215,8 +238,9 @@ mod tests {
             (" delete from a ; ", "delete from a"),
             ("delete from a; -- all\n", "delete from a"),
             ("select ';' as \";\" -- ;", "select ';' as \";\" -- ;"),
-            ("select $$;$$, $a$ $$ ; $a$", "select $$;$$, $a$ $$ ; $a$"),
-            ("select e'\\';' /* ; */", "select e'\\';' /* ; */"),
+            ("select $$ a $$, $a$ $$ b $a$, $1; ", "select $$ a $$, $a$ $$ b $a$, $1"),
+            ("select e'\\'' /* ; */", "select e'\\'' /* ; */"),
+            ("delete from a\r\nwhere b = 1;\r\n", "delete from a\r\nwhere b = 1"),
             ("select '\\', 'Ä''s'", "select '\\', 'Ä''s'"),
         ] {
             assert_eq!(only_one(text).as_deref(), Ok(one), "{text}");
@@ -226,6 +250,19 @@ mod tests {
             "delete from a;; commit",
             "select '\\'; commit; --'",
             "select 1 /* /* */ '; */ ; commit; --'",
+            // What only looks like the beginning of a text that knows a backslash, or of one between dollars.
+            r"delete from a where b not like'\'; commit; --'",
+            r"delete from a where b like 'x' escape'\'; commit; --'",
+            "delete from a as t$x$; commit; --$x$",
+            "delete from a where b = $1$ ; commit; --$1$",
+            // For DuckDB a return ends a comment as well.
+            "delete from a -- all\r; commit",
+            "delete from a; -- all\r commit",
+            "update a set b = 'a\0' \n'; commit; --'",
+            // These are one, and it still says no, because so much would depend on reading them exactly as DuckDB does.
+            "select $$;$$",
+            "select e'\\';'",
+            "select 'a\r\nb'",
             "select 'a",
             "select 1 /*",
             "select $$ ; commit",

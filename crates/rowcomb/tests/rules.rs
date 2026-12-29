@@ -57,7 +57,10 @@ const STARTS_PROGRAMS: [(&str, &str); 8] = [
         "crates/rowcomb-app/src/addons.rs",
         "curl or wget and tar, to fetch an add-on after a person said yes, and the add-on once, to see that it runs",
     ),
-    ("crates/rowcomb-drivers/src/duck.rs", "DuckDB's own program, whose sum was checked when it was fetched"),
+    (
+        "crates/rowcomb-drivers/src/duck.rs",
+        "DuckDB's own program, whose sum was checked when it was fetched. And sh, which ends it when Rowcomb is gone",
+    ),
 ];
 
 const LICENCES: [&str; 11] = [

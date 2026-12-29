@@ -86,6 +86,8 @@ async function use(browser, width) {
   // What the database refuses is told, and the form stays.
   await page.getByRole("button", { name: "Add a column…" }).click();
   await field("Name of the column").fill("kind"); await field("Type of the column").fill("text"); await page.keyboard.press("Enter");
+  // While the types are offered below the field, Safari takes the first Enter for that list.
+  if (process.env.BROWSER === "webkit") await page.keyboard.press("Enter");
   await see("duplicate column name"); assert.equal(await dialog.count(), 1); await page.keyboard.press("Escape"); await gone();
 
   // A new table, with a key and more columns.

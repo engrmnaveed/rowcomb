@@ -1,6 +1,6 @@
 //! The databases' own programs: which options they take, what they are asked to do, and where.
 use super::{Aim, Around, Options, Walk};
-use crate::sql::{self, Move};
+use crate::sql::{self, Brought, Move};
 use rowcomb_reach::address::{Address, At, Kind};
 use std::collections::BTreeMap;
 
@@ -228,6 +228,9 @@ impl Walk<'_> {
             what = Some(CANT_SEE.into());
         }
         let Some(what) = what else { return };
+        if kind.is_file() {
+            return self.on_files(what, alone.first(), &texts, around);
+        }
 
         let given = o
             .value(&["-d", "--dbname", "--database", "-D", "--url", "--uri", "--schema"])
@@ -267,9 +270,6 @@ impl Walk<'_> {
                 Aim::Address(format!("{word}://{a}"))
             }
             Some(a) if kind == Kind::Postgres && a.contains('=') => conninfo(&a, host, port),
-            Some(a) if kind.is_file() => {
-                Aim::Parts { kind, host: None, port: None, database: self.path(&a, around).to_string_lossy().into_owned() }
-            }
             Some(a) if a.contains('$') => Aim::Address(a),
             Some(a) => Aim::Parts { kind, host, port, database: a },
             // Redis has numbers instead of names.
@@ -296,6 +296,49 @@ impl Walk<'_> {
             None => {}
         }
         self.hit(what, aim, around);
+    }
+
+    /// SQLite and DuckDB work on a file, and on whatever else their text brings in. Which of them it is about isn't clear, so each of them counts.
+    fn on_files(&mut self, what: String, file: Option<&String>, texts: &[String], around: &Around) {
+        for b in texts.iter().flat_map(|t| sql::brings_in(t)) {
+            let aim = match b {
+                Brought::Named(t, is) => self.brought(&t, is.as_deref(), around),
+                Brought::Unseen => Some(Aim::Hidden("What it attaches can't be seen here.".into())),
+            };
+            if let Some(aim) = aim {
+                self.hit(what.clone(), aim, around);
+            }
+        }
+        match file.and_then(|f| self.brought(f, None, around)) {
+            Some(aim) => self.hit(what, aim, around),
+            // What is only in the memory is gone with the program. But a text that nobody can see could bring in anything.
+            None if what == CANT_SEE => self.hit(what, Aim::Nothing("It names no file.".into()), around),
+            None => {}
+        }
+    }
+
+    /// Where something leads that DuckDB or SQLite can open. `None` if it is only in the memory.
+    fn brought(&self, text: &str, is: Option<&str>, around: &Around) -> Option<Aim> {
+        let server = |rest: &str, mysql: bool| match conninfo(rest, None, None) {
+            Aim::Parts { host, port, database, .. } if mysql => Aim::Parts { kind: Kind::MySql, host, port, database },
+            aim => aim,
+        };
+        if text.contains("://") || text.contains('$') && is.is_some() {
+            return Some(Aim::Address(text.to_string()));
+        }
+        // `md:orchard`, but not `C:\orchard.db`
+        let (before, rest) = text.split_once(':').filter(|(b, _)| b.len() != 1 && !b.contains(['/', '\\', '.', '='])).unwrap_or(("", text));
+        match (before.to_ascii_lowercase().as_str(), is.unwrap_or("")) {
+            ("md" | "motherduck", _) => Some(Aim::Hidden("MotherDuck keeps it on servers of its own.".into())),
+            ("", _) if text.starts_with(":memory:") || text.is_empty() && is.is_none() => None,
+            ("postgres" | "postgresql", _) | ("", "POSTGRES" | "POSTGRES_SCANNER") => Some(server(rest, false)),
+            ("mysql", _) | ("", "MYSQL" | "MYSQL_SCANNER") => Some(server(rest, true)),
+            ("" | "sqlite" | "duckdb" | "file", "" | "SQLITE" | "SQLITE_SCANNER" | "DUCKDB") => {
+                let file = self.path(rest.split('?').next().unwrap_or(rest), around);
+                Some(Aim::Parts { kind: Kind::DuckDb, host: None, port: None, database: file.to_string_lossy().into_owned() })
+            }
+            _ => Some(Aim::Hidden(format!("Where {text} leads can't be told from here."))),
+        }
     }
 }
 

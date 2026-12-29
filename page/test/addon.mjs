@@ -3,13 +3,15 @@
 // Usage: node test/addon.mjs <rowcomb> [folder for pictures]. It needs `script`, and what scripts/duckdb.sh has fetched.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
 const engine = (await import("playwright-core")).default[process.env.BROWSER ?? "chromium"];
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb"), pictures = process.argv[3], cache = resolve("../target/duckdb");
 const packed = readdirSync(cache).find((f) => f.endsWith(".tar.gz")), duckdb = join(cache, "duckdb");
+// It has another size for each system.
+const bytes = statSync(join(cache, packed)).size, size = `${Math.round(bytes / 1e6)} MB`;
 const dir = mkdtempSync(join(tmpdir(), "rowcomb-addon-")), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), servers = [];
 const duck = (file, sql) => execFileSync(duckdb, ["-no-init", "-batch", "-no-agent", "-bail", "-list", "-noheader", file], { input: sql, encoding: "utf8" }).trim();
 
@@ -17,7 +19,7 @@ async function use(browser, width, scheme) {
   const own = join(dir, String(width)), at = join(own, "orchard"), home = join(own, "home"), bin = join(own, "bin"), mode = join(own, "mode");
   mkdirSync(join(at, ".git"), { recursive: true }); mkdirSync(bin);
   // It looks for the name behind `-o`, as the real one does, and brings the package in three parts.
-  writeFileSync(join(bin, "curl"), `#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncase "$(cat '${mode}')" in\n  away) echo 'curl: (6) Could not resolve host: github.com' >&2; exit 6 ;;\n  wrong) head -c 19349951 /dev/zero > "$2" ;;\n  *) head -c 6000000 '${join(cache, packed)}' > "$2"; sleep 1.2; head -c 14000000 '${join(cache, packed)}' > "$2"; sleep 1.2; cat '${join(cache, packed)}' > "$2" ;;\nesac\n`);
+  writeFileSync(join(bin, "curl"), `#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncase "$(cat '${mode}')" in\n  away) echo 'curl: (6) Could not resolve host: github.com' >&2; exit 6 ;;\n  wrong) head -c ${bytes} /dev/zero > "$2" ;;\n  *) head -c 6000000 '${join(cache, packed)}' > "$2"; sleep 1.2; head -c 14000000 '${join(cache, packed)}' > "$2"; sleep 1.2; cat '${join(cache, packed)}' > "$2" ;;\nesac\n`);
   chmodSync(join(bin, "curl"), 0o755);
   const say = (m) => writeFileSync(mode, m), env = { ...process.env, ROWCOMB_HOME: home, PATH: `${bin}:${process.env.PATH}` };
   const file = join(at, "orchard.duckdb");
@@ -69,12 +71,12 @@ async function use(browser, width, scheme) {
   await page.goto(inTerminal("page", "--link").match(/http:\/\/127\.0\.0\.1:\d+\/open\/\S+/)[0]);
   await (await tree()).click();
   await see("orchard.duckdb needs an add-on");
-  for (const part of ["19 MB", "https://github.com/duckdb/duckdb/releases/download/", "nothing is fetched before you say so", "Waiting for it"]) await see(part);
+  for (const part of [size, "https://github.com/duckdb/duckdb/releases/download/", "nothing is fetched before you say so", "Waiting for it"]) await see(part);
   assert.ok(!existsSync(join(home, "state", "addons")), "nothing was fetched by looking");
   await fits("the offer"); await shot("offer");
 
   // Without a network, and with something else in the place of the package.
-  await button(/^Get DuckDB, 19 MB/).click();
+  await button(`Get DuckDB, ${size}`).click();
   await see("Could not resolve host"); await see("rowcomb addon add duckdb <file>"); await fits("the reason"); await shot("away");
   say("wrong");
   await button("Try again").click();
@@ -85,7 +87,7 @@ async function use(browser, width, scheme) {
   // It shows how far it is, and can be stopped.
   say("good");
   await button("Try again").click();
-  await until("how far it is", async () => /6\.0 of 19 MB|14\.0 of 19 MB/.test(await text())); await shot("going");
+  await until("how far it is", async () => { const now = await text(); return [`6.0 of ${size}`, `14.0 of ${size}`].some((s) => now.includes(s)); }); await shot("going");
   assert.equal(await page.getByRole("progressbar").getAttribute("aria-valuemax"), "100");
   await button("Stop").click();
   await until("it can be begun again", () => button(/^(Get DuckDB|Try again)/).count());

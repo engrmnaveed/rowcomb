@@ -77,7 +77,7 @@ fn truth(file: &Path) -> Truth {
     let mut rows = BTreeMap::new();
     let names = ask(
         file,
-        "select case schema_name when 'main' then '' else '\"' || schema_name || '\".' end || case when table_name = 'T 1' then '\"T 1\"' else table_name end from duckdb_tables() order by 1;",
+        "select case schema_name when 'main' then '' else '\"' || schema_name || '\".' end || case when regexp_full_match(table_name, '[a-z_]+') then table_name else '\"' || table_name || '\"' end from duckdb_tables() order by 1;",
     );
     for t in names.into_iter().filter(|t| !t.is_empty()) {
         let key = KEYS.iter().find(|k| k.0 == t).map_or("''".to_string(), |k| k.1.to_string());
@@ -293,4 +293,46 @@ fn with_duckdb_single_rows_tables_and_a_file_that_is_gone() {
     assert!(!o.file.exists(), "looking doesn't make it again");
     o.back(&What::Everything).unwrap();
     assert_eq!(truth(&o.file), before);
+}
+
+/// What DuckDB tells about itself in a way that is easy to misread.
+#[test]
+#[ignore = "needs DuckDB"]
+fn with_duckdb_odd_things_come_back() {
+    let o = Orchard::new();
+    let odd = r#"
+        create table "trees (old)" (id integer primary key, "b(" integer generated always as (id * 2) virtual, c varchar);
+        insert into "trees (old)" (id, c) values (1, 'x'), (2, e'line\r\nline');
+        create view "Zed" as select * from trees;
+        create view "Able" as select * from zed where id > 3;
+        create view "by name" as select * from query_table('able');
+        create view "A sum" as select * from (summarize "by name");
+        create or replace view "Zed" as select * from trees where id > 1;
+        create sequence few maxvalue 3;
+        create sequence down increment by -2 minvalue 1 maxvalue 5 start 5;
+        select nextval('few'), nextval('few'), nextval('few'), nextval('down'), nextval('down'), nextval('down');
+        create sequence half increment by 5 maxvalue 9;
+        select nextval('half');
+        select nextval('half');
+        comment on view "Able" is 'Two
+lines';"#;
+    duck(&o.file, odd).unwrap();
+    let before = truth(&o.file);
+    o.take();
+    duck(&o.file, "drop view \"A sum\"; drop view \"by name\"; drop view \"Able\"; drop view \"Zed\"; drop table \"trees (old)\"; drop sequence few; drop sequence down; drop sequence half;")
+        .unwrap();
+    o.back(&What::Everything).unwrap();
+    assert_eq!(truth(&o.file), before);
+    assert!(duck(&o.file, "select nextval('few');").is_err() && duck(&o.file, "select nextval('down');").is_err());
+    // As if somebody had made all of it again in another order.
+    fs::remove_file(&o.file).unwrap();
+    o.back(&What::Everything).unwrap();
+    assert_eq!(truth(&o.file), before);
+
+    // Where the text of a value doesn't say everything, nobody is told that it is remembered.
+    duck(&o.file, r#"create table docs (id integer primary key, j json[]); insert into docs values (1, ['{"a": "b, c"}', 'null', null]);"#)
+        .unwrap();
+    let c = o.store.take(&mut o.db(), Kind::Command, "Test", Copy::Usual, &mut |_, _, _| {});
+    let said = c.map_or_else(|e| e, |c| format!("{:?}", c.not_kept()));
+    assert!(said.contains("docs"), "{said}");
 }

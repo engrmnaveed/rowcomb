@@ -208,6 +208,9 @@ impl App {
         Ok(Answer { text: "Removed DuckDB. Your databases and their checkpoints stay".into(), json: self.addons() })
     }
     fn remove(&self) -> Result<()> {
+        if self.fetching.lock().is_ok_and(|n| n.busy) {
+            return Err("It is being fetched right now. Stop that first".into());
+        }
         match fs::remove_dir_all(self.addons_folder()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("It can't be removed: {e}")),
             _ => Ok(()),
@@ -251,6 +254,10 @@ impl App {
         let _ = fs::remove_dir_all(&new);
         fs::create_dir(&new).map_err(|e| format!("{} can't be made: {e}", new.display()))?;
         let done = self.unpacked(p, file, &new, told).and_then(|()| {
+            // Checking and unpacking can't be stopped halfway, but nothing comes of it then.
+            if self.fetching.lock().is_ok_and(|n| n.stopped) {
+                return Err(STOPPED.into());
+            }
             let to = self.duckdb_at();
             let to = to.parent().unwrap_or(&to);
             let _ = fs::remove_dir_all(to);
@@ -339,7 +346,7 @@ impl App {
                 let _ = std::io::Read::read_to_string(&mut w, &mut why);
             }
             return Err(match why.trim() {
-                _ if stopped => "It was stopped, and nothing is left of it".into(),
+                _ if stopped => STOPPED.into(),
                 "" => format!("It can't be fetched from {from}"),
                 why => {
                     format!("It can't be fetched: {why}. You can also download {from} yourself, and then: rowcomb addon add duckdb <file>")
@@ -350,6 +357,7 @@ impl App {
     }
 }
 
+const STOPPED: &str = "It was stopped, and nothing is left of it";
 fn known(name: &str) -> Result<()> {
     if name == "duckdb" { Ok(()) } else { Err(format!("There is no add-on \"{name}\". There is: duckdb")) }
 }

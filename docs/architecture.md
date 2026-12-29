@@ -157,9 +157,11 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 
 ### DuckDB
 
-- **Its own program does the work,** started anew for each request, which takes about 20 milliseconds. Its switch `-safe` keeps it from other files, extensions, the network and the shell, and `-readonly` from writing. Both hold until the program ends, and no question can undo them. What somebody asks goes through its function `query`, which takes one question that reads. [A test](../crates/rowcomb-drivers/tests/duckdb.rs) tries the ways past that
+- **Its own program does the work,** started anew for each request, which takes about 20 milliseconds. Its safe mode keeps it from other files, extensions, the network and the shell, and `-readonly` from writing. Both hold until the program ends, and no question can undo them. What somebody asks goes through its function `query`, which takes one question that reads, and gets a quarter of the memory. [A test](../crates/rowcomb-drivers/tests/duckdb.rs) tries the ways past that
+- **Its safe mode leaves one folder open,** the one for what doesn't fit into the memory. So there is none when somebody else's words run, and otherwise it lies in Rowcomb's own folder and not beside your file
+- **Nothing goes on without Rowcomb.** If Rowcomb is stopped in the middle of a long question, DuckDB's program ends in the same moment, and the file is free. On Windows it goes on until it has its answer
 - **DuckDB lets only one program in when somebody writes.** So Rowcomb has the file open only while it reads or writes. If somebody else has it, Rowcomb waits a few seconds and then says who. It works the other way round as well: a program that opens the file at the very moment in which Rowcomb reads is turned away by DuckDB, and has to try again. A page that only watches a file looks at its size and time, and opens nothing
-- **Rows are remembered as text** that DuckDB turns back into the same value. That was tried with 27 types. Where it doesn't hold, as with some unions, the table isn't remembered, and Rowcomb says so
+- **Rows are remembered as text** that DuckDB turns back into the same value. That was tried with 27 types. Where it doesn't hold, as with some unions and with lists of JSON, the table isn't remembered, and Rowcomb says so
 - **Structure is rolled back in the same single step as rows.** DuckDB watches over links at every moment, so tables that hang together are made again when their rows can't go one by one. A single table to which others point can then only be rolled back together with them. Not covered are macros, and types of one's own except for lists of words
 - [Random changes](../crates/rowcomb-memory/tests/duckdb.rs) to real files come back exactly, structure included
 
@@ -322,6 +324,7 @@ It is a seat belt, not a wall:
 - It asks whether a person is typing before it loosens a label, but a determined program can pretend to be one
 - An agent that may read rows can be misled by text inside them. Rowcomb marks rows as data, which helps and guarantees nothing
 - What you look at in an agent's own pane, the agent can read too
+- An agent that may write anywhere in your home folder can replace programs, Rowcomb and its add-on among them. The guard refuses the ordinary ways
 
 ## Open questions
 

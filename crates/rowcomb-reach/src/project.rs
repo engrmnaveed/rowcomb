@@ -182,8 +182,16 @@ pub fn is_sqlite(path: &Path) -> bool {
 pub fn kind_of(path: &Path) -> Option<Kind> {
     match head_of(path) {
         Head::Is(start) if start[8..12] == *b"DUCK" => Some(Kind::DuckDb),
+        _ if is_taken(path) && path.extension().is_some_and(|e| ["duckdb", "ddb"].iter().any(|d| e.eq_ignore_ascii_case(d))) => {
+            Some(Kind::DuckDb)
+        }
         _ => is_sqlite(path).then_some(Kind::Sqlite),
     }
+}
+/// On Windows, DuckDB doesn't even let others read a file while it writes to it. Then only its name says what it is. Elsewhere this is never so,
+/// and there the file isn't opened for it.
+pub fn is_taken(path: &Path) -> bool {
+    cfg!(windows) && fs::File::open(path).is_err_and(|e| matches!(e.raw_os_error(), Some(32 | 33)))
 }
 /// How a file begins that may be a database.
 pub enum Head {

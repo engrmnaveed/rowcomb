@@ -156,6 +156,17 @@ fn with_duckdb_questions_can_only_read() {
         "begin; delete from notes; commit".into(),
         "prepare p as delete from notes; execute p".into(),
         String::new(),
+        // The folder where DuckDB puts what doesn't fit into the memory, which it lets everybody use.
+        format!("export database '{}'", at("orchard.duckdb.tmp")),
+        format!("copy (select 1) to '{}'", at("orchard.duckdb.tmp/run.py")),
+        format!("explain analyze copy (select 1) to '{}'", at("orchard.duckdb.tmp/run.py")),
+        "set temp_directory = '/tmp'".into(),
+        "reset temp_directory".into(),
+        "set memory_limit = '90%'".into(),
+        "explain analyze delete from notes".into(),
+        "with a as (delete from notes returning 1) select * from a".into(),
+        "merge into notes using rows on false when not matched then insert values ('x', 1)".into(),
+        "select 1\0; delete from notes".into(),
     ] {
         assert!(db.ask(&q, 5).is_err(), "{q}: {:?}", db.ask(&q, 5));
         assert!(everything_in(dir) == before, "{q}");
@@ -235,18 +246,43 @@ fn with_duckdb_changes_are_all_or_nothing() {
     assert_eq!(db.run_one(sql, Run::Write(Some(9))).unwrap(), Some(9));
     assert_eq!(o.is("select count(*) from trees where kind = 'Quince';"), "9");
     assert_eq!(db.run_one("alter table notes add column more integer", Run::Write(None)).unwrap(), None);
+    let notes = o.is("select count(*) from notes;");
+    assert_ne!(notes, "0");
     for sql in [
         "delete from trees; commit",
         "delete from trees;\n.shell ls",
         "delete from trees /*",
         "copy trees to '/tmp/rowcomb-test.csv'",
         ".tables",
+        // What looks like one statement, unless it is read exactly as DuckDB does.
+        r"delete from notes where about not like'\'; commit; --'",
+        r"delete from notes where about like 'x' escape'\'; commit; --'",
+        "delete from notes as t$x$; commit; --$x$",
+        "delete from notes -- all\r; commit",
+        "update notes set about = 'a\0' \n'; commit; --'",
+        // One statement that ends the trial by itself.
+        "commit",
+        "rollback",
     ] {
         for how in [Run::Try, Run::Write(None)] {
             assert!(db.run_one(sql, how).is_err(), "{sql}");
         }
     }
+    let mine = format!("copy (select 1) to '{}.tmp/run.py'", o.file().display());
+    assert!(db.run_one(&mine, Run::Try).is_err() && !o.file().with_extension("duckdb.tmp").exists());
+    assert_eq!(o.is("select count(*) from notes;"), notes);
     assert_eq!(o.is("select count(*) from trees;"), "500");
+
+    // Every character arrives, also those at which its program would stop reading.
+    for odd in ["a\r\nb\rc\nd", "a\0b\0", "\0", "\r\n", "\\\r\n'", "e'\\", ".quit\n.quit", "\u{1a}\u{4}x", ";\n.print x"] {
+        db.change(trees, &[edit(Do::Set, &["7"], &[], &[("kind", some(odd))])]).unwrap();
+        assert_eq!(
+            o.is("select hex(kind) from trees where id = 7;"),
+            odd.bytes().map(|b| format!("{b:02X}")).collect::<String>(),
+            "{odd:?}"
+        );
+        db.change(trees, &[edit(Do::Set, &["7"], &[("kind", some(odd))], &[("kind", some("Pear"))])]).unwrap();
+    }
     assert!(!o.file().with_extension("duckdb.wal").exists());
 }
 
