@@ -1,5 +1,5 @@
 //! What changed since a checkpoint.
-use crate::{Checkpoint, Kept, Print, Result, Store, short, store::is_later};
+use crate::{Checkpoint, Kept, Names, Print, Result, Store, short, store::is_later};
 use rowcomb_drivers::{Keep, Object, Table, lines};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -245,26 +245,33 @@ fn without_key(
 }
 
 /// What is different about a table itself.
-fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<String> {
+fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object], say: Words) -> Vec<String> {
     let mut all = vec![];
     for c in &new.columns {
         match old.columns.iter().find(|o| o.name == c.name) {
-            None => all.push(format!("The column {} is new", c.name)),
-            Some(o) if o.kind != c.kind => all.push(format!("The column {} was {} and is {}", c.name, o.kind, c.kind)),
+            None => all.push(say.here(&format!("The column {}", c.name))),
+            Some(o) if o.kind != c.kind => all.push(match say.0 {
+                None => format!("The column {} was {} and is {}", c.name, o.kind, c.kind),
+                Some(n) => format!("The column {} is {} in {}, and {} in {}", c.name, o.kind, n.there, c.kind, n.here),
+            }),
             Some(o) if o.nullable != c.nullable => {
-                all.push(format!("The column {} {} be empty now", c.name, if c.nullable { "may" } else { "may not" }))
+                let may = if c.nullable { "may" } else { "may not" };
+                all.push(match say.0 {
+                    None => format!("The column {} {may} be empty now", c.name),
+                    Some(n) => format!("Only in {}, the column {} may be empty", if c.nullable { &n.here } else { &n.there }, c.name),
+                })
             }
-            Some(o) if o != c => all.push(format!("The default of the column {} changed", c.name)),
+            Some(o) if o != c => all.push(say.changed(&format!("The default of the column {}", c.name))),
             _ => {}
         }
     }
     all.extend(
-        old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| format!("The column {} is gone", o.name)),
+        old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| say.there(&format!("The column {}", o.name))),
     );
     let of = |all: &[Object], t: &Table| {
         all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| t.is_called(n))).cloned().collect::<Vec<_>>()
     };
-    all.extend(objects(&of(was, old), &of(is, new)));
+    all.extend(objects(&of(was, old), &of(is, new), say));
     // Whatever else the table is made with, such as a rule for its values.
     let own = |all: &[Object], t: &Table| all.iter().find(|o| o.kind == "table" && t.is_called(&o.name)).map(|o| o.sql.clone());
     if all.is_empty() && own(was, old) != own(is, new) {
@@ -273,26 +280,82 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
     all
 }
 
+/// What belongs to no table.
+fn alone(all: &[Object]) -> Vec<Object> {
+    all.iter().filter(|o| o.of.is_none()).cloned().collect()
+}
+/// What is different about them. A table that is listed already, with what is different about it, doesn't have to be named once more.
+fn others(was: &[Object], is: &[Object], known: &[&Table], listed: &[TableChanges], say: Words) -> Vec<String> {
+    let listed = |name: &str| listed.iter().any(|t| t.table == name && (t.made || t.dropped || !t.structure.is_empty()));
+    let told: Vec<&&Table> = known.iter().filter(|t| listed(&t.shown())).collect();
+    let new =
+        |all: Vec<Object>| all.into_iter().filter(|o| o.kind != "table" || !told.iter().any(|t| t.is_called(&o.name))).collect::<Vec<_>>();
+    objects(&new(alone(was)), &new(alone(is)), say)
+}
+
+/// Everything about a database but its rows.
+pub struct Made {
+    pub tables: Vec<Table>,
+    pub objects: Vec<Object>,
+}
+/// Compares two databases in how they are made, for those whose rows may not be copied. No row is read, and none is counted.
+pub fn compare_made(there: &Made, here: &Made, names: &Names) -> Changes {
+    let say = Words(Some(names));
+    let find = |all: &'_ [Table], t: &Table| all.iter().find(|x| x.schema == t.schema && x.name == t.name).cloned();
+    let mut all = Changes::default();
+    for t in &there.tables {
+        let mut one = TableChanges { table: t.shown(), key: t.key.clone(), ..TableChanges::default() };
+        match find(&here.tables, t) {
+            None => one.dropped = true,
+            Some(now) => one.structure = structure(t, &now, &there.objects, &here.objects, say),
+        }
+        if one.is_any() {
+            all.tables.push(one);
+        }
+    }
+    let new = here.tables.iter().filter(|t| find(&there.tables, t).is_none());
+    all.tables.extend(new.map(|t| TableChanges { table: t.shown(), key: t.key.clone(), made: true, ..TableChanges::default() }));
+    let known: Vec<&Table> = there.tables.iter().chain(&here.tables).collect();
+    all.others = others(&there.objects, &here.objects, &known, &all.tables, say);
+    all
+}
+
 /// How the things that are new or different are made now. The sentences about them stay the same when they change once more.
 fn made_now(was: &[Object], is: &[Object]) -> Vec<String> {
     is.iter().filter(|o| !was.contains(o)).map(|o| format!("{} {} {}", o.kind, o.name, o.sql)).collect()
 }
 
+/// The same difference is one between two times, or one between two places.
+#[derive(Clone, Copy)]
+pub(crate) struct Words<'a>(pub Option<&'a Names>);
+impl Words<'_> {
+    fn here(&self, what: &str) -> String {
+        self.0.map_or(format!("{what} is new"), |n| format!("{what} is only in {}", n.here))
+    }
+    fn there(&self, what: &str) -> String {
+        self.0.map_or(format!("{what} is gone"), |n| format!("{what} is only in {}", n.there))
+    }
+    fn changed(&self, what: &str) -> String {
+        format!("{what} {}", if self.0.is_some() { "is another one" } else { "changed" })
+    }
+}
+
 /// Which things are new, gone or different, in sentences.
-fn objects(was: &[Object], is: &[Object]) -> Vec<String> {
+fn objects(was: &[Object], is: &[Object], say: Words) -> Vec<String> {
     let find = |all: &[Object], o: &Object| all.iter().find(|x| x.kind == o.kind && x.name == o.name).cloned();
     let mut all = vec![];
     // That something new or gone has an owner goes without saying.
     let telling = |o: &&Object| o.kind != "owner" || (find(was, o).is_some() && find(is, o).is_some());
+    let what = |o: &Object| format!("The {} {}", o.kind, o.short());
     for o in is.iter().filter(telling) {
         match find(was, o) {
-            None => all.push(format!("The {} {} is new", o.kind, o.short())),
+            None => all.push(say.here(&what(o))),
             Some(w) if w.sql != o.sql && o.kind == "owner" => all.push(format!("{} has another owner", o.short())),
-            Some(w) if w.sql != o.sql => all.push(format!("The {} {} changed", o.kind, o.short())),
+            Some(w) if w.sql != o.sql => all.push(say.changed(&what(o))),
             _ => {}
         }
     }
-    all.extend(was.iter().filter(telling).filter(|o| find(is, o).is_none()).map(|o| format!("The {} {} is gone", o.kind, o.short())));
+    all.extend(was.iter().filter(telling).filter(|o| find(is, o).is_none()).map(|o| say.there(&what(o))));
     all
 }
 
@@ -316,7 +379,11 @@ impl Store {
     pub fn changes(&self, db: &mut dyn Keep, c: &Checkpoint, only: Option<&str>, most: usize) -> Result<Changes> {
         let identity = db.identity()?;
         db.hold_still()?;
-        let done = db.objects().and_then(|is| self.changes_now(db, c, &identity, &is, only, most)).and_then(|mut found| {
+        let compared = db.objects().and_then(|is| {
+            let c = c.as_here(db, &is)?;
+            self.changes_now(db, &c, &identity, &is, only, most)
+        });
+        let done = compared.and_then(|mut found| {
             let structure = !found.others.is_empty() || found.tables.iter().any(|t| t.made || t.dropped || !t.structure.is_empty());
             let tables: Vec<String> = found.tables.iter().map(|t| t.table.clone()).collect();
             if !tables.is_empty() || structure {
@@ -339,7 +406,7 @@ impl Store {
         only: Option<&str>,
         most: usize,
     ) -> Result<Changes> {
-        let mark = db.mark()?;
+        let (mark, say) = (db.mark()?, Words(c.elsewhere.as_ref()));
         // The server's own knowledge about new rows only counts for the same server, the same database and the same history.
         let known = c.identity.is_some() && c.identity == *identity && c.mark.as_deref().is_some_and(|m| is_later(mark.as_deref(), m));
         let tables: Vec<Table> = db.tables()?.into_iter().filter(|t| t.holds_rows()).collect();
@@ -363,7 +430,7 @@ impl Store {
                 all.tables.push(t);
                 continue;
             };
-            t.structure = structure(&k.table, now, &c.objects, is);
+            t.structure = structure(&k.table, now, &c.objects, is, say);
             let mut told = vec![];
             t.columns = now.kept().iter().filter(|n| k.table.kept().iter().any(|o| o.name == n.name)).map(|n| n.name.clone()).collect();
             let sign = db.sign(now)?;
@@ -438,16 +505,10 @@ impl Store {
             });
         }
         if only.is_none() {
-            let alone = |all: &[Object]| all.iter().filter(|o| o.of.is_none()).cloned().collect::<Vec<_>>();
-            objects(&alone(&c.objects), &alone(is)).iter().for_each(|s| seen.add(s.as_bytes()));
+            objects(&alone(&c.objects), &alone(is), say).iter().for_each(|s| seen.add(s.as_bytes()));
             made_now(&alone(&c.objects), &alone(is)).iter().for_each(|s| seen.add(s.as_bytes()));
-            // A table that is listed already, with what is different about it, doesn't have to be named once more.
-            let listed = |name: &str| all.tables.iter().any(|t| t.table == name && (t.made || t.dropped || !t.structure.is_empty()));
-            let told: Vec<&Table> = c.tables.iter().map(|k| &k.table).chain(&tables).filter(|t| listed(&t.shown())).collect();
-            let new = |all: Vec<Object>| {
-                all.into_iter().filter(|o| o.kind != "table" || !told.iter().any(|t| t.is_called(&o.name))).collect::<Vec<_>>()
-            };
-            all.others = objects(&new(alone(&c.objects)), &new(alone(is)));
+            let known: Vec<&Table> = c.tables.iter().map(|k| &k.table).chain(&tables).collect();
+            all.others = others(&c.objects, is, &known, &all.tables, say);
         }
         all.seen = seen.text();
         Ok(all)

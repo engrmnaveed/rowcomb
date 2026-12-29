@@ -3,6 +3,7 @@ use crate::{Print, Result};
 use rowcomb_drivers::{Counter, Keep, Object, Table};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     fs,
     io::{BufRead as _, BufReader, BufWriter, Write as _},
     path::{Path, PathBuf},
@@ -22,6 +23,9 @@ pub struct Checkpoint {
     /// What the user calls it. It stands in a file of its own, so that the rest never has to be written again.
     #[serde(skip)]
     pub name: Option<String>,
+    /// If it is held against another database than the one it was taken of.
+    #[serde(skip)]
+    pub elsewhere: Option<Names>,
     pub kind: Kind,
     /// The checkpoint that this one was taken for, before rolling back to it.
     pub beside: Option<String>,
@@ -32,6 +36,17 @@ pub struct Checkpoint {
     pub counters: Vec<Counter>,
 }
 impl Checkpoint {
+    /// The same for comparing another database with it. Nothing that a server knows about its own history says anything about another one.
+    pub fn against(self, there: &str, here: &str) -> Checkpoint {
+        Checkpoint { elsewhere: Some(Names { there: there.into(), here: here.into() }), identity: None, mark: None, ..self }
+    }
+    /// The same with everything as it would stand in the database that it is held against.
+    pub(crate) fn as_here(&self, db: &mut dyn Keep, is: &[Object]) -> Result<Cow<'_, Checkpoint>> {
+        if self.elsewhere.is_none() {
+            return Ok(Cow::Borrowed(self));
+        }
+        Ok(Cow::Owned(Checkpoint { objects: db.as_here(&self.objects, &self.counters, is)?, ..self.clone() }))
+    }
     /// The tables that aren't in it, because they were too large.
     pub fn left_out(&self) -> Vec<String> {
         self.tables.iter().filter(|t| t.file.is_none()).map(|t| t.table.shown()).collect()
@@ -62,6 +77,16 @@ pub enum Kind {
     Command,
     /// Before rolling back.
     Back,
+    /// To compare another database with it.
+    Compare,
+}
+
+/// Two databases that are compared, by the names that people know them by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Names {
+    /// The one that the checkpoint is of.
+    pub there: String,
+    pub here: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,7 +113,7 @@ pub struct Store {
 /// What counts as a large table, if nobody says something else.
 pub const LARGE: i64 = 1 << 30;
 /// So many checkpoints of each kind are kept for each database.
-const MOST: [(Kind, usize); 3] = [(Kind::Start, 5), (Kind::Command, 4), (Kind::Back, 2)];
+const MOST: [(Kind, usize); 4] = [(Kind::Start, 5), (Kind::Command, 4), (Kind::Back, 2), (Kind::Compare, 2)];
 
 /// So many can have a name. They are never cleaned away, so there has to be an end.
 const NAMED: usize = 20;
@@ -269,6 +294,7 @@ impl Store {
             taken: 0,
             why: String::new(),
             name: None,
+            elsewhere: None,
             kind: Kind::Start,
             beside: None,
             identity,

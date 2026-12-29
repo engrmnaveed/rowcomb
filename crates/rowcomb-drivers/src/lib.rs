@@ -254,6 +254,11 @@ pub trait Keep {
     fn is_over(&self, _line: &[u8]) -> bool {
         false
     }
+    /// How things of another database would stand in this one. Who owns something, and who may do what, belongs to a server and not to what is
+    /// in it, so that stays as `is` has it here. `counters` are those of the other one.
+    fn as_here(&mut self, was: &[Object], _counters: &[Counter], _is: &[Object]) -> Result<Vec<Object>> {
+        Ok(was.to_vec())
+    }
     /// What a person has to know before a roll back begins, if it can't be done in one step. `structure` means that more than rows differ,
     /// `tables` are those that differ, and `rows` is how many rows do.
     fn caveat(&mut self, _structure: bool, _tables: &[String], _rows: u64) -> Result<Option<String>> {

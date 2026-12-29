@@ -307,6 +307,20 @@ impl Keep for Postgres {
         Ok(())
     }
 
+    fn as_here(&mut self, was: &[Object], counters: &[Counter], is: &[Object]) -> Result<Vec<Object>> {
+        let belongs = |o: &&Object| ["owner", "rights"].contains(&o.kind.as_str());
+        // Whatever there is to own there. The sequences that go with a table have no owner of their own, but a counter.
+        let owned = was.iter().filter(|o| o.kind == "owner").map(|o| &o.name);
+        let there: Vec<&String> = owned.chain(counters.iter().map(|c| &c.name)).collect();
+        let about = |o: &&Object| {
+            let rest = |t: &&String| {
+                o.name.strip_prefix(t.as_str()).is_some_and(|r| if o.kind == "owner" { r.is_empty() } else { r.starts_with(' ') })
+            };
+            there.iter().any(rest)
+        };
+        Ok(was.iter().filter(|o| !belongs(o)).chain(is.iter().filter(belongs).filter(about)).cloned().collect())
+    }
+
     fn put_back(&mut self, plan: &[Back], tables: &[Table], was: &[Object], scope: Scope, feed: Feed) -> Result<Vec<Table>> {
         let all = scope == Scope::Everything;
         let now = Postgres::objects(self)?;

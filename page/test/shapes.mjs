@@ -15,19 +15,22 @@ const { statement, languages, tableName, state } = await import(pathToFileURL(jo
 
 async function check(name, kind, address) {
   const { api, names: [db] } = await b.rowcomb(program, name, [address]), l = languages[kind];
-  const structure = async (table) => { const all = (await api("structure", { database: db })).tables; state.start = { databases: [{ name: db, kind }] }; state.tables = { [db]: all }; return table ? (await api("structure", { database: db, table })).tables[0] : all; };
+  let known = [];
+  const structure = async (table) => { known = (await api("structure", { database: db })).tables; return table ? (await api("structure", { database: db, table })).tables[0] : known; };
+  /** What the page would write. Other databases are asked at the same time, so the page only knows this one from here to the end of it. */
+  const write = (t, w) => { state.start = { databases: [{ name: db, kind }] }; state.tables = { [db]: known }; return statement(kind, t, t?.parts ?? [], w, l.name, (x) => (kind === "mongodb" ? x : tableName(db, x))); };
   const whole = async () => { const out = {}; for (const t of await structure()) out[t.name] = { ...(await structure(t.name)), about_rows: 0, bytes: 0 }; return out; };
   const before = await whole(), first = (await api("checkpoint", { database: db })).checkpoint.id;
   let n = 0;
   /** Makes a wish come true, and says what the table is then. */
   const make = async (table, w, after = table) => {
-    const t = table ? await structure(table) : (await structure(), null), said = statement(kind, t, t?.parts ?? [], w, l.name, (x) => (kind === "mongodb" ? x : tableName(db, x)));
+    const t = table ? await structure(table) : (await structure(), null), said = write(t, w);
     assert.ok(said.text, `${name}: ${JSON.stringify(w)}: ${said.why}`);
     await api("change", { database: db, statement: said.text }).catch((e) => { throw new Error(`${name}: ${said.text}\n${e.message}`); });
     n++;
     return after ? structure(after) : null;
   };
-  const cannot = async (table, w) => { const t = await structure(table), said = statement(kind, t, t.parts, w, l.name, (x) => tableName(db, x)); assert.ok(said.why && !said.text, `${name}: ${JSON.stringify(w)}`); };
+  const cannot = async (table, w) => { const said = write(await structure(table), w); assert.ok(said.why && !said.text, `${name}: ${JSON.stringify(w)}`); };
   const column = (t, c) => t.columns.find((x) => x.name === c), index = (t, w) => t.parts.find((p) => p.kind === "index" && p.name === w);
   const T = "Tr ees", my = kind === "mysql", lite = kind === "sqlite";
 

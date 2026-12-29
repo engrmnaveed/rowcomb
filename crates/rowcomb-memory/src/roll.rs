@@ -33,6 +33,12 @@ const CHANGED: &str = "Somebody changed something since you looked, so nothing w
 impl Store {
     /// Rolls back to a checkpoint. `seen` names the changes that the user has looked at. If something else changed meanwhile, nothing is done.
     pub fn roll_back(&self, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Done> {
+        self.make_like(self, db, c, what, seen)
+    }
+
+    /// The same with a checkpoint that can be one of another database, which is in this store. The one that is taken before goes into `own`,
+    /// where those of the database are that is written to.
+    pub fn make_like(&self, own: &Store, db: &mut dyn Keep, c: &Checkpoint, what: &What, seen: Option<&str>) -> Result<Done> {
         // Whatever can be written over or goes has to be in there, however large it is. Otherwise there would be no way back. Tables that
         // the checkpoint doesn't hold aren't touched.
         let left_out = c.left_out();
@@ -41,9 +47,14 @@ impl Store {
             What::Table(only) | What::Rows(only, _) => only == t,
         };
         let copy = Copy::Where(&wanted);
-        let before = self.take_beside(db, Kind::Back, "Before rolling back", copy, Some(&c.id), &mut |_, _, _| {})?;
+        let (why, beside) = match &c.elsewhere {
+            Some(n) => (format!("Before it was made like {}", n.there), None),
+            None => ("Before rolling back".to_string(), Some(c.id.as_str())),
+        };
+        let before = own.take_beside(db, Kind::Back, &why, copy, beside, &mut |_, _, _| {})?;
         let identity = db.identity()?;
         let is = db.objects()?;
+        let c = &*c.as_here(db, &is)?;
         let now: Vec<Table> = db.tables()?.into_iter().filter(|t| t.holds_rows()).collect();
         let only = match what {
             What::Everything => None,
@@ -52,7 +63,10 @@ impl Store {
         if let Some(t) = only
             && !c.tables.iter().any(|k| k.table.shown() == t)
         {
-            return Err(format!("{t} wasn't there at the checkpoint, so there is nothing to put back"));
+            return Err(match &c.elsewhere {
+                Some(n) => format!("{t} isn't in {}, so there is nothing to make it like", n.there),
+                None => format!("{t} wasn't there at the checkpoint, so there is nothing to put back"),
+            });
         }
         let locked: Vec<Table> = now.iter().filter(|t| only.is_none_or(|o| t.shown() == o)).cloned().collect();
         if let Err(why) = db.begin(&locked) {

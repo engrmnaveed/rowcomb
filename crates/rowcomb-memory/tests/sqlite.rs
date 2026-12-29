@@ -131,7 +131,9 @@ impl Orchard {
 
 /// What Rowcomb says must be what SQLite says.
 fn compare(o: &Orchard, before: &Truth, what: &str) {
-    let (now, changes) = (truth(&o.file), o.changes());
+    numbers(before, &truth(&o.file), &o.changes(), what);
+}
+fn numbers(before: &Truth, now: &Truth, changes: &Changes, what: &str) {
     // Whatever is different has to be shown, or nobody would think of rolling it back.
     let shown = !changes.others.is_empty() || changes.tables.iter().any(|t| t.is_any());
     assert!(shown || now.objects == before.objects && now.rows == before.rows, "nothing is shown after {what}");
@@ -264,6 +266,46 @@ fn whatever_happened_comes_back() {
         .collect();
     let failed = runs.into_iter().filter_map(|r| r.join().err()).count();
     assert_eq!(failed, 0);
+}
+
+/// Two files that began alike and went different ways.
+#[test]
+fn what_differs_between_two_files_is_found_and_made_alike() {
+    let given: u64 = std::env::var("ROWCOMB_DICE").ok().and_then(|d| d.parse().ok()).unwrap_or(0);
+    std::thread::scope(|s| {
+        for n in 0..8u64 {
+            s.spawn(move || {
+                let mut d = Dice(given * 1000 + 500 + n);
+                let (a, b) = (Orchard::new(n % 2 == 0), Orchard::new(n % 3 == 0));
+                for round in 0..5 {
+                    let (one, two): (Vec<String>, Vec<String>) =
+                        ((0..d.roll(4)).map(|_| step(&mut d)).collect(), (0..d.roll(4)).map(|_| step(&mut d)).collect());
+                    one.iter().for_each(|s| a.sql(s));
+                    two.iter().for_each(|s| b.sql(s));
+                    let what = format!("run {n}, round {round}: {} // {}", one.join(" / "), two.join(" / "));
+                    let (there, here) = (truth(&a.file), truth(&b.file));
+                    let c = a.store.take(&mut a.db(), Kind::Compare, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap().against("A", "B");
+                    let found = a.store.changes(&mut b.db(), &c, None, 1000).unwrap();
+                    numbers(&there, &here, &found, &what);
+                    let none = found.tables.is_empty() && found.others.is_empty();
+                    assert_eq!(none, there.objects == here.objects && there.rows == here.rows, "{what}: {found:?}");
+                    assert_eq!((truth(&a.file), truth(&b.file)), (there.clone(), here.clone()), "comparing wrote something: {what}");
+                    let done = a
+                        .store
+                        .make_like(&b.store, &mut b.db(), &c, &What::Everything, Some(&found.seen))
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(truth(&b.file), there, "after {what}");
+                    b.store.roll_back(&mut b.db(), &done.before, &What::Everything, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(truth(&b.file), here, "back after {what}");
+                    assert_eq!(truth(&a.file), there, "the other one after {what}");
+                    if d.roll(2) == 0 {
+                        // They go on alike.
+                        a.store.make_like(&b.store, &mut b.db(), &c, &What::Everything, None).unwrap();
+                    }
+                }
+            });
+        }
+    });
 }
 
 #[test]

@@ -152,6 +152,52 @@ fn with_docker_whatever_happened_to_a_replica_set_comes_back() {
     whatever(true, 1);
 }
 
+/// Two databases that began alike and went different ways.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_differs_between_two_databases_of_mongodb_is_found_and_made_alike() {
+    let given: u64 = std::env::var("ROWCOMB_DICE").ok().and_then(|d| d.parse().ok()).unwrap_or(0);
+    // The server keeps its list of views for ever, also an empty one. What stands in it is compared like everything else.
+    let truth = |o: &Orchard| {
+        let mut all = o.truth();
+        all.remove("made system.views");
+        all
+    };
+    on_both(|c, set| {
+        std::thread::scope(|s| {
+            for n in 0..3u64 {
+                s.spawn(move || {
+                    let mut d = Dice(given * 1000 + 500 + n);
+                    let (a, b) = (Orchard::new(c, 100 + n), Orchard::new(c, 200 + n));
+                    for round in 0..3 {
+                        let mut some = |o: &Orchard| {
+                            let all: Vec<String> = (0..d.roll(4)).map(|_| step(&mut d)).collect();
+                            o.run(&all.iter().map(|s| format!("try {{ {s} }} catch (e) {{}}")).collect::<Vec<_>>().join(";\n"));
+                            format!("{all:?}")
+                        };
+                        let what = format!("replica set {set}, run {n}, round {round}: {} // {}", some(&a), some(&b));
+                        let (there, here) = (truth(&a), truth(&b));
+                        let p =
+                            a.store.take(&mut a.open(), Kind::Compare, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap().against("A", "B");
+                        let found = a.store.changes(&mut b.open(), &p, None, 1000).unwrap();
+                        assert_eq!(found.tables.is_empty() && found.others.is_empty(), there == here, "{what}: {found:?}");
+                        let done = a
+                            .store
+                            .make_like(&b.store, &mut b.open(), &p, &What::Everything, Some(&found.seen))
+                            .unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let now = truth(&b);
+                        there.keys().chain(now.keys()).for_each(|k| assert_eq!(now.get(k), there.get(k), "{k} after {what}"));
+                        b.store.roll_back(&mut b.open(), &done.before, &What::Everything, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let now = truth(&b);
+                        here.keys().chain(now.keys()).for_each(|k| assert_eq!(now.get(k), here.get(k), "{k}, back after {what}"));
+                        assert!(truth(&a) == there, "the other one after {what}");
+                    }
+                });
+            }
+        });
+    });
+}
+
 fn on_both(test: impl Fn(&Container, bool) + Sync) {
     std::thread::scope(|s| {
         for set in [false, true] {

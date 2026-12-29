@@ -151,6 +151,59 @@ fn with_docker_whatever_happened_to_redis_comes_back() {
     });
 }
 
+/// Two databases that began alike and went different ways.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_what_differs_between_two_databases_of_redis_is_found_and_made_alike() {
+    let given: u64 = std::env::var("ROWCOMB_DICE").ok().and_then(|d| d.parse().ok()).unwrap_or(0);
+    std::thread::scope(|s| {
+        for image in SERVERS {
+            s.spawn(move || {
+                let c = Container::redis(image, &[]);
+                let ends = now() + 3_600_000;
+                std::thread::scope(|s| {
+                    for n in 0..4u64 {
+                        let c = &c;
+                        s.spawn(move || {
+                            let mut d = Dice(given * 1000 + 500 + n);
+                            let (a, b) = (Orchard::new(c, n, ends), Orchard::new(c, 8 + n, ends));
+                            for round in 0..4 {
+                                let mut some = |o: &Orchard| {
+                                    let all: Vec<Vec<String>> = (0..d.roll(4)).map(|_| step(&mut d)).collect();
+                                    all.iter().for_each(|s| o.run(&s.iter().map(String::as_str).collect::<Vec<_>>()));
+                                    format!("{all:?}")
+                                };
+                                let what = format!("{image}, run {n}, round {round}: {} // {}", some(&a), some(&b));
+                                let (there, here) = (a.truth(), b.truth());
+                                let p = a
+                                    .store
+                                    .take(&mut a.open(), Kind::Compare, "Test", Copy::Usual, &mut |_, _, _| {})
+                                    .unwrap()
+                                    .against("A", "B");
+                                let found = a.store.changes(&mut b.open(), &p, None, 1000).unwrap();
+                                let said = found.tables.first().map_or((0, 0, 0), |t| (t.new, t.changed, t.gone));
+                                let new = here.keys().filter(|k| !there.contains_key(*k)).count() as u64;
+                                let gone = there.keys().filter(|k| !here.contains_key(*k)).count() as u64;
+                                let changed = there.iter().filter(|(k, v)| here.get(*k).is_some_and(|w| w != *v)).count() as u64;
+                                assert_eq!(said, (new, changed, gone), "{what}");
+                                let done = a
+                                    .store
+                                    .make_like(&b.store, &mut b.open(), &p, &What::Everything, Some(&found.seen))
+                                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                                assert_eq!(b.truth(), there, "after {what}");
+                                b.store
+                                    .roll_back(&mut b.open(), &done.before, &What::Everything, None)
+                                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                                assert_eq!((a.truth(), b.truth()), (there, here), "back after {what}");
+                            }
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn with_docker_keys_that_end_by_themselves_are_not_missing() {
