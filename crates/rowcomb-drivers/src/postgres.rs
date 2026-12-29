@@ -4,7 +4,7 @@ mod secure;
 mod structure;
 
 use crate::{Driver, Edit, Next, Object, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit, plan};
-use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
+use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode, types::Type};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
     text::Vars,
@@ -25,12 +25,24 @@ pub struct Postgres {
     pub patience: u32,
     /// Whether every reading has to bring the rows in the same order, although nobody asked for one.
     steady: bool,
+    /// Whether something of ours has begun and not ended yet.
+    open: bool,
+    /// The library that speaks to the server has looked up a type of the user's own. It keeps statements with names for that.
+    looked_up: bool,
+    /// Nobody may go on with this connection, because what the library remembers about it isn't true any more.
+    used_up: bool,
 }
 
 /// The names of the columns, and rows of values as text.
 type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
 
 static READER: AtomicU32 = AtomicU32::new(0);
+/// The same text for a value, whatever the server or the user's own settings say, and no waiting for ever. All of it only counts until the end
+/// of a transaction of ours. A pooler can give the connection to somebody else's program at that moment, which must never go on with
+/// settings that it didn't make. So nothing at all may be set for longer, and nothing with a name may stay on the server.
+const OWN: &str = "set local standard_conforming_strings = on; set local datestyle = 'ISO'; set local intervalstyle = 'postgres'; \
+    set local extra_float_digits = 1; set local bytea_output = 'hex'; set local client_min_messages = 'warning'; set local lock_timeout = '10s'; \
+    set local synchronize_seqscans = off; set local idle_in_transaction_session_timeout = '10min'";
 /// More lines than any plan has.
 const MOST_LINES: usize = 1_000_000;
 const ONLY_READING: &str = "Only questions that read are answered here";
@@ -39,7 +51,7 @@ const ONLY_READING: &str = "Only questions that read are answered here";
 pub fn name(n: &str) -> String {
     format!("\"{}\"", n.replace('"', "\"\""))
 }
-/// A text in SQL. The backslash has no meaning, because every connection sets `standard_conforming_strings`.
+/// A text in SQL. The backslash has no meaning, because every transaction sets `standard_conforming_strings` before anything else.
 pub fn text(t: &str) -> String {
     format!("'{}'", t.replace('\'', "''"))
 }
@@ -145,13 +157,53 @@ impl Postgres {
         } else {
             c.connect(NoTls).map_err(|e| said(&e))?
         };
-        // The same text for a value, whatever the server or the user's own settings say.
-        let own = "set standard_conforming_strings = on; set datestyle = 'ISO'; set intervalstyle = 'postgres'; set extra_float_digits = 1; \
-            set bytea_output = 'hex'; set client_min_messages = 'warning'; set lock_timeout = '10s'; set synchronize_seqscans = off; set idle_in_transaction_session_timeout = '10min'";
-        client.batch_execute(own).map_err(|e| said(&e))?;
         let ask = "select current_setting('server_version_num')::int, (select rolsuper from pg_roles where rolname = current_user)";
-        let row = client.query_one(ask, &[]).map_err(|e| said(&e))?;
-        Ok(Postgres { client, version: row.get::<_, i32>(0) as u32, all_rights: row.get(1), patience: 30_000, steady: false })
+        let row = client.query_typed_one(ask, &[]).map_err(|e| said(&e))?;
+        let (version, all_rights) = (row.get::<_, i32>(0) as u32, row.get(1));
+        Ok(Postgres { client, version, all_rights, patience: 30_000, steady: false, open: false, looked_up: false, used_up: false })
+    }
+
+    /// Begins something, and says how. What follows comes as another message, because the server reads a message as a whole before it does
+    /// the first thing in it.
+    fn start(&mut self, how: &str) -> Result<()> {
+        self.open = true;
+        let begun = self.client.batch_execute(&format!("{how}; {OWN}")).map_err(|e| said(&e));
+        if begun.is_err() {
+            let _ = self.end("rollback");
+        }
+        begun
+    }
+    fn end(&mut self, how: &str) -> Result<()> {
+        self.open = false;
+        self.client.batch_execute(how).map_err(|e| said(&e))
+    }
+    /// The same after a question by somebody else. It may have taken a lock that outlives its transaction, and others could wait for that as
+    /// long as this connection is kept. Both go as one message, so that no pooler can come in between.
+    fn end_question(&mut self) -> Result<()> {
+        self.open = false;
+        if self.client.is_closed() {
+            return Ok(());
+        }
+        if std::mem::take(&mut self.looked_up) {
+            self.used_up = true;
+            self.client.batch_execute("rollback; begin transaction read only").map_err(|e| said(&e))?;
+            let theirs = "select 'deallocate ' || quote_ident(name) from pg_prepared_statements where name ~ '^s[0-9]+$' and statement ~ 'pg_catalog.pg_(type|enum|attribute)'";
+            let names: Vec<String> = self.texts(theirs)?.1.into_iter().filter_map(|r| r[0].clone()).collect();
+            self.client.batch_execute(&names.join("; ")).map_err(|e| said(&e))?;
+        }
+        // Whoever isn't allowed to call this can't be helped, but then the connection has to work all the same.
+        let _ = self.client.batch_execute("rollback; select pg_advisory_unlock_all()");
+        self.client.batch_execute("").map_err(|e| said(&e))
+    }
+    /// Our own looking around. Inside of something that has begun, it is a part of that.
+    fn looking<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.open {
+            return f(self);
+        }
+        self.start("begin transaction read only")?;
+        let done = f(self);
+        let left = self.end("rollback");
+        done.and_then(|d| left.map(|_| d))
     }
 
     /// Runs our own SQL and returns every value as text.
@@ -168,22 +220,22 @@ impl Postgres {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.client.is_closed()
+        self.used_up || self.client.is_closed()
     }
 
     /// Something that is different when rows may have changed. It costs the server nothing, and it can be late by a second.
     pub fn pulse(&mut self) -> Result<String> {
         let sql = "select concat_ws(' ', tup_inserted, tup_updated, tup_deleted, (select count(*) from pg_class)) from pg_stat_database where datname = current_database()";
-        self.client.query_one(sql, &[]).map(|r| r.get(0)).map_err(|e| said(&e))
+        self.client.query_typed_one(sql, &[]).map(|r| r.get(0)).map_err(|e| said(&e))
     }
 
     pub fn tables(&mut self) -> Result<Vec<Table>> {
-        structure::tables(self)
+        self.looking(structure::tables)
     }
 
     /// Everything that can be made again, in an order in which that mostly works.
     pub fn objects(&mut self) -> Result<Vec<Object>> {
-        structure::objects(self)
+        self.looking(structure::objects)
     }
 
     /// What a row has to fulfil. A condition can end with a comment, so its bracket stands on a line of its own.
@@ -202,7 +254,8 @@ impl Postgres {
         let (from, wanted) = (format!("{}.{}", name(&t.schema), name(&t.name)), Self::wanted(t, w));
         let condition = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
         let question = format!("select count(*) from {from}{condition}");
-        let rows = if w.condition().is_some() { self.ask(&question, 1)?.rows } else { self.reading(|p| p.texts(&question))?.1 };
+        let rows =
+            if w.condition().is_some() { self.question(&question, 1, false)?.rows } else { self.reading(false, |p| p.texts(&question))?.1 };
         rows.first().and_then(|r| r[0].as_ref()?.parse().ok()).ok_or("The database didn't count".into())
     }
 
@@ -263,9 +316,9 @@ impl Postgres {
         // With a condition that somebody has written, all of it is a question, with every protection that questions have.
         self.steady = counted;
         let read = if w.condition().is_some() {
-            self.ask(&sql, w.limit + 1).map(|r| r.rows)
+            self.question(&sql, w.limit + 1, false).map(|r| r.rows)
         } else {
-            self.reading(|p| p.texts(&sql)).map(|r| r.1)
+            self.reading(false, |p| p.texts(&sql)).map(|r| r.1)
         };
         self.steady = false;
         let mut rows = read?;
@@ -289,12 +342,11 @@ impl Postgres {
     fn alone(&self) -> &'static str {
         if self.steady { "; set local max_parallel_workers_per_gather = 0" } else { "" }
     }
-    /// Does something in a transaction that can't write, and always leaves it.
-    fn reading<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        let begin = format!("begin transaction read only; set local statement_timeout = {}{}", self.patience, self.alone());
-        self.client.batch_execute(&begin).map_err(|e| said(&e))?;
+    /// Does something in a transaction that can't write, and always leaves it. `foreign` is a question by somebody else.
+    fn reading<T>(&mut self, foreign: bool, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.start(&format!("begin transaction read only; set local statement_timeout = {}{}", self.patience, self.alone()))?;
         let done = f(self);
-        let left = self.client.batch_execute("rollback").map_err(|e| said(&e));
+        let left = if foreign { self.end_question() } else { self.end("rollback") };
         done.and_then(|d| left.map(|_| d))
     }
 
@@ -305,6 +357,10 @@ impl Postgres {
     /// - It becomes a cursor, which only a question can be, so `COPY … TO PROGRAM` and `SET` can't be asked at all
     /// - A login with all rights is another matter, see `ask_with_fewer_rights`
     pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
+        self.question(question, limit, true)
+    }
+    /// `kinds` asks for the types of the columns as well.
+    fn question(&mut self, question: &str, limit: usize, kinds: bool) -> Result<Rows> {
         let question = question.trim().trim_end_matches(';').trim_end();
         if question.is_empty() {
             return Err("There is no question".into());
@@ -312,38 +368,33 @@ impl Postgres {
         if self.all_rights {
             return self.ask_with_fewer_rights(question, limit);
         }
-        let done = self.reading(|p| {
+        self.reading(true, |p| {
             // These answer with text and can't be a cursor.
             let first = question.split_whitespace().next().unwrap_or("").to_lowercase();
             if first == "explain" || first == "show" {
                 return p.plain(question, limit);
             }
-            let plan = p.client.prepare(question).map_err(|e| said(&e))?;
-            let kinds = plan.columns().iter().map(|c| c.type_().name().to_string()).collect();
-            let names: Vec<String> = plan.columns().iter().map(|c| c.name().to_string()).collect();
-            p.client.execute(&format!("declare rowcomb no scroll cursor for {question}"), &[]).map_err(|e| match e.code() {
-                // The question itself is fine, or it couldn't have been prepared. It only isn't one.
-                Some(c) if c.code() == "42601" => ONLY_READING.into(),
+            let kinds = if kinds { p.shape(question)?.into_iter().map(|c| c.1).collect() } else { vec![] };
+            p.client.execute_typed(&format!("declare rowcomb no scroll cursor for {question}"), &[]).map_err(|e| match e.code() {
+                // The question itself is fine, or its shape wouldn't be known. It only isn't one.
+                Some(c) if c.code() == "42601" && !kinds.is_empty() => ONLY_READING.into(),
                 _ => said(&e),
             })?;
-            let (_, mut rows) = p.texts(&format!("fetch forward {} from rowcomb", limit + 1))?;
+            let (names, mut rows) = p.texts(&format!("fetch forward {} from rowcomb", limit + 1))?;
             let more = rows.len() > limit;
             rows.truncate(limit);
             Ok(Rows { columns: names, kinds, rows, more, cut: false })
-        });
-        self.unlock()?;
-        done
-    }
-    /// A question may take a lock that outlives its transaction, and somebody else could wait for that as long as this connection is kept.
-    fn unlock(&mut self) -> Result<()> {
-        if self.client.is_closed() {
-            return Ok(());
-        }
-        // Whoever isn't allowed to call this can't be helped, but then the connection has to work all the same.
-        let _ = self.client.batch_execute("select pg_advisory_unlock_all()");
-        self.client.batch_execute("").map_err(|e| said(&e))
+        })
     }
 
+    /// The names and types of the columns. Only the statement as a whole is read for that, and nothing in it is run.
+    fn shape(&mut self, question: &str) -> Result<Vec<(String, String)>> {
+        let plan = self.client.prepare(question);
+        // Types that every server has are known without a look.
+        self.looked_up |= plan.as_ref().map_or(true, |p| p.columns().iter().any(|c| Type::from_oid(c.type_().oid()).is_none()));
+        let plan = plan.map_err(|e| said(&e))?;
+        Ok(plan.columns().iter().map(|c| (c.name().to_string(), c.type_().name().to_string())).collect())
+    }
     /// For `show` and `explain`, which can't be a cursor.
     fn plain(&mut self, question: &str, limit: usize) -> Result<Rows> {
         // This refuses several statements in one text.
@@ -365,7 +416,7 @@ impl Postgres {
         }
         let sql = "select string_agg(name, ', ') from (select extname::text name from pg_extension where extname in ('dblink', 'postgres_fdw', 'file_fdw', 'adminpack') \
             union select lanname::text from pg_language where not lanpltrusted and lanname not in ('internal', 'c')) x";
-        let found: Option<String> = self.client.query_one(sql, &[]).map_err(|e| said(&e))?.get(0);
+        let found: Option<String> = self.client.query_typed_one(sql, &[]).map_err(|e| said(&e))?.get(0);
         if let Some(found) = found {
             return Err(format!(
                 "This login may do everything, and this database has {found}, which can write past every protection. {LESS}"
@@ -374,13 +425,12 @@ impl Postgres {
         let first = question.split_whitespace().next().unwrap_or("").to_lowercase();
         let down = "set local role pg_read_all_data";
         // First only its shape. This also makes sure that it is one single statement.
-        let shape = self.reading(|p| {
+        let shape = self.reading(true, |p| {
             p.client.batch_execute(down).map_err(|e| said(&e))?;
             if first == "show" {
                 return p.plain(question, limit).map(Err);
             }
-            let plan = p.client.prepare(question).map_err(|e| said(&e))?;
-            Ok(Ok(plan.columns().iter().map(|c| (c.name().to_string(), c.type_().name().to_string())).collect::<Vec<_>>()))
+            p.shape(question).map(Ok)
         })?;
         let shape = match shape {
             Ok(shape) => shape,
@@ -404,13 +454,12 @@ impl Postgres {
         };
         // Two of them at the same time must not have the same name.
         let reader = format!("rowcomb_reader_{}_{}", std::process::id(), READER.fetch_add(1, Relaxed));
+        self.start(&format!("begin transaction read write; set local statement_timeout = {}{}", self.patience, self.alone()))?;
         let make = format!(
-            "begin transaction read write; set local statement_timeout = {}{}; set local check_function_bodies = off;
+            "set local check_function_bodies = off;
              create role {reader} nologin bypassrls; grant pg_read_all_data to {reader};
              create function pg_temp.rowcomb_question() returns setof text[] language {language} security definer as {};
              alter function pg_temp.rowcomb_question() owner to {reader}; set transaction read only; set local role {reader}",
-            self.patience,
-            self.alone(),
             text(&body)
         );
         let done = self
@@ -418,13 +467,12 @@ impl Postgres {
             .batch_execute(&make)
             .map_err(|e| format!("This login may do everything, and couldn't give that up. {LESS}. {}", said(&e)))
             .and_then(|_| {
-                self.client.query("select * from pg_temp.rowcomb_question()", &[]).map_err(|e| match e.code() {
+                self.client.query_typed("select * from pg_temp.rowcomb_question()", &[]).map_err(|e| match e.code() {
                     Some(c) if c.code() == "42601" => ONLY_READING.into(),
                     _ => said(&e),
                 })
             });
-        self.client.batch_execute("rollback").map_err(|e| said(&e))?;
-        self.unlock()?;
+        self.end_question()?;
         let mut rows: Vec<Vec<Option<String>>> = done?.iter().map(|r| r.get(0)).collect();
         let more = rows.len() > limit;
         rows.truncate(limit);
@@ -440,7 +488,8 @@ impl Driver for Postgres {
         edit::check(t, &[])?;
         let full = format!("{}.{}", name(&t.schema), name(&t.name));
         let into = format!("insert into {full} ({})", columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "));
-        self.client.batch_execute("begin; savepoint rowcomb").map_err(|e| said(&e))?;
+        self.start("begin")?;
+        self.client.batch_execute("savepoint rowcomb").map_err(|e| said(&e))?;
         // A number that counts up by itself can be given all the same, or rows couldn't come back with their keys.
         let done = edit::many(
             self,
@@ -465,7 +514,7 @@ impl Driver for Postgres {
             }
             Ok(n)
         });
-        self.client.batch_execute(if done.is_ok() { "commit" } else { "rollback" }).map_err(|e| said(&e))?;
+        self.end(if done.is_ok() { "commit" } else { "rollback" })?;
         done
     }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
@@ -475,7 +524,7 @@ impl Driver for Postgres {
     }
     fn server(&mut self) -> Result<String> {
         // Others that speak this language say here who they are.
-        let (_, rows) = self.texts("select version()")?;
+        let (_, rows) = self.looking(|p| p.texts("select version()"))?;
         let all = rows.first().and_then(|r| r[0].clone()).unwrap_or_default();
         Ok(all.split([',', '(']).next().unwrap_or("").split(" on ").next().unwrap_or("").trim().to_string())
     }
@@ -484,7 +533,7 @@ impl Driver for Postgres {
                 count(*) filter (where use and has_table_privilege(oid, 'insert, update, delete, truncate'))
             from (select c.oid, has_schema_privilege(n.oid, 'usage') use from pg_class c join pg_namespace n on n.oid = c.relnamespace
                 where c.relkind in ('r', 'p', 'f') and not c.relispartition and n.nspname !~ '^pg_' and n.nspname <> 'information_schema') t";
-        let (_, rows) = self.texts(sql)?;
+        let (_, rows) = self.looking(|p| p.texts(sql))?;
         let n = |i: usize| rows[0][i].as_ref().and_then(|v| v.parse().ok()).unwrap_or(0);
         Ok(Some(Rights { login: rows[0][0].clone(), all: self.all_rights, tables: n(1), reads: n(2), changes: n(3) }))
     }
@@ -501,7 +550,7 @@ impl Driver for Postgres {
         edit::check(t, edits)?;
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("text".to_string(), |x| x.kind.clone());
         let full = format!("{}.{}", name(&t.schema), name(&t.name));
-        self.client.batch_execute("begin").map_err(|e| said(&e))?;
+        self.start("begin")?;
         for e in edits {
             // A new value has no type of its own, so the table decides whether it fits. With one, PostgreSQL would cut off what is too long.
             let mut value = |c: &str, v: &Option<String>, new: bool| match v {
@@ -518,22 +567,22 @@ impl Driver for Postgres {
                 .map_err(|e| said(&e))
                 .and_then(|n| if n == 1 { Ok(()) } else { Err(edit::NOT_THE_SAME.into()) });
             if done.is_err() {
-                self.client.batch_execute("rollback").map_err(|e| said(&e))?;
+                self.end("rollback")?;
                 return done;
             }
         }
-        self.client.batch_execute("commit").map_err(|e| said(&e))
+        self.end("commit")
     }
     /// It goes to the server as one single statement, so a `commit` can't follow it and make a try final.
     fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
-        self.client.batch_execute("begin").map_err(|e| said(&e))?;
-        let done = self.client.execute(statement.trim().trim_end_matches(';'), &[]).map_err(|e| said(&e));
+        self.start("begin")?;
+        let done = self.client.execute_typed(statement.trim().trim_end_matches(';'), &[]).map_err(|e| said(&e));
         let good = match (&done, how) {
             (Ok(n), Run::Write(Some(seen))) if *n != seen => Err(edit::other_number(seen, *n)),
             (Ok(_), Run::Write(_)) => Ok(true),
             _ => Ok(false),
         };
-        self.client.batch_execute(if good == Ok(true) { "commit" } else { "rollback" }).map_err(|e| said(&e))?;
+        self.end(if good == Ok(true) { "commit" } else { "rollback" })?;
         good?;
         done.map(|n| edit::is_about_rows(statement).then_some(n))
     }

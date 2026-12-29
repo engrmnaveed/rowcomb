@@ -31,7 +31,7 @@ pub fn tables(p: &mut Postgres) -> Result<Vec<Table>> {
          from pg_constraint c join pg_class t on t.oid = c.confrelid join pg_namespace n on n.oid = t.relnamespace where c.contype = 'f' and c.conparentid = 0 order by c.conname";
     let e = |e: ::postgres::Error| said(&e);
     let mut all = vec![];
-    for r in p.client.query(&sql, &[]).map_err(e)? {
+    for r in p.client.query_typed(&sql, &[]).map_err(e)? {
         let kind = match r.get::<_, String>(2).as_str() {
             "v" => "view",
             "m" => "materialized view",
@@ -56,16 +56,16 @@ pub fn tables(p: &mut Postgres) -> Result<Vec<Table>> {
             f(t)
         }
     };
-    for r in p.client.query(&columns, &[]).map_err(e)? {
+    for r in p.client.query_typed(&columns, &[]).map_err(e)? {
         let default: Option<String> = r.get(4);
         let default = if r.get(6) { Some("counts up by itself".into()) } else { default };
         let c = Column { name: r.get(1), kind: r.get(2), nullable: r.get(3), default, generated: r.get(5) };
         of(r.get(0), &mut |t| t.columns.push(c.clone()));
     }
-    for r in p.client.query(keys, &[]).map_err(e)? {
+    for r in p.client.query_typed(keys, &[]).map_err(e)? {
         of(r.get(0), &mut |t| t.key = r.get(1));
     }
-    for r in p.client.query(links, &[]).map_err(e)? {
+    for r in p.client.query_typed(links, &[]).map_err(e)? {
         let (schema, name): (String, String) = (r.get(1), r.get(2));
         let to = if schema == "public" { name } else { format!("{schema}.{name}") };
         of(r.get(0), &mut |t| t.links.push(Link { columns: r.get(3), to: to.clone(), to_columns: r.get(4) }));
@@ -227,12 +227,12 @@ pub fn objects(p: &mut Postgres) -> Result<Vec<Object>> {
         ),
     ];
     // Names get their schema, whatever the login's own search path is.
-    let path: String = p.client.query_one("show search_path", &[]).map_err(|e| said(&e))?.get(0);
-    p.client.batch_execute("set search_path = ''").map_err(|e| said(&e))?;
+    let path: String = p.client.query_typed_one("show search_path", &[]).map_err(|e| said(&e))?.get(0);
+    p.client.batch_execute("set local search_path = ''").map_err(|e| said(&e))?;
     let mut all = vec![];
     let mut failed = None;
     for (kind, sql) in parts {
-        match p.client.query(&sql, &[]) {
+        match p.client.query_typed(&sql, &[]) {
             Ok(rows) => all.extend(rows.iter().map(|r| Object { kind: kind.into(), name: r.get(0), of: r.get(1), sql: r.get(2) })),
             Err(e) => {
                 failed = Some(format!("The {kind}s can't be read. {}", said(&e)));
@@ -240,7 +240,10 @@ pub fn objects(p: &mut Postgres) -> Result<Vec<Object>> {
             }
         }
     }
-    let back = p.client.execute("select set_config('search_path', $1, false)", &[&path]).map_err(|e| said(&e));
+    let back = p
+        .client
+        .execute_typed("select set_config('search_path', $1, true)", &[(&path, ::postgres::types::Type::TEXT)])
+        .map_err(|e| said(&e));
     match failed {
         Some(why) => Err(why),
         None => back.map(|_| all),

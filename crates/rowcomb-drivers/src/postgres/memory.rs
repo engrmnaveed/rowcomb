@@ -1,6 +1,7 @@
 //! What the memory needs from PostgreSQL.
 use super::{Postgres, name, said, text};
 use crate::{Back, Counter, Feed, How, Keep, Object, Result, Scope, Table, Take};
+use ::postgres::types::Type;
 use std::io::{BufRead as _, Write as _};
 
 /// The full name of a table in SQL.
@@ -110,7 +111,7 @@ impl Postgres {
                 (select array_agg(a.attname::text order by k.n) from unnest(c.confkey) with ordinality k(num, n) join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.num)
              from pg_constraint c join pg_class r on r.oid = c.conrelid join pg_namespace n on n.oid = r.relnamespace
              where c.contype = 'f' and c.conparentid = 0 and c.confrelid = to_regclass($1)";
-        for r in self.client.query(sql, &[&full(t)]).map_err(|e| said(&e))? {
+        for r in self.client.query_typed(sql, &[(&full(t), Type::TEXT)]).map_err(|e| said(&e))? {
             let (schema, table, from, to): (String, String, Vec<String>, Vec<String>) = (r.get(0), r.get(1), r.get(2), r.get(3));
             let on: Vec<String> = from.iter().zip(&to).map(|(f, t)| format!("c.{} = t.{}", name(f), name(t))).collect();
             let own = if schema == t.schema && table == t.name {
@@ -126,7 +127,7 @@ impl Postgres {
                 on.join(" and "),
                 same(t, "t", "o")
             );
-            let n: i64 = self.client.query_one(&count, &[]).map_err(|e| said(&e))?.get(0);
+            let n: i64 = self.client.query_typed_one(&count, &[]).map_err(|e| said(&e))?.get(0);
             if n > 0 {
                 return Err(format!(
                     "{n} rows of {table} point to rows of {} that would go. Roll {table} back as well, or everything",
@@ -221,7 +222,7 @@ impl Keep for Postgres {
     fn identity(&mut self) -> Result<Option<String>> {
         // Products that only speak PostgreSQL's language may not know this. Then nothing is known about their history.
         let sql = "select (select system_identifier from pg_control_system())::text || '/' || (select oid from pg_database where datname = current_database())::text";
-        Ok(self.client.query_one(sql, &[]).ok().map(|r| r.get(0)))
+        Ok(self.client.query_typed_one(sql, &[]).ok().map(|r| r.get(0)))
     }
     fn tables(&mut self) -> Result<Vec<Table>> {
         Postgres::tables(self)
@@ -235,24 +236,26 @@ impl Keep for Postgres {
                     from pg_depend d join pg_class t on t.oid = d.refobjid join pg_namespace tn on tn.oid = t.relnamespace
                     where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i') limit 1)
             from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'S' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' order by 1";
-        let all: Vec<(String, Option<String>)> =
-            self.client.query(sql, &[]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1))).collect();
-        all.into_iter()
-            .map(|(n, of)| {
-                let r = self.client.query_one(&format!("select last_value, is_called from {n}"), &[]).map_err(|e| said(&e))?;
-                Ok(Counter { name: n, of, last: r.get(0), used: r.get(1) })
-            })
-            .collect()
+        self.looking(|p| {
+            let all: Vec<(String, Option<String>)> =
+                p.client.query_typed(sql, &[]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1))).collect();
+            all.into_iter()
+                .map(|(n, of)| {
+                    let r = p.client.query_typed_one(&format!("select last_value, is_called from {n}"), &[]).map_err(|e| said(&e))?;
+                    Ok(Counter { name: n, of, last: r.get(0), used: r.get(1) })
+                })
+                .collect()
+        })
     }
     fn hold_still(&mut self) -> Result<()> {
-        self.run("begin transaction isolation level repeatable read read only")
+        self.start("begin transaction isolation level repeatable read read only")
     }
     fn rest(&mut self) -> Result<()> {
-        self.run("rollback")
+        self.end("rollback")
     }
     fn mark(&mut self) -> Result<Option<String>> {
         // The oldest transaction that is still open. Whatever it or a later one writes may be new.
-        let r = self.client.query_one("select txid_snapshot_xmin(txid_current_snapshot())::text", &[]);
+        let r = self.client.query_typed_one("select txid_snapshot_xmin(txid_current_snapshot())::text", &[]);
         Ok(r.ok().map(|r| r.get(0)))
     }
     fn sign(&mut self, t: &Table) -> Result<String> {
@@ -266,12 +269,12 @@ impl Keep for Postgres {
                 (select md5(string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid), ',' order by a.attrelid, a.attnum))
                     from pg_attribute a join pg_class k on k.oid = a.attrelid where k.relkind = 'c' and a.attnum > 0 and not a.attisdropped))
             from pg_class c where c.oid = to_regclass($1)";
-        let r = self.client.query_opt(sql, &[&full(t)]).map_err(|e| said(&e))?;
+        let r = self.client.query_typed_opt(sql, &[(&full(t), Type::TEXT)]).map_err(|e| said(&e))?;
         Ok(r.map(|r| r.get(0)).unwrap_or_default())
     }
     fn count(&mut self, t: &Table, mark: Option<&str>) -> Result<(u64, u64)> {
         let written = mark.map_or("0::int8".into(), |m| format!("count(*) filter (where {})", since(m)));
-        let r = self.client.query_one(&format!("select count(*), {written} from {}", full(t)), &[]).map_err(|e| said(&e))?;
+        let r = self.client.query_typed_one(&format!("select count(*), {written} from {}", full(t)), &[]).map_err(|e| said(&e))?;
         Ok((r.get::<_, i64>(0) as u64, r.get::<_, i64>(1) as u64))
     }
     fn lines(&mut self, t: &Table, columns: &[&str], mark: Option<&str>, take: Take) -> Result<()> {
@@ -296,7 +299,7 @@ impl Keep for Postgres {
     }
 
     fn begin(&mut self, tables: &[Table]) -> Result<()> {
-        self.run("begin")?;
+        self.start("begin")?;
         for t in tables {
             // A table that is gone can't be locked, and doesn't have to be.
             if !self.sign(t)?.is_empty() {
@@ -329,8 +332,13 @@ impl Keep for Postgres {
         let mut quiet = vec![];
         for b in plan.iter().filter(|b| !matches!(b.how, How::Whole { again: true })) {
             let sql = "select tgname::text, tgenabled::text, format('%I', tgname) from pg_trigger where tgrelid = to_regclass($1) and not tgisinternal and tgenabled <> 'D'";
-            let found: Vec<(String, String, String)> =
-                self.client.query(sql, &[&full(&b.table)]).map_err(|e| said(&e))?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+            let found: Vec<(String, String, String)> = self
+                .client
+                .query_typed(sql, &[(&full(&b.table), Type::TEXT)])
+                .map_err(|e| said(&e))?
+                .iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2)))
+                .collect();
             for (n, state, written) in found {
                 if self.attempt(&format!("alter table {} disable trigger {}", full(&b.table), name(&n))).is_ok() {
                     quiet.push((b.table.clone(), n, state, written));
@@ -342,7 +350,8 @@ impl Keep for Postgres {
         let mut listed = std::collections::HashMap::new();
         for t in tables {
             let sql = "select format('%I.%I', $1::text, $2::text)";
-            let n: String = self.client.query_one(sql, &[&t.schema, &t.name]).map_err(|e| said(&e))?.get(0);
+            let n: String =
+                self.client.query_typed_one(sql, &[(&t.schema, Type::TEXT), (&t.name, Type::TEXT)]).map_err(|e| said(&e))?.get(0);
             listed.insert(full(t), n);
         }
         let of = |t: &Table| listed.get(&full(t)).cloned().unwrap_or_else(|| full(t));
@@ -485,6 +494,6 @@ impl Keep for Postgres {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
-        self.run("commit")
+        self.end("commit")
     }
 }
