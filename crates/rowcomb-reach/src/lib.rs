@@ -3,6 +3,7 @@
 //! It reads a project's settings, and must never run anything from it, connect to a database, or show a password.
 //! When it isn't sure where an address leads, it says so instead of guessing.
 pub mod address;
+mod code;
 pub mod labels;
 pub mod listening;
 pub mod project;

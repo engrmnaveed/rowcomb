@@ -58,7 +58,12 @@ impl Kind {
         // `postgresql+asyncpg`, `mysql2`, `django.db.backends.postgresql`, `Npgsql.EntityFrameworkCore`
         let has = |all: &[&str]| all.iter().any(|w| word.contains(w));
         Some(match () {
-            _ if has(&["postg", "pgsql", "cockroach", "timescale", "pgvector", "neon"]) || word == "pg" || word == "ecto" => Kind::Postgres,
+            _ if has(&["postg", "pgsql", "psycopg", "npgsql", "asyncpg", "cockroach", "timescale", "pgvector", "neon"])
+                || word == "pg"
+                || word == "ecto" =>
+            {
+                Kind::Postgres
+            }
             _ if has(&["mysql", "mariadb", "percona", "tidb", "trilogy"]) => Kind::MySql,
             _ if has(&["sqlite", "libsql"]) => Kind::Sqlite,
             _ if has(&["redis", "valkey", "garnet", "dragonfly"]) => Kind::Redis,
@@ -123,7 +128,9 @@ impl Address {
     /// Reads an address such as `postgres://user:password@host:5432/name`. `None` if the text isn't an address of a database.
     pub fn read(text: &str) -> Option<Address> {
         let text = text.trim();
-        let (scheme, rest) = match text.strip_prefix("jdbc:") {
+        // `r2dbc:pool:postgresql://…` is the same for programs that don't wait.
+        let java = text.strip_prefix("jdbc:").or_else(|| text.strip_prefix("r2dbc:").map(|t| t.strip_prefix("pool:").unwrap_or(t)));
+        let (scheme, rest) = match java {
             Some(java) => java.split_once(':')?,
             None => text.split_once(':')?,
         };

@@ -139,6 +139,14 @@ impl Node {
     pub fn map(&self) -> &[(String, Node)] {
         if let Node::Map(m) = self { m } else { &[] }
     }
+    /// Everything in it, with what `<<` takes over. Later ones count more.
+    pub fn merged(&self) -> Vec<(&str, &Node)> {
+        let taken = self.map().iter().filter(|(k, _)| k == "<<").flat_map(|(_, v)| match v {
+            Node::List(l) => l.iter().rev().flat_map(Node::merged).collect(),
+            n => n.merged(),
+        });
+        taken.chain(self.map().iter().filter(|(k, _)| k != "<<").map(|(k, v)| (k.as_str(), v))).collect()
+    }
     pub fn list(&self) -> &[Node] {
         if let Node::List(l) = self { l } else { &[] }
     }
@@ -229,7 +237,10 @@ fn quoted(code: &str) -> Option<(&str, &str)> {
 }
 
 /// How programs ask for a variable. What follows is its name, in quotes or not.
-pub(crate) const ASKS: [&str; 15] = [
+pub(crate) const ASKS: [&str; 18] = [
+    "_ENV[",
+    "_SERVER[",
+    "Environment.get(",
     "process.env.",
     "process.env[",
     "import.meta.env.",
@@ -332,8 +343,10 @@ pub fn branches(code: &str) -> Option<(Option<bool>, &str, &str)> {
         }
         let (before, rest) = code.split_at(i);
         match ask {
-            // Not `a ?? b`, and not `a?.b`.
-            None if c == '?' && !rest.starts_with("??") && !rest.starts_with("?.") && !before.ends_with('?') => ask = Some((i, false)),
+            // Not `a ?? b`, not `a?.b`, and not PHP's `a ?: b`.
+            None if c == '?' && !rest.starts_with("??") && !rest.starts_with("?.") && !rest.starts_with("?:") && !before.ends_with('?') => {
+                ask = Some((i, false))
+            }
             None if rest.starts_with(" if ") => ask = Some((i, true)),
             Some((at, false)) if c == ':' => return Some((is_for_production(&code[..at]), code[at + 1..i].trim(), rest[1..].trim())),
             Some((at, true)) if rest.starts_with(" else ") => {
