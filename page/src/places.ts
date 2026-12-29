@@ -2,6 +2,7 @@
 // it answers, and at last the page itself. So no place is silent, and a new part of the page has a menu before anybody has thought of one.
 import type { Change, Entry as Happened } from "./api";
 import { canAdd, hasPending, mayChange, settle } from "./edit";
+import { openConnect } from "./connect";
 import { back, grid, show } from "./keys";
 import { openItem, showDatabase } from "./left";
 import { languageOf } from "./lang";
@@ -71,7 +72,8 @@ const windows = (): Item[] => ([["databases", "Databases", "database"], ["change
   const on = state.shown && state.left === w;
   return { name, key: keyOfAction(name), icon, checked: on, run: () => { if (on) { state.shown = false; state.focus = "middle"; draw(); } else show(w); } };
 });
-const howToAdd = (): Item => ({ name: "Copy the command that adds a database", run: () => void copyText("rowcomb connect <name> <address>", "The command for your own terminal") });
+/** Only a person may add a database. For everybody else there is the command that a person can run. */
+const howToAdd = (): Item => state.start?.person ? { name: "Add a database…", key: keyOfAction("Add a Database"), icon: "plus", run: openConnect } : ({ name: "Copy the command that adds a database", run: () => void copyText("rowcomb connect <name> <address>", "The command for your own terminal") });
 const refresh = () => act("Refresh", { icon: "refresh" });
 
 /** Below, between and beside what stands in the window at the left. */

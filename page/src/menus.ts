@@ -156,6 +156,7 @@ export function databaseMenu(name: string): Entry[] {
     "-",
     { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
     { name: "Copy its address, without the password", run: () => void copyText(d?.address ?? "", "The address") },
+    d?.added && { name: "Copy the command that removes it", run: () => void copyText(`rowcomb disconnect ${name}`, "The command for your own terminal") },
     d && !d.label && { name: "Copy the command that gives it a label", run: () => void copyText(`rowcomb label ${name} staging`, "The command for your own terminal") },
   ];
 }

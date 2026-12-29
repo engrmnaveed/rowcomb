@@ -23,6 +23,9 @@ use rowcomb_reach::{
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
+/// The servers that Rowcomb can talk to.
+pub(crate) const OPENED: [Kind; 4] = [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo];
+
 /// Who asks. A person at a terminal may look at production, and everybody else needs the user's word for that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Who {
@@ -136,12 +139,13 @@ impl App {
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
-        if ![Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&d.address.kind) {
+        if !OPENED.contains(&d.address.kind) {
             return Err(format!("Rowcomb can't open {} yet", d.address.kind.word()));
         }
         // A password that the address holds counts more, and then the keychain isn't asked at all.
         if d.added && d.address.login().1.is_none() {
-            way.password = vault::get(&self.places, &App::account(d));
+            let account = App::account(d);
+            way.password = vault::get(&self.places, &account).or_else(|| self.typed.lock().ok()?.get(&account).cloned());
         }
         let servers = names::each(&d.address, &self.names)?;
         let one = match &servers[..] {

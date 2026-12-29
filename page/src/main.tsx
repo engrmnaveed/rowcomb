@@ -7,6 +7,7 @@ import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
 import { Count, eventName, Label, Left, openItem, showDatabase, unfold } from "./left";
+import { addressOf, Connect, openConnect, taken } from "./connect";
 import { keepNow, look } from "./look";
 import { menuKey, Menus, openMenuAt } from "./menu";
 import { parts, statements } from "./parts";
@@ -44,7 +45,8 @@ function StartTab() {
           ))}
         </tbody>
       </table>
-      <p class="quiet">To add another one, in your own terminal: <code>rowcomb connect {"<name> <address>"}</code>. With <code>--ssh {"<server>"}</code> it goes through your own ssh.</p>
+      {state.start?.person && <p><button class="btn" onClick={openConnect}><Icon name="plus" /> Add a database…</button></p>}
+      <p class="quiet">{state.start?.person ? "Or in your own terminal:" : "To add another one, in your own terminal:"} <code>rowcomb connect {"<name> <address>"}</code>. With <code>--ssh {"<server>"}</code> it goes through your own ssh.</p>
       <p class="quiet keys"><Key k="↑ ↓" /> move <Key k="Enter" /> open <Key k={keyOfAction("Find Anything")!} /> find a table or an action</p>
     </div>
   );
@@ -198,6 +200,7 @@ function Overlay() {
       </div></div>
     );
   }
+  if (state.overlay === "connect" && state.adding) return <Connect />;
   if (state.overlay === "name") {
     const t = tab(), p = state.naming;
     return (
@@ -346,7 +349,7 @@ addEventListener("keydown", (e) => {
     return;
   }
   // A name is typed like in every form.
-  if (state.overlay === "name") {
+  if (state.overlay === "name" || state.overlay === "connect") {
     if (pressed === "Esc") { done(); back(); }
     return;
   }
@@ -410,4 +413,4 @@ measure();
 draw();
 void begin();
 // For tests, which can't see what is in a module.
-Object.assign(window, { rowcomb: { state, actions, draw, statements, parts } });
+Object.assign(window, { rowcomb: { state, actions, draw, statements, parts, taken, addressOf } });

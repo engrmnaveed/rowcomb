@@ -11,11 +11,14 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb` | Finds the project's databases and opens the page. Without a terminal it prints the list of commands | The same |
 | `rowcomb page [--link]` | The same. `--link` only prints a link, which works once | The same |
 | `rowcomb list` | The project's databases with kind, address without password, and label | The same |
-| `rowcomb structure <database> [table]` | Tables, columns, kinds, keys, and about how many rows | The same |
+| `rowcomb about <database>` | Its server, what this login may do, and what belongs to no table: functions, types, sequences | The same |
+| `rowcomb structure <database> [table]` | Tables and about how many rows, or the columns, keys, indexes, rules, links and triggers of one | The same |
 | `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000. `--where` takes a condition in the database's language | Refused, unless the user allowed rows |
 | `rowcomb ask <database> "<question>"` | One question that only reads, in SQL, as in `mongosh` or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
+| `rowcomb checkpoints <database>` | Those that are there, with their names | Nothing: there are none |
+| `rowcomb keep <database> <checkpoint> <name>` | Gives one a name, so that it isn't cleaned away. Up to 20 can have one | Nothing: there are none |
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
 | `rowcomb stop` | Ends the servers of all pages, once nothing is in work any more | The same |
 | `rowcomb plugin add [agent]` | Adds the plugin to the coding agents on this computer, with their own command | The same |

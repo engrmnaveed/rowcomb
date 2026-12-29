@@ -20,7 +20,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **Step 6** | Changing data by hand | Done |
 | **A page that is one** | What a page can do and a terminal can't: the mouse, menus, columns as you like them | Done |
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
-| **The basics, finished** | What people miss in the first minutes | In work |
+| **The basics, finished** | What people miss in the first minutes | Done |
 | **Step 7** | See how a question runs, and names that know the structure | Next |
 | **Step 8** | ClickHouse, DuckDB and SQL Server | Next |
 | **Step 9** | Bring data in, change structure by forms, compare two databases | Next |
@@ -116,10 +116,10 @@ Found by holding the product against its own plan on December 29, 2026.
 
 | Piece | Proof |
 |---|---|
-| **B.1** The structure of a table in full: indexes, links from other tables, rules, triggers, and the text of a view | Each family's real server made them, and what Rowcomb shows makes the same again |
-| **B.2** Checkpoints with a name, and forgetting a single one | One with a name isn't cleaned away by itself. Only the user can forget one, in their own terminal, because an agent can press buttons on the page |
-| **B.3** What a login may do: how many tables it can read and change. One that can change production is pointed out | Logins with different rights on real servers |
-| **B.4** Adding a database on the page | Only on a page that a person has opened. It has no label, so it is treated as production until the user says otherwise |
+| **B.1** (done) The structure of a table in full: indexes, links from other tables, rules, triggers, and the text of a view | Each family's real server made them, and what Rowcomb shows makes the same again |
+| **B.2** (done) Checkpoints with a name, and forgetting a single one | One with a name isn't cleaned away by itself. Only the user can forget one, in their own terminal, because an agent can press buttons on the page |
+| **B.3** (done) What a login may do: how many tables it can read and change. One that can change production is pointed out | Logins with different rights on real servers |
+| **B.4** (done) Adding a database on the page | Only on a page that a person has opened. It has no label, so it is treated as production until the user says otherwise |
 
 ## Step 7: questions grown up
 

@@ -223,6 +223,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **Through `ssh`:** `rowcomb connect <name> <address> --ssh <server>` uses the user's own `ssh`, with its keys, names and known servers. `ssh -W` hands over a single connection, so no port stays open, and it ends when Rowcomb does. Behind the tunnel, encryption is used if the server offers it, and no certificate is asked for, because `ssh` has proved where the way leads
 - **A group of MongoDB servers:** all that the address names are asked at once, and the one that is written to is taken. If none is, another one can be looked at, but nothing is remembered, compared or rolled back there, because it can be behind. A server that belongs to another group than the address names isn't taken, and beside others none that runs alone. A server also says where the others of its group are, and Rowcomb doesn't follow that: only the address decides where a password goes. When the group chooses another server, the next connection goes there
 - **`mongodb+srv`:** the DNS says which servers there are. Rowcomb asks the name servers that this computer asks anyway. It refuses a server whose name doesn't end like that of the address, and like every server on another computer, each has to prove its name with a certificate. Through `ssh`, encryption is used unless the address says `tls=false`. Such a database is never local by itself
+- **On the page, only a person adds a database:** the page must have been opened from a terminal that somebody sits at, and the server checks that for each request. A page that an agent opened shows the command instead. What is added counts as production until its label says otherwise, so this can't be used to loosen anything
 - **No project can start `ssh`.** Only a database that the user has added by hand has a tunnel
 - **Only a person can add a database, remove it, or accept a certificate**
 
@@ -233,7 +234,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 | What | Where |
 |---|---|
 | A password from a project's file | Stays there |
-| A password typed into Rowcomb | The system's keychain: on macOS and Windows directly, on Linux through `secret-tool`. Where there is none, nowhere, and `PGPASSWORD` can stand in |
+| A password typed into Rowcomb | The system's keychain: on macOS and Windows directly, on Linux through `secret-tool`. Where there is none, only in memory until the program ends, and `PGPASSWORD` and its like can stand in. It is kept once it has opened the database |
 | Labels, databases added by hand without their password, accepted certificates, and what the user allowed | Rowcomb's own settings folder |
 | Checkpoints and the record | Rowcomb's own state folder, readable by the user only. They hold data as plainly as the development database does |
 | In the project | Nothing |

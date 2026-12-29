@@ -66,9 +66,11 @@ export const state = {
   heardUpTo: 0,
   tabs: [{ kind: "start" }] as Tab[],
   tab: 0,
-  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production",
+  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production" | "connect",
   overlayCursor: 0,
   overlayText: "",
+  /** A database that is being added by hand. */
+  adding: null as import("./connect").Adding | null,
   /** The checkpoint that gets a name, if it isn't a question. */
   naming: null as { db: string; id: string } | null,
   confirm: null as Confirm | null,

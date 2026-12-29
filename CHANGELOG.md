@@ -4,6 +4,10 @@ What people notice, version by version. Everything else is in the pull requests.
 
 ## Next
 
+- **What a table is made of,** in the words of its database: indexes, rules, triggers, links from other tables, and the text of a view. `rowcomb structure <database> <table>` says the same
+- **About a database:** its server and version, what your login may do in it, and its functions, types and the like. If a login can change production, Rowcomb says so. Also as `rowcomb about <database>`
+- **Checkpoints with a name** stay, while others make room for newer ones: with a right click on one, or `rowcomb keep`. `rowcomb checkpoints` lists them, and `rowcomb forget <database> <checkpoint>` deletes a single one
+- **Add a database on the page,** if you opened it yourself from a terminal. Paste an address, or fill in its parts. It is tried first, and only a password that works goes into the keychain
 - **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
 - In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own
 - With a menu open, a right click somewhere else opens the menu of that place. Before, it only closed the first one

@@ -6,6 +6,7 @@ import {
 import { moveColumn, setWidth, widthOf } from "./grid";
 import { keep, look } from "./look";
 import { openPalette } from "./palette";
+import { openConnect } from "./connect";
 import { openMenuAt, type Item } from "./menu";
 import { cellMenu, changeMenu, headerMenu, mainMenu, tabMenu } from "./menus";
 import { itemMenu } from "./left";
@@ -204,6 +205,7 @@ export const actions: Action[] = [
   { name: "Run the Question", key: "Ctrl+Enter", also: ["Cmd+Enter"], letter: "I", menu: "Question", when: inQuestion, run: () => void runQuestion() },
   { name: "Run It as a Change", key: "Ctrl+Shift+Enter", also: ["Cmd+Shift+Enter"], menu: "Question", when: () => { const t = tab(); return t.kind === "question" && mayChange(t.db); }, run: () => void runChange() },
 
+  { name: "Add a Database", key: "A", menu: "Database", when: () => !!state.start?.person && (tab().kind === "start" || state.focus === "left"), run: openConnect },
   { name: "Call It Production", key: "P", menu: "Database", when: () => state.focus === "left" && state.left === "databases" && leftItems()[state.cursor.databases]?.kind === "db", run: () => { const i = leftItems()[state.cursor.databases]; if (i?.db) void stricter(i.db); } },
 
   { name: "Menu of What Is Marked", key: "Shift+F10", also: ["ContextMenu"], menu: "Page", run: menuHere },
