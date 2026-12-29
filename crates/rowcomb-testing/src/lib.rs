@@ -220,6 +220,61 @@ impl Container {
     }
 
     /// Redis or Valkey, without a password and without writing anything to a disk.
+    /// ClickHouse with the login `ann` and the password `s3cret`, who may do everything.
+    pub fn clickhouse(options: &[&str]) -> Container {
+        let own = [
+            "--memory",
+            "2g",
+            "--tmpfs",
+            "/var/lib/clickhouse",
+            "-e",
+            "CLICKHOUSE_USER=ann",
+            "-e",
+            "CLICKHOUSE_PASSWORD=s3cret",
+            "-e",
+            "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
+            "-e",
+            "CLICKHOUSE_DB=orchard",
+        ];
+        let place = Place::new();
+        let mut c = Container::start("clickhouse", "clickhouse/clickhouse-server:25.8", 8123, &[&own[..], options].concat(), &[]);
+        c.place = Some(place);
+        // While it sets itself up, it listens to nobody outside.
+        wait_for("ClickHouse", || {
+            std::net::TcpStream::connect(("127.0.0.1", c.port)).is_ok() && c.try_clickhouse("select 1").is_ok_and(|t| t == "1")
+        });
+        c
+    }
+    pub fn clickhouse_ask(&self, sql: &str) -> String {
+        self.try_clickhouse(sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+    pub fn try_clickhouse(&self, sql: &str) -> Result<String, String> {
+        let out = Command::new("docker")
+            .args([
+                "exec",
+                &self.name,
+                "clickhouse-client",
+                "--host",
+                "127.0.0.1",
+                "-u",
+                "ann",
+                "--password",
+                "s3cret",
+                "-d",
+                "orchard",
+                "--multiquery",
+                "-q",
+                sql,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
     pub fn redis(image: &str, options: &[&str]) -> Container {
         let program = if image.contains("valkey") { "valkey-server" } else { "redis-server" };
         let c = Container::start("redis", image, 6379, options, &[program, "--save", "", "--appendonly", "no"]);

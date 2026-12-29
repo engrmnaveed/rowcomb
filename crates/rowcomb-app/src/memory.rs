@@ -39,7 +39,13 @@ impl App {
     pub fn remembers(&self, d: &Database) -> Result<()> {
         use address::Kind::{Mongo, MySql, Postgres, Redis, Sqlite};
         if ![Postgres, MySql, Redis, Sqlite, Mongo].contains(&d.address.kind) {
-            return Err(format!("Rowcomb can't remember {} yet", d.address.kind.word()));
+            return Err(match d.address.kind {
+                address::Kind::ClickHouse => {
+                    "Rowcomb only looks at ClickHouse. Its rows have no key that names them, so nothing can be compared or rolled back"
+                        .into()
+                }
+                k => format!("Rowcomb can't remember {} yet", k.word()),
+            });
         }
         match d.label {
             Some(Label::Local | Label::Development) if d.is_elsewhere() && !d.copies => Err(format!(

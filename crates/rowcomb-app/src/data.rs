@@ -8,6 +8,7 @@ use crate::{
 };
 use rowcomb_drivers::{
     Driver, Object, Refused, Rows, Table, Way, Window,
+    clickhouse::ClickHouse,
     mongo::{Candidate, Failure, Mongo},
     mysql::Mysql,
     names,
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 /// The servers that Rowcomb can talk to.
-pub(crate) const OPENED: [Kind; 4] = [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo];
+pub(crate) const OPENED: [Kind; 5] = [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo, Kind::ClickHouse];
 
 /// Who asks. A person at a terminal may look at production, and everybody else needs the user's word for that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -169,6 +170,7 @@ impl App {
             Kind::MySql => Mysql::connect(one, way).map(|m| Box::new(m) as _),
             Kind::Redis => Redis::connect(one, way).map(|r| Box::new(r) as _),
             Kind::Mongo => Mongo::connect(one, way).map(|m| Box::new(m) as _),
+            Kind::ClickHouse => ClickHouse::connect(one, way).map(|c| Box::new(c) as _),
             _ => Postgres::connect(one, way).map(|p| Box::new(p) as _),
         };
         match done {

@@ -78,7 +78,11 @@ fn name(text: &str) -> Option<(String, &str)> {
     if let Some(rest) = text.strip_prefix('*') {
         return Some(("%".into(), rest)).map(|(n, r)| if r.starts_with('.') { (n, r) } else { ("*".into(), r) });
     }
-    let rest = text.strip_prefix('`')?;
+    let Some(rest) = text.strip_prefix('`') else {
+        // ClickHouse leaves the quotes out where it can.
+        let end = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+        return (end > 0 && text[end..].starts_with(['.', ' '])).then(|| (text[..end].to_string(), &text[end..]));
+    };
     let mut end = rest.find('`')?;
     while rest[end + 1..].starts_with('`') {
         end = end + 2 + rest[end + 2..].find('`')?;

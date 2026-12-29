@@ -474,3 +474,33 @@ fn the_name_of_a_mongodb_can_stand_apart_from_its_address() {
         assert_eq!(find(env)[0].1, "mongodb://localhost:27017", "{env}");
     }
 }
+
+/// ClickHouse has web addresses, and its login stands beside them.
+#[test]
+fn clickhouse_is_found_behind_its_web_address() {
+    let told = |env: &str| {
+        let o = Orchard::new(&[(".env", env)]);
+        let all = o.look(&Ports(vec![(8123, Listener::Database("clickhouse".into()))])).databases;
+        all.iter()
+            .map(|d| {
+                (
+                    d.address.shown(),
+                    d.label.map(|l| l.word().to_string()),
+                    d.address.login().0,
+                    d.address.login().1.map(|p| p.reveal().to_string()),
+                    d.address.setting("secure"),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let s = |t: &str| Some(t.to_string());
+    let near = told("CLICKHOUSE_URL=http://localhost:8123\nCLICKHOUSE_USER=ann\nCLICKHOUSE_PASSWORD=s3/cr@et\nCLICKHOUSE_DB=orchard\n");
+    assert_eq!(near, [("clickhouse://localhost:8123/orchard".to_string(), s("local"), s("ann"), s("s3/cr@et"), None)]);
+    let far = told("ORCHARD_CLICKHOUSE_HOST=https://ch.orchard.example\nORCHARD_CLICKHOUSE_USERNAME=ann\n");
+    assert_eq!(far, [("clickhouse://ch.orchard.example:443".to_string(), None, s("ann"), None, s("true"))]);
+    let inside = told("CLICKHOUSE_URL=https://ann:x@ch.orchard.example:8443/orchard\n");
+    assert_eq!(inside, [("clickhouse://ch.orchard.example:8443/orchard".to_string(), None, s("ann"), s("x"), s("true"))]);
+    assert_eq!(told("CLICKHOUSE_URL=clickhouse://ann@localhost:8123/orchard\n")[0].0, "clickhouse://localhost:8123/orchard");
+    // Other web addresses are no databases.
+    assert!(told("API_URL=http://localhost:8123\nHOUSE_URL=https://x.example\n").is_empty());
+}
