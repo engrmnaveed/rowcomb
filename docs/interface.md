@@ -21,7 +21,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
 | `rowcomb checkpoints <database>` | Those that are there, with their names | Nothing: there are none |
-| `rowcomb keep <database> <checkpoint> <name>` | Gives one a name, so that it isn't cleaned away. Up to 20 can have one | Nothing: there are none |
+| `rowcomb keep <database> <checkpoint> <name>` | Gives one a name, so that it isn't cleaned away. Up to 20 can have one. Another name for one that has a name already is only for the user | Nothing: there are none |
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
 | `rowcomb stop` | Ends the servers of all pages, once nothing is in work any more | The same |
 | `rowcomb plugin add [agent]` | Adds the plugin to the coding agents on this computer, with their own command | The same |
