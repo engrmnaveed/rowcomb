@@ -264,9 +264,11 @@ async function use(browser, width) {
   await page.locator(".parts .link", { hasText: "harvests" }).click();
   await until("the other table", async () => (await page.locator(".pane h1").innerText()) === "harvests");
   await until("how it is made", async () => (await page.locator(".parts pre").last().innerText()).includes("check (kilos >= 0)"));
-  await act("Databases"); await right("the database", line("orchard.db")); await choose("Functions and more");
+  await act("Databases"); await right("the database", line("orchard.db")); await choose("About it");
   await see("There is nothing in it besides its tables and views");
-  await everywhere("functions and more");
+  await see("This can read all 3 tables, and change all 3.");
+  assert.match(await page.locator(".pane .facts").innerText(), /SQLite \d/);
+  await everywhere("about a database");
   await table("trees");
   await act("Compare This Table with the Checkpoint");
   await until("the comparison", () => page.locator(".half").count());
@@ -280,6 +282,16 @@ async function use(browser, width) {
   await until("the overview", () => page.locator(".point").count());
   await everywhere("what changed");
   await only("the room there", page.locator(".pane h2").first(), "Remember it as it is now", "Roll back everything…");
+  // A checkpoint gets a name, and from then on it is found by it. The page can't delete one.
+  const of = await right("a checkpoint", page.locator(".point").first(), "Compare with it", "Keep it under a name…", "Copy the command that deletes it");
+  assert.ok(!of.some((x) => /^delete|^forget/i.test(x)), "an agent can press what is on the page");
+  await choose("Keep it under a name…"); await see("With a name it stays");
+  await everywhere("a name for a checkpoint");
+  await page.locator(".dialog input").fill("before the harvest"); await press("Enter");
+  await see("It is called before the harvest now, and stays");
+  await until("its name", async () => (await page.locator(".point b").allInnerTexts()).includes("before the harvest"));
+  assert.equal(run("checkpoints", "orchard.db").checkpoints[0].name, "before the harvest");
+  await only("one with a name", page.locator(".point").first(), "Give it another name…");
   await act("New Question");
   const question = page.locator(".editor textarea");
   await question.fill("select kind from trees");

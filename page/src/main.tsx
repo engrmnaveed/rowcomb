@@ -15,9 +15,9 @@ import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, databaseMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, tableEntries, themeEntries } from "./menus";
 import { menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
-import { OthersTab, StructureTab } from "./structure";
+import { AboutTab, StructureTab } from "./structure";
 import { chosen, copyText, shown, unselect, type Source } from "./select";
-import { activate, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, state, tab, tell, time, type Tab } from "./state";
+import { activate, nameCheckpoint, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, state, tab, tell, time, type Tab } from "./state";
 
 function StartTab() {
   const dbs = state.start?.databases ?? [];
@@ -96,8 +96,8 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.kind === "others" ? "Functions and more" : t.table);
-const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "others" ? "list" : t.kind);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.table);
+const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "about" ? "database" : t.kind);
 function Tabs() {
   const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
   useLayoutEffect(() => { box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [state.tab, state.tabs.length]);
@@ -148,7 +148,7 @@ function Middle() {
       {t.kind === "overview" && <OverviewTab t={t} />}
       {t.kind === "question" && <QuestionTab t={t} key={t.number} />}
       {t.kind === "structure" && <StructureTab t={t} />}
-      {t.kind === "others" && <OthersTab t={t} />}
+      {t.kind === "about" && <AboutTab t={t} />}
       {t.kind === "event" && <EventTab t={t} />}
     </section>
   );
@@ -199,12 +199,13 @@ function Overlay() {
     );
   }
   if (state.overlay === "name") {
-    const t = tab();
+    const t = tab(), p = state.naming;
     return (
-      <div class="shade" onClick={back}><form class="box dialog" aria-label="Keep this question" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); const n = state.overlayText.trim(); if (!n || t.kind !== "question") return; state.overlay = null; keepQuestion(t, n); }}>
-        <h2>Keep this question</h2>
-        <p class="quiet">Under a name you find it again with one search, and in the list of earlier questions.</p>
-        <input ref={box} class="field" spellcheck={false} autocomplete="off" aria-label="Its name" placeholder="Kilos by picker" value={state.overlayText} onInput={(e) => { state.overlayText = e.currentTarget.value; draw(); }} />
+      <div class="shade" onClick={back}><form class="box dialog" aria-label={p ? "A name for this checkpoint" : "Keep this question"} onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => { e.preventDefault(); const n = state.overlayText.trim(); if (!n) return; if (p) return void nameCheckpoint(p.db, p.id, n); if (t.kind !== "question") return; state.overlay = null; keepQuestion(t, n); }}>
+        <h2>{p ? "A name for this checkpoint" : "Keep this question"}</h2>
+        <p class="quiet">{p ? "With a name it stays, while others make room for newer ones after a while. Only you can delete it, in your own terminal." : "Under a name you find it again with one search, and in the list of earlier questions."}</p>
+        <input ref={box} class="field" spellcheck={false} autocomplete="off" maxLength={60} aria-label="Its name" placeholder={p ? "Before the harvest" : "Kilos by picker"} value={state.overlayText} onInput={(e) => { state.overlayText = e.currentTarget.value; draw(); }} />
         <p><button class="btn go" type="submit" disabled={!state.overlayText.trim()}><Key k="Enter" /> Keep</button><button class="btn" type="button" onClick={back}><Key k="Esc" /> Cancel</button></p>
       </form></div>
     );
@@ -249,7 +250,7 @@ async function confirm() {
 function App() {
   const t = tab();
   const now = "db" in t ? db(t.db) : undefined;
-  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "others" ? "functions and more" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
+  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "about" ? "about it" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;

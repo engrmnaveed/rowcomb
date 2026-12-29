@@ -4,7 +4,7 @@ import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab 
 import type { MenuState } from "./menu";
 import { settle } from "./edit";
 import { meantText, remember } from "./question";
-import { ask, listen, type Change, type Changes, type Db, type Entry, type Part, type PointedAt, type Rows, type Start, type Table, type Value } from "./api";
+import { ask, listen, type About, type Change, type Changes, type Db, type Entry, type Part, type PointedAt, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
   rows: Value[][]; columns: string[]; kinds: string[]; key: string[];
@@ -36,7 +36,7 @@ export type Tab =
   | { kind: "start" }
   | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; /** Which field is being typed in. */ finding: false | "where" | "find" }
   | { kind: "structure"; db: string; table: string; parts?: Part[]; pointed?: PointedAt[]; why?: string }
-  | { kind: "others"; db: string; parts?: Part[]; why?: string }
+  | { kind: "about"; db: string; about?: About; why?: string }
   | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean;
       /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: string }
   | { kind: "overview"; db: string }
@@ -69,6 +69,8 @@ export const state = {
   overlay: null as null | "find" | "asked" | "name" | "navigate" | "production",
   overlayCursor: 0,
   overlayText: "",
+  /** The checkpoint that gets a name, if it isn't a question. */
+  naming: null as { db: string; id: string } | null,
   confirm: null as Confirm | null,
   /** A new row that is being typed. */
   form: null as { db: string; table: string; values: Record<string, string> } | null,
@@ -211,7 +213,7 @@ function restore() {
     if (k.kind === "question") { questions++; state.tabs.push({ kind: "question", db: k.db, number: questions, name: k.name, text: k.text ?? "", cursor: [0, 0], asked: "", answer: null, milliseconds: 0, more: false, why: "", busy: false }); }
     else if (k.table && k.kind === "table") state.tabs.push({ kind: "table", db: k.db, table: k.table, details: false, finding: false, grid: { ...emptyGrid(), filter: k.filter ?? "", where: k.filter ?? "", find: k.find ?? "", typed: k.find ?? "", sort: k.sort ?? null, down: !!k.down } });
     else if (k.table && k.kind === "structure") state.tabs.push({ kind: "structure", db: k.db, table: k.table });
-    else if (k.kind === "others") state.tabs.push({ kind: "others", db: k.db });
+    else if (k.kind === "about") state.tabs.push({ kind: "about", db: k.db });
     else if (k.kind === "overview") state.tabs.push({ kind: "overview", db: k.db });
     else if (k.table && k.kind === "changes") state.tabs.push({ kind: "changes", db: k.db, table: k.table, row: 0, wide: null });
   }
@@ -220,11 +222,11 @@ function restore() {
 /** Remembers what is open, for the next time that the page is loaded. */
 export function keepTabs() {
   look.open = [...state.open];
-  const kept = (t: Tab) => ["table", "structure", "others", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
+  const kept = (t: Tab) => ["table", "structure", "about", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
   look.tabs = state.tabs.filter(kept).flatMap((t): KeptTab[] => {
     if (t.kind === "table") return [{ kind: t.kind, db: t.db, table: t.table, filter: t.grid.filter, find: t.grid.find, sort: t.grid.sort, down: t.grid.down }];
     if (t.kind === "structure" || t.kind === "changes") return [{ kind: t.kind, db: t.db, table: t.table }];
-    if (t.kind === "overview" || t.kind === "others") return [{ kind: t.kind, db: t.db }];
+    if (t.kind === "overview" || t.kind === "about") return [{ kind: t.kind, db: t.db }];
     return t.kind === "question" ? [{ kind: t.kind, db: t.db, text: t.text, name: t.name }] : [];
   });
   look.tab = state.tabs.slice(0, state.tab + 1).filter(kept).length;
@@ -626,6 +628,17 @@ export function meantChanges(): Change[] {
 }
 /** What names a changed row, also after its values have changed again. Without a key, only all of them do. */
 export const rowName = (r?: Change) => r && JSON.stringify(r.key.length ? r.key : r.now ?? r.before);
+/** Asks for the name of a checkpoint. */
+export function askForName(name: string, id: string) {
+  state.naming = { db: name, id }; state.overlay = "name"; state.overlayText = db(name)?.checkpoints.find((p) => p.id === id)?.name ?? "";
+  draw();
+}
+export async function nameCheckpoint(name: string, id: string, called: string) {
+  try { await ask("name", { database: name, checkpoint: id, name: called }); } catch (e) { return tell(why(e), { bad: true }); }
+  state.overlay = null; state.naming = null;
+  await refreshStart();
+  tell(`It is called ${called} now, and stays`);
+}
 export function compareSince(name: string, id: string) {
   state.since[name] = id;
   void loadChanges(name);

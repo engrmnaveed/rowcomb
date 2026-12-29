@@ -1,7 +1,8 @@
 // What a table is made of: its columns, and its indexes, rules, links and triggers as the database itself writes them. And what else there is
 // in a database that belongs to no table.
 import { useEffect } from "preact/hooks";
-import { ask, type Part, type PointedAt } from "./api";
+import { ask, type About, type Part, type PointedAt } from "./api";
+import { Label } from "./left";
 import { menuOn, columnEntries } from "./places";
 import { tableEntries } from "./menus";
 import { Painted } from "./question";
@@ -14,9 +15,9 @@ type Of<K extends Tab["kind"]> = Extract<Tab, { kind: K }>;
 /** Indexes and rules are short, so they stand in a list. What holds statements needs room for itself. */
 const names: Record<string, string> = { index: "Indexes", constraint: "Rules", "row security": "Rules", policy: "Who may see which rows", trigger: "Triggers", rights: "Rights", comment: "Notes", function: "Functions", procedure: "Procedures", type: "Types", sequence: "Sequences", extension: "Extensions", event: "Events", "time series": "Time series" };
 
-async function load(t: Of<"structure"> | Of<"others">) {
+async function load(t: Of<"structure"> | Of<"about">) {
   try {
-    if (t.kind === "others") t.parts = (await ask<{ others: Part[] }>("others", { database: t.db })).others;
+    if (t.kind === "about") t.about = await ask<About>("about", { database: t.db });
     else {
       const [one] = (await ask<{ tables: { parts: Part[]; pointed_at: PointedAt[] }[] }>("structure", { database: t.db, table: t.table })).tables;
       t.parts = one!.parts; t.pointed = one!.pointed_at;
@@ -63,13 +64,20 @@ export function StructureTab({ t }: { t: Of<"structure"> }) {
 }
 const Parts1 = ({ p, kind }: { p: Part; kind: string }) => <pre class="words" onContextMenu={menuOn(() => [{ name: "Copy how it is made", icon: "copy", run: () => void copyText(p.sql.trim(), "The statement") }])}><Painted text={p.sql.trim()} kind={kind} from={0} to={0} /></pre>;
 
-export function OthersTab({ t }: { t: Of<"others"> }) {
+/** What a database is, what the login may do in it, and what there is in it that belongs to no table. */
+export function AboutTab({ t }: { t: Of<"about"> }) {
+  const d = db(t.db), a = t.about;
   useEffect(() => void load(t), [t.db, state.tables[t.db]]);
   return (
     <div class="pane pad">
-      <h1>What else is in {t.db}</h1>
-      <p class="quiet">What belongs to no table, as the database itself writes it.</p>
-      {t.why ? <p class="gone" role="alert">{t.why}</p> : !t.parts ? <p class="quiet">Loading…</p> : !t.parts.length ? <p>There is nothing in it besides its tables and views.</p> : <Parts all={t.parts} kind={db(t.db)?.kind ?? ""} />}
+      <h1>{t.db}</h1>
+      {t.why && <p class="gone" role="alert">{t.why}</p>}
+      {!a && !t.why && <p class="quiet">Loading…</p>}
+      {a && <>
+        <dl class="facts"><dt>Server</dt><dd>{a.server}</dd><dt>Address</dt><dd>{d?.address}</dd><dt>Label</dt><dd>{d && <Label d={d} />} <span class="quiet">{d?.why}</span></dd>{!!d?.found.length && <><dt>Found in</dt><dd>{d.found.map((f) => f.name ? `${f.file}: ${f.name}` : f.file).join(", ")}</dd></>}{a.may && <><dt>Login</dt><dd>{a.may}.</dd></>}</dl>
+        {a.careful && <div class="box wait"><p class="honey">! {a.careful}.</p></div>}
+        {a.others.length ? <Parts all={a.others} kind={d?.kind ?? ""} /> : <p class="quiet">There is nothing in it besides its tables and views.</p>}
+      </>}
     </div>
   );
 }

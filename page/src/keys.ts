@@ -199,7 +199,7 @@ export const actions: Action[] = [
   { name: "Remember This State", key: "Ctrl+Alt+S", letter: "M", menu: "Changes", when: remembers, run: () => void takeCheckpoint() },
 
   { name: "Earlier Questions", key: "Ctrl+Alt+E", menu: "Question", when: () => !!current(), run: () => openPalette("asked") },
-  { name: "Keep This Question", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim(); }, run: () => { const t = tab(); if (t.kind === "question") { state.overlay = "name"; state.overlayText = t.name ?? ""; draw(); } } },
+  { name: "Keep This Question", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim(); }, run: () => { const t = tab(); if (t.kind === "question") { state.naming = null; state.overlay = "name"; state.overlayText = t.name ?? ""; draw(); } } },
   { name: "New Question", key: "Ctrl+Alt+Q", letter: "Q", menu: "Question", run: () => newQuestion() },
   { name: "Run the Question", key: "Ctrl+Enter", also: ["Cmd+Enter"], letter: "I", menu: "Question", when: inQuestion, run: () => void runQuestion() },
   { name: "Run It as a Change", key: "Ctrl+Shift+Enter", also: ["Cmd+Shift+Enter"], menu: "Question", when: () => { const t = tab(); return t.kind === "question" && mayChange(t.db); }, run: () => void runChange() },
