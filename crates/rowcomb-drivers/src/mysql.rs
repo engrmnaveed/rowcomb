@@ -709,6 +709,6 @@ impl Driver for Mysql {
         Ok(all)
     }
     fn is_closed(&self) -> bool {
-        self.line.is_broken()
+        self.line.is_broken() || !self.line.is_alive()
     }
 }

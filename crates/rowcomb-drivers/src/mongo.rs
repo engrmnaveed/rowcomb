@@ -1372,7 +1372,7 @@ impl Driver for Mongo {
         if out.is_empty() { Err("The server doesn't say whether something was written".into()) } else { Ok(out) }
     }
     fn is_closed(&self) -> bool {
-        self.broken
+        self.broken || !self.wire.get_ref().is_alive()
     }
     fn lack(&self) -> Option<String> {
         self.second.then(|| self.only_to_look())

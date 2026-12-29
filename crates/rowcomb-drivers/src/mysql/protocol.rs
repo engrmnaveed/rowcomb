@@ -303,6 +303,10 @@ impl Line {
         let text = r.0.strip_prefix(b"#").map_or(r.0, |t| t.get(5..).unwrap_or_default());
         format!("The server says: {} ({number})", String::from_utf8_lossy(text).trim_end_matches('.'))
     }
+    /// Whether the server is still there, without asking it.
+    pub fn is_alive(&self) -> bool {
+        self.wire.get_ref().is_alive()
+    }
     pub fn is_broken(&self) -> bool {
         self.broken
     }

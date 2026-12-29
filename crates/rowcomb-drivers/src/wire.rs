@@ -109,6 +109,27 @@ impl Wire {
         };
     }
 
+    /// Whether the other side is still there, as far as this computer knows. A server that ended or closed a connection which nobody used says so
+    /// at once, but only whoever looks gets to know. This sends nothing.
+    pub fn is_alive(&self) -> bool {
+        let tcp = match self {
+            Wire::Tcp(s) => s,
+            Wire::Secure(s) => &s.sock,
+            #[cfg(unix)]
+            Wire::Socket(_) => return true,
+            Wire::Gone => return false,
+        };
+        let look = || {
+            tcp.set_nonblocking(true)?;
+            let seen = tcp.peek(&mut [0]);
+            tcp.set_nonblocking(false)?;
+            seen
+        };
+        match look() {
+            Ok(n) => n > 0,
+            Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
     /// Whether nobody on the way can read what is sent.
     pub fn is_private(&self) -> bool {
         !matches!(self, Wire::Tcp(_))
@@ -138,5 +159,29 @@ impl Wire {
     pub fn is_open(way: &Way) -> String {
         *way.refused.lock().unwrap() = Some(Refused::Unencrypted);
         "It offers no encryption".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_connection_that_the_server_closed_is_noticed() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wire = Wire::Tcp(TcpStream::connect(server.local_addr().unwrap()).unwrap());
+        let (mut other, _) = server.accept().unwrap();
+        assert!(wire.is_alive());
+        other.write_all(b"a word").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(wire.is_alive(), "something waits to be read, and stays there");
+        let Wire::Tcp(mut s) = wire else { unreachable!() };
+        let mut word = [0; 6];
+        s.read_exact(&mut word).unwrap();
+        assert_eq!(&word, b"a word");
+        drop(other);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!Wire::Tcp(s).is_alive());
     }
 }

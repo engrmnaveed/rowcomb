@@ -744,7 +744,7 @@ impl Driver for Redis {
         self.state()
     }
     fn is_closed(&self) -> bool {
-        self.broken
+        self.broken || !self.wire.get_ref().is_alive()
     }
 }
 
