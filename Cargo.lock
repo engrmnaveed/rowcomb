@@ -1064,6 +1064,7 @@ dependencies = [
 name = "rowcomb-serve"
 version = "0.2.1"
 dependencies = [
+ "base64",
  "getrandom 0.4.4",
  "httparse",
  "rowcomb-app",

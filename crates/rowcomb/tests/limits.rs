@@ -55,3 +55,41 @@ fn the_guard_answers_at_once() {
     assert!(said, "it has to refuse the second one");
     assert!(usual <= MOST && blocked <= MOST);
 }
+
+/// A table goes to a file in windows, so its size changes nothing about the memory that this takes.
+#[test]
+#[cfg(unix)]
+#[ignore = "needs an optimised program"]
+fn ten_million_rows_go_to_a_file_with_little_memory() {
+    const MOST: u64 = 100;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("orchard.db")).unwrap();
+    db.execute_batch(
+        "pragma journal_mode = off; pragma synchronous = off; create table harvests (id integer primary key, tree int, note text);
+         with recursive n(i) as (select 1 union all select i + 1 from n where i < 10000000) insert into harvests select i, i % 1000, 'Apple ' || i from n",
+    )
+    .unwrap();
+    drop(db);
+    let start = Instant::now();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rowcomb"));
+    c.args(["save", "orchard.db", "harvests", "harvests.csv"])
+        .current_dir(dir.path())
+        .env("ROWCOMB_HOME", dir.path().join("home"))
+        .stdout(Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let mut most = 0u64;
+    let done = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        let out = Command::new("ps").args(["-o", "rss=", "-p", &child.id().to_string()]).output().unwrap();
+        most = most.max(String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().unwrap_or(0) / 1000);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    println!("Ten million rows went to a file in {:.0} s, with {most} MB of at most {MOST} MB", start.elapsed().as_secs_f64());
+    assert!(done.success() && most > 0 && most <= MOST);
+    let file = std::fs::read(dir.path().join("harvests.csv")).unwrap();
+    assert_eq!(file.iter().filter(|b| **b == b'\n').count(), 10_000_001);
+    assert!(file.ends_with(b"10000000,0,Apple 10000000\r\n"));
+}

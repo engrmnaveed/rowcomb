@@ -10,6 +10,9 @@ What people notice, version by version. Everything else is in the pull requests.
 - **Add a database on the page,** if you opened it yourself from a terminal. Paste an address, or fill in its parts. It is tried first, and only a password that works goes into the keychain
 - **How a question runs:** the database's own plan, step by step, with the costly parts marked and a word where it reads a whole table. `Ctrl+Alt+P`, or `rowcomb plan`. With "Run it and measure", or `--run`, it is really run, and each step says how many rows it had and how long it took. For PostgreSQL, MySQL, MariaDB, MongoDB and SQLite
 - **Names that know the question:** behind `t.` stand the columns of the table that `t` means, after `join` the tables that are linked come first, and after `on` the whole link is offered
+- **ClickHouse:** look at its tables, filter them, ask, see how a question runs, and save. Rowcomb changes and remembers nothing there
+- **Bring in CSV and JSON,** into a table that is there or a new one: drop the file on a table, or `rowcomb bring`. The file is looked at first, a checkpoint is taken, and all rows are written, or none if one doesn't fit
+- **Save a table however large it is,** also with `rowcomb save`. In a file, an empty text is `""` now, and nothing at all is NULL. So what goes out can come back as it was
 - **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
 - In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own
 - With a menu open, a right click somewhere else opens the menu of that place. Before, it only closed the first one

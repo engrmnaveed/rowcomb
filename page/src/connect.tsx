@@ -7,7 +7,7 @@ import { showDatabase } from "./left";
 import { Key } from "./small";
 import { draw, openTab, refreshStart, state, tell, why } from "./state";
 
-const kinds = [["postgres", "PostgreSQL", 5432], ["mysql", "MySQL or MariaDB", 3306], ["mongodb", "MongoDB", 27017], ["mongodb+srv", "MongoDB, looked up by its name (Atlas and others)", 0], ["redis", "Redis or Valkey", 6379], ["sqlite", "SQLite, a file on this computer", 0]] as const;
+const kinds = [["postgres", "PostgreSQL", 5432], ["mysql", "MySQL or MariaDB", 3306], ["mongodb", "MongoDB", 27017], ["mongodb+srv", "MongoDB, looked up by its name (Atlas and others)", 0], ["redis", "Redis or Valkey", 6379], ["clickhouse", "ClickHouse, over HTTP", 8123], ["sqlite", "SQLite, a file on this computer", 0]] as const;
 type Name = "address" | "name" | "kind" | "host" | "port" | "database" | "user" | "password" | "ssh" | "more";
 export interface Adding { v: Record<Name, string>; busy: boolean; why: string; /** It is only the database that didn't answer. */ closed: boolean }
 export function openConnect() {

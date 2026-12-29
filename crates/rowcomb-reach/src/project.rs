@@ -775,11 +775,42 @@ fn without_comments(text: &str, mark: &str) -> String {
     text.lines().map(cut).collect::<Vec<_>>().join("\n")
 }
 
+/// ClickHouse speaks HTTP, so its programs take a web address such as `CLICKHOUSE_URL=http://localhost:8123`. The rest stands around it.
+fn clickhouse_at(name: &str, value: &str, vars: &Vars) -> Option<Address> {
+    let front = &name[..name.find("CLICKHOUSE")? + "CLICKHOUSE".len()];
+    let (secure, rest) = value.strip_prefix("https://").map(|r| (true, r)).or_else(|| value.strip_prefix("http://").map(|r| (false, r)))?;
+    let read = |t: &str| Address::read(t);
+    // As a web address means it, whatever the usual port of ClickHouse is.
+    let a = read(&format!("clickhouse://{rest}"))?;
+    let hosts = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let port = hosts
+        .rsplit_once(':')
+        .filter(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .map_or(if secure { "443" } else { "80" }, |(_, p)| p);
+    let (user, password) = a.login();
+    let of = |ends: &[&str]| ends.iter().find_map(|e| vars.get(&format!("{front}_{e}"))).filter(|v| !v.is_empty()).map(String::as_str);
+    let database = Some(a.database.as_str()).filter(|d| !d.is_empty()).or_else(|| of(&["DATABASE", "DB", "DB_NAME"])).unwrap_or("");
+    let host = match &a.at {
+        At::Host(h, _) => h.clone(),
+        _ => return Some(a),
+    };
+    let made = Address::from_parts(
+        Kind::ClickHouse,
+        &host,
+        Some(port),
+        database,
+        user.as_deref().or_else(|| of(&["USERNAME", "USER"])),
+        password.as_ref().map(|p| p.reveal()).or_else(|| of(&["PASSWORD", "PASS"])),
+    );
+    if secure { read(&format!("{}?secure=true", made.whole.reveal())) } else { Some(made) }
+}
+
 /// Databases among variables: whole addresses, and hosts with the settings around them.
 pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
     let mut found: Vec<(String, Address)> = vec![];
     for (name, value) in vars {
         let address = Address::read(value)
+            .or_else(|| clickhouse_at(name, value, vars))
             .or_else(|| if name.contains("ConnectionStrings") || name.contains("CONNECTION_STRING") { words(value, None) } else { None });
         // `file:` is used for much more than databases.
         if let Some(mut a) = address
@@ -819,7 +850,9 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
         let unused = lite.as_ref().is_some_and(|l| l.starts_with(front));
         // `DB_SSL_VERIFY_SERVER` is no server.
         let about_ssl = about.split('_').any(|w| ["SSL", "TLS", "VERIFY", "SSH"].contains(&w));
-        if !is_database || about_ssl || host.is_empty() || host == "null" || unused {
+        // A web address there has been read above, as a whole.
+        let read_above = host.contains("://") && Kind::from_word(&about) == Some(Kind::ClickHouse);
+        if !is_database || about_ssl || host.is_empty() || host == "null" || unused || read_above {
             continue;
         }
         let by_port = || {

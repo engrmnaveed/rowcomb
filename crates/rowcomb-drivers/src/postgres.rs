@@ -3,7 +3,7 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Driver, Edit, Object, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit, plan};
+use crate::{Driver, Edit, Next, Object, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit, plan};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -436,6 +436,38 @@ impl Postgres {
 }
 
 impl Driver for Postgres {
+    fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
+        edit::check(t, &[])?;
+        let full = format!("{}.{}", name(&t.schema), name(&t.name));
+        let into = format!("insert into {full} ({})", columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "));
+        self.client.batch_execute("begin; savepoint rowcomb").map_err(|e| said(&e))?;
+        // A number that counts up by itself can be given all the same, or rows couldn't come back with their keys.
+        let done = edit::many(
+            self,
+            (&into, "overriding system value"),
+            next,
+            &|_, v| v.as_ref().map_or("null".into(), |v| text(v)),
+            |p, sql| p.client.batch_execute(&format!("{sql}; release savepoint rowcomb; savepoint rowcomb")).map_err(|e| said(&e)),
+            |p| p.client.batch_execute("rollback to savepoint rowcomb").map_err(|e| said(&e)),
+        );
+        let done = done.and_then(|n| {
+            // Whoever counts on has to begin after the largest.
+            for c in columns {
+                let ask = format!("select pg_get_serial_sequence({}, {})", text(&full), text(c));
+                if let Some(s) = self.texts(&ask)?.1.first().and_then(|r| r[0].clone()) {
+                    let on = format!(
+                        "select setval({}, greatest((select max({}) from {full}), (select last_value from {s})))",
+                        text(&s),
+                        name(c)
+                    );
+                    self.texts(&on)?;
+                }
+            }
+            Ok(n)
+        });
+        self.client.batch_execute(if done.is_ok() { "commit" } else { "rollback" }).map_err(|e| said(&e))?;
+        done
+    }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
         let question = question.trim().trim_end_matches(';');
         let r = self.ask(&format!("explain (format json{}) {question}", if run { ", analyze" } else { "" }), MOST_LINES)?;

@@ -57,6 +57,12 @@ pub struct Server {
 }
 
 /// A secret of 32 random bytes.
+/// Answers that come bit by bit.
+enum Streams {
+    News,
+    Save(Value, Who),
+}
+
 fn secret() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("This system gives no random numbers: {e}"))?;
@@ -256,10 +262,11 @@ impl Server {
                     }
                 }
                 // This one stays open and tells the page what happens.
-                Err(()) => {
+                Err(Streams::News) => {
                     drop(busy);
                     return api::news(self, stream, r.query.get("db").map(String::as_str));
                 }
+                Err(Streams::Save(what, who)) => return api::save(&self.app, stream, &what, who),
             }
             drop(busy);
             if last {
@@ -268,8 +275,8 @@ impl Server {
         }
     }
 
-    /// Every request goes through here. The error means that the request asks for the stream of news, and may have it.
-    fn answer(self: &Arc<Server>, r: &Request) -> Result<Response, ()> {
+    /// Every request goes through here. The error means that the request asks for a stream, and may have it.
+    fn answer(self: &Arc<Server>, r: &Request) -> Result<Response, Streams> {
         let no = |why: &str| Ok(Response::text(403, why));
         // A website can point its own name at this computer, but then its name stands here. The port can be another one through a tunnel.
         let host = r.header("host");
@@ -326,7 +333,7 @@ impl Server {
         let lost = "This page has lost its secret. Run rowcomb again in your project's folder for a new link.";
         if r.path == "/api/news" && r.method == "GET" {
             // A browser can't send a header with this one.
-            return if r.query.get("page").is_some_and(|p| same(p, &page)) { Err(()) } else { no(lost) };
+            return if r.query.get("page").is_some_and(|p| same(p, &page)) { Err(Streams::News) } else { no(lost) };
         }
         if !r.path.starts_with("/api/") {
             return Ok(Response::text(404, "There is nothing here"));
@@ -338,6 +345,9 @@ impl Server {
             return no(lost);
         }
         let body: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+        if r.path == "/api/save" {
+            return Err(Streams::Save(body, who));
+        }
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api::answer(&self.app, &r.path["/api/".len()..], &body, who)));
         Ok(match done {
             Ok(Ok(json)) => Response::json(200, &json),

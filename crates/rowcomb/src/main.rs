@@ -16,7 +16,7 @@ use std::{
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
 
-This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey.
+This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey, and looks into ClickHouse.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
 Usage: rowcomb [command]
@@ -36,6 +36,9 @@ Without a command, it opens its page in your browser. In the same way:
 
   plan <database> <question>      How the database would answer it, step by step. --run really does it, and measures
 
+  save <database> <table or question> <file>
+                                  Writes every row to a file, as CSV or JSON. --where <condition>, --over writes over it
+
   checkpoint <database>           Remembers what it holds now. --large copies tables above 1 GB as well
   checkpoints <database>          Those that are there, with their names
   keep <database> <checkpoint> <name>
@@ -51,6 +54,8 @@ Only for you, in your own terminal:
   trust <database>                Accept a certificate that this computer doesn't know, after a look at it
   label <database> <label>        Say what a database is: development, staging, production or none
   change <database> [statement]   Change data, after a look at how many rows it is about
+  bring <database> <table> <file> Bring in the rows of a CSV or JSON file, all or none. --new makes the table,
+                                  --leave <column> leaves one out
   allow-rows <database> [no]      Let agents see rows of a production database
   rollback <database> [table]     Put back what changed. --since <checkpoint>
   forget <database> [checkpoint]  Delete its checkpoints, or a single one
@@ -249,6 +254,42 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
                 return Err("Give the question as one text: rowcomb plan <database> \"select …\"".into());
             };
             app().and_then(|a| a.plan(d, q, w.has("--run"), who))
+        }
+        "save" => {
+            let w = read(&["--where"], &["--over"])?;
+            let [d, what, file] = w.words.as_slice() else {
+                return Err("Say what goes where: rowcomb save <database> <table or question> <file.csv or file.json>".into());
+            };
+            app().and_then(|a| {
+                let is_table =
+                    a.structure(d, None)?.json["tables"].as_array().is_some_and(|all| all.iter().any(|t| t["name"] == what.as_str()));
+                let wish = rowcomb_app::save::Wish { filter: w.get("--where").map(String::from), ..Default::default() };
+                let what = if is_table { rowcomb_app::save::What::Table(what, wish) } else { rowcomb_app::save::What::Question(what) };
+                let watched = std::io::stderr().is_terminal();
+                let mut news = |n: u64| {
+                    if watched {
+                        eprint!("\r\x1b[K{n} rows")
+                    }
+                };
+                let done = a.save_file(d, &what, std::path::Path::new(file), w.has("--over"), who, &mut news);
+                if watched {
+                    eprint!("\r\x1b[K");
+                }
+                let done = done?;
+                let more = if done["more"] == true { ". There are more, and only a table is saved whole" } else { "" };
+                Ok(Answer { text: format!("{} rows are in {file}{more}", done["rows"]), json: done })
+            })
+        }
+        "bring" => {
+            let w = read(&["--leave"], &["--new"])?;
+            let [d, t, file] = w.words.as_slice() else {
+                return Err(
+                    "Say what goes where: rowcomb bring <database> <table> <file.csv or file.json>, with --new for a new table".into()
+                );
+            };
+            let leave: Vec<String> = w.options.iter().filter(|o| o.0 == "--leave").map(|o| o.1.clone()).collect();
+            let into = if w.has("--new") { rowcomb_app::bring::Into::New(t, None) } else { rowcomb_app::bring::Into::Table(t) };
+            app().and_then(|a| a.bring_by_hand(d, std::path::Path::new(file), &into, &leave, &mut Terminal))
         }
         "checkpoint" => {
             let w = read(&[], &["--large", "--all"])?;

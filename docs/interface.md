@@ -16,6 +16,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000. `--where` takes a condition in the database's language | Refused, unless the user allowed rows |
 | `rowcomb ask <database> "<question>"` | One question that only reads, in SQL, as in `mongosh` or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
 | `rowcomb plan <database> "<question>"` | How the database would answer it, step by step. `--run` really does it, and measures | Refused, unless the user allowed rows |
+| `rowcomb save <database> <table or question> <file>` | Writes every row to a file, as CSV or JSON, by the end of its name. `--where` takes a condition | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
 | `rowcomb checkpoints <database>` | Those that are there, with their names | Nothing: there are none |
@@ -25,7 +26,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb plugin add [agent]` | Adds the plugin to the coding agents on this computer, with their own command | The same |
 | `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
-**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
+**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb bring`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
 
 ### What every answer keeps to
 
@@ -80,7 +81,8 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **The right mouse button** on a value writes the filter for you, opens the row that a link points to, or the rows that point here. On a header it is about the column, on a row number about the row, and on what is selected about all of it
 - **Columns:** drag an edge to resize, double-click it to fit, drag a header to move the column. The menu hides a column, or holds it in place while the others scroll
 - **Selecting:** drag over cells, or over the numbers at the left for whole rows. At the bottom right stand how many, their sum and their average. **Ctrl+C** copies them for a table program, and the menu as CSV, JSON, Markdown or SQL
-- **Saving** writes every row that the filter shows to a file, up to 100,000
+- **Saving** writes every row that the filter shows to a file, however many there are, with the columns and the order of the screen
+- **Bringing in:** drop a file on a table, or choose one from the menu of a table or a database. You see its first rows, what goes where, and the statement that makes a new table. Then all of it is written, or nothing
 - **A double click** changes a cell
 
 **Everything is still there after a reload:** tabs, filters, questions, and how you have arranged the columns. Rowcomb keeps that on your computer, for each project. Of production, only the arrangement of the columns is kept, and neither tabs nor filters, which can hold somebody's name.

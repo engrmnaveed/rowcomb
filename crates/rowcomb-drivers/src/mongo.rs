@@ -11,7 +11,7 @@ mod memory;
 mod text;
 
 use crate::{
-    Do, Driver, Edit, Keep as _, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, plan, wire::Need, wire::Wire,
+    Do, Driver, Edit, Keep as _, Next, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, plan, wire::Need, wire::Wire,
 };
 use bson::{Bson, Doc, at};
 use rowcomb_reach::address::{Address, place};
@@ -999,6 +999,75 @@ fn holds(d: &Bson, find: &str) -> bool {
 }
 
 impl Driver for Mongo {
+    fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
+        if t.kind != "collection" {
+            return Err(format!("{} is a {}, and only collections can be changed", t.name, t.kind));
+        }
+        // As one step where the server can do that. Elsewhere, what was written is taken out again if a later one doesn't fit.
+        if self.set {
+            self.begin_step()?;
+        }
+        // Those that are certainly ours by now, and those of which nobody can say it.
+        let (mut n, mut ours, mut unsure) = (0u64, vec![], vec![]);
+        let done = (|| -> Result<u64> {
+            loop {
+                let mut all = vec![];
+                while all.len() < 500 {
+                    let Some(row) = next()? else { break };
+                    let mut new: Doc = vec![];
+                    for (name, v) in columns.iter().zip(&row) {
+                        if let Some(v) = v {
+                            new.push((name.clone(), text::typed(v, None).map_err(|e| edit::misfit(n + all.len() as u64 + 1, &e))?));
+                        }
+                    }
+                    if let Some(i) = new.iter().position(|p| p.0 == "_id") {
+                        new[..=i].rotate_right(1);
+                    }
+                    all.push(with_id(Bson::Doc(new)));
+                }
+                if all.is_empty() {
+                    return Ok(n);
+                }
+                let ids: Vec<Bson> = all.iter().filter_map(|d| at(d.doc()?, "_id").cloned()).collect();
+                let there = fields!("count" => t.name.as_str(), "query" => fields!("_id" => fields!("$in" => ids.clone())));
+                if at(&self.run(there).map_err(told)?, "n").and_then(Bson::number).unwrap_or(0) > 0 {
+                    return Err(format!(
+                        "Among the rows {} to {} is one whose _id is there already, so nothing was written",
+                        n + 1,
+                        n + all.len() as u64
+                    ));
+                }
+                let mut c = fields!("insert" => t.name.as_str(), "documents" => all.clone(), "ordered" => true);
+                self.exactly(&mut c, false);
+                if let Err(e) = self.write(c) {
+                    let last = n + all.len() as u64;
+                    unsure = all;
+                    return Err(format!("Among the rows {} to {last} is one that doesn't fit, so nothing was written. {}", n + 1, told(e)));
+                }
+                n += all.len() as u64;
+                ours.extend(ids);
+            }
+        })();
+        if self.step.is_some() {
+            let end = self.end_step(done.is_ok()).map_err(told);
+            return done.and_then(|n| end.map(|_| n));
+        }
+        let Err(why) = done else { return done };
+        // A document of the last ones only goes if it is exactly what was written here. Nobody else's is ever touched.
+        let mut left = 0u64;
+        for d in &unsure {
+            left += u64::from(self.swap(&t.name, d, None, true).is_err());
+        }
+        for some in ours.chunks(500) {
+            let which = fields!("q" => fields!("_id" => fields!("$in" => some.to_vec())), "limit" => 0);
+            left += if self.write(fields!("delete" => t.name.as_str(), "deletes" => vec![Bson::Doc(which)])).is_err() {
+                some.len() as u64
+            } else {
+                0
+            };
+        }
+        Err(if left == 0 { why } else { format!("{why}. But {left} documents that were written before couldn't be taken out again") })
+    }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
         let question = question.trim().trim_end_matches(';').trim_end();
         let r = self.ask(&format!("{question}.explain(\"{}\")", if run { "executionStats" } else { "queryPlanner" }), 100);
@@ -1010,6 +1079,9 @@ impl Driver for Mongo {
         let said = serde_json::Value::Object(parts.collect());
         let text = serde_json::to_string_pretty(&said).unwrap_or_default();
         Ok(plan::mongodb(&said, run, text))
+    }
+    fn as_json(&self, v: &str) -> Option<String> {
+        uncell(v).ok().map(|b| text::json(&b))
     }
     fn server(&mut self) -> Result<String> {
         let about = self.run(fields!("buildInfo" => 1)).map_err(told)?;

@@ -66,9 +66,11 @@ export const state = {
   heardUpTo: 0,
   tabs: [{ kind: "start" }] as Tab[],
   tab: 0,
-  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production" | "connect",
+  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production" | "connect" | "bring",
   overlayCursor: 0,
   overlayText: "",
+  /** A file whose rows are being brought in. */
+  bringing: null as import("./bring").Bringing | null,
   /** A database that is being added by hand. */
   adding: null as import("./connect").Adding | null,
   /** The checkpoint that gets a name, if it isn't a question. */

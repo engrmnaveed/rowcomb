@@ -386,3 +386,42 @@ pub(crate) fn mongodb(said: &Value, measured: bool, text: String) -> Plan {
     }
     Plan::new(top(said).into_iter().collect(), measured, time, text)
 }
+
+/// ClickHouse: `explain json = 1, indexes = 1`.
+pub(crate) fn clickhouse(text: &str) -> Result<Plan> {
+    fn step(v: &Value) -> Step {
+        let what = word(&v["Node Type"]).unwrap_or_default();
+        let indexes: Vec<&Value> = v["Indexes"].as_array().into_iter().flatten().collect();
+        let of = |i: &Value, n: &str| i[n].as_f64().unwrap_or(0.0);
+        // It reads parts of a table, and an index is good for leaving some out.
+        let left_out = indexes
+            .iter()
+            .any(|i| of(i, "Selected Granules") < of(i, "Initial Granules") || of(i, "Selected Parts") < of(i, "Initial Parts"));
+        let told = |i: &&Value| {
+            let name = word(&i["Name"]).map_or(String::new(), |n| format!(" {n}"));
+            let says = format!(
+                "{} of {} parts, {} of {} blocks of rows",
+                i["Selected Parts"], i["Initial Parts"], i["Selected Granules"], i["Initial Granules"]
+            );
+            (
+                format!("{}{name}", plain(&i["Type"])),
+                format!("{says}{}", word(&i["Condition"]).filter(|c| c != "true").map_or(String::new(), |c| format!(", where {c}"))),
+            )
+        };
+        Step {
+            whole: what.starts_with("ReadFrom") && what.contains("MergeTree") && !left_out,
+            on: word(&v["Description"]).filter(|_| what.starts_with("ReadFrom")),
+            more: word(&v["Description"])
+                .filter(|d| !what.starts_with("ReadFrom") && !d.is_empty())
+                .map(|d| ("For".to_string(), d))
+                .into_iter()
+                .chain(indexes.iter().map(told))
+                .collect(),
+            steps: v["Plans"].as_array().into_iter().flatten().map(step).collect(),
+            what,
+            ..Step::default()
+        }
+    }
+    let all = read(text)?;
+    Ok(Plan::new(vec![step(&all[0]["Plan"])], false, None, text.into()))
+}

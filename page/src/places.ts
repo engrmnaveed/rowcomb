@@ -2,6 +2,7 @@
 // it answers, and at last the page itself. So no place is silent, and a new part of the page has a menu before anybody has thought of one.
 import type { Change, Entry as Happened } from "./api";
 import { canAdd, hasPending, mayChange, settle } from "./edit";
+import { chooseFile } from "./bring";
 import { openConnect } from "./connect";
 import { back, grid, show } from "./keys";
 import { openItem, showDatabase } from "./left";
@@ -135,6 +136,7 @@ export function spaceMenu(t: TableTab | null, g: GridState, s: Source): Entry[] 
     hasPending() && act("Write What You Changed", { name: "Look and write…", icon: "save", strong: true }),
     hasPending() && act("Drop What Isn't Written", { name: "Drop what isn't written" }),
     t && canAdd() && act("Add a Row", { name: "Add a row…", icon: "plus" }),
+    t && canAdd() && db(t.db)?.kind !== "redis" && { name: "Bring in a file…", icon: "save", run: () => chooseFile(t.db, t.table) },
     "-",
     t && act("Filter Rows", { name: db(t.db)?.kind === "redis" ? "Filter the keys…" : "Filter the rows…", icon: "filter" }),
     t && !!(g.filter || g.find) && { name: "Show all rows again", key: "Esc", run: () => void apply(t, { filter: "", find: "" }) },

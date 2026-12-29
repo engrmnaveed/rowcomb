@@ -5,7 +5,7 @@
 mod memory;
 mod protocol;
 
-use crate::{Column, Driver, Edit, Link, Object, Plan, Result, Rights, Rows, Run, Table, Way, Window, edit, plan};
+use crate::{Column, Driver, Edit, Link, Next, Object, Plan, Result, Rights, Rows, Run, Table, Way, Window, edit, plan};
 use protocol::{Cell, Line, Told};
 use rowcomb_reach::address::Address;
 use std::time::Duration;
@@ -496,6 +496,29 @@ impl Mysql {
 }
 
 impl Driver for Mysql {
+    fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
+        edit::check(t, &[])?;
+        if self.without_steps()?.contains(&t.name) {
+            return Err(format!(
+                "{} is an old kind of table, which writes every row at once. So nothing could be taken back if a row didn't fit",
+                t.name
+            ));
+        }
+        let kinds: Vec<&str> = columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("", |x| x.kind.as_str())).collect();
+        let into = format!("insert into {} ({})", self.full(&t.name), columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "));
+        self.run("start transaction")?;
+        let done = edit::many(
+            self,
+            (&into, ""),
+            next,
+            &|i, v| v.as_ref().map_or("null".into(), |v| String::from_utf8_lossy(&literal(v.as_bytes(), kinds[i])).into_owned()),
+            |m, sql| m.line.ask_bytes(sql.as_bytes()).map(drop),
+            // A statement that failed has written nothing by itself.
+            |_| Ok(()),
+        );
+        self.run(if done.is_ok() { "commit" } else { "rollback" })?;
+        done
+    }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
         let how = match (self.maria, run) {
             (true, true) => "analyze format=json",
