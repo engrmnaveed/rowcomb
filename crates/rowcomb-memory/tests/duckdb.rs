@@ -311,6 +311,12 @@ fn with_duckdb_odd_things_come_back() {
         create sequence few maxvalue 3;
         create sequence down increment by -2 minvalue 1 maxvalue 5 start 5;
         select nextval('few'), nextval('few'), nextval('few'), nextval('down'), nextval('down'), nextval('down');
+        create sequence last start 9223372036854775806;
+        select nextval('last'), nextval('last');
+        create table "r" ("r" integer primary key, "t" varchar, "g" integer);
+        insert into "r" select i, 'x', i from range(50) x(i);
+        create table up (place integer primary key, "rowid" integer references up (place), "r" varchar, c1 varchar);
+        insert into up values (3, null, 'a', 'b'); insert into up values (2, 3, 'a', 'c'); insert into up values (1, 2, 'a', 'd');
         create sequence half increment by 5 maxvalue 9;
         select nextval('half');
         select nextval('half');
@@ -319,10 +325,20 @@ lines';"#;
     duck(&o.file, odd).unwrap();
     let before = truth(&o.file);
     o.take();
-    duck(&o.file, "drop view \"A sum\"; drop view \"by name\"; drop view \"Able\"; drop view \"Zed\"; drop table \"trees (old)\"; drop sequence few; drop sequence down; drop sequence half;")
+    duck(&o.file, "drop view \"A sum\"; drop view \"by name\"; drop view \"Able\"; drop view \"Zed\"; drop table \"trees (old)\"; drop sequence few; drop sequence down; drop sequence half; drop sequence last; drop table up;")
         .unwrap();
     o.back(&What::Everything).unwrap();
     assert_eq!(truth(&o.file), before);
+    // Rows of a table whose columns are called as Rowcomb calls its own things.
+    let change =
+        "update \"r\" set t = 'y', g = 5 where r between 3 and 9; delete from \"r\" where r > 45; insert into \"r\" values (99, 'new', 1);
+        update up set c1 = 'z' where place = 1;";
+    for what in [What::Everything, What::Table("r".into())] {
+        duck(&o.file, change).unwrap();
+        o.back(&what).unwrap();
+        duck(&o.file, "update up set c1 = 'd' where place = 1;").unwrap();
+        assert_eq!(truth(&o.file), before, "{what:?}");
+    }
     assert!(duck(&o.file, "select nextval('few');").is_err() && duck(&o.file, "select nextval('down');").is_err());
     // As if somebody had made all of it again in another order.
     fs::remove_file(&o.file).unwrap();

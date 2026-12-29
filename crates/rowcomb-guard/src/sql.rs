@@ -140,6 +140,13 @@ fn one(s: &Statement, deep: usize) -> Option<String> {
         if found.is_some() {
             return found;
         }
+        // `postgres_execute('p', 'drop ' || 'table trees')`: a text that is put together there isn't seen here.
+        let sent = w.iter().position(|x| ["POSTGRES_EXECUTE", "POSTGRES_QUERY", "MYSQL_EXECUTE", "MYSQL_QUERY"].contains(x));
+        if let Some(i) = sent
+            && !matches!(w[i + 1..], ["'…'", "'…'"] | ["'…'", "'…'", "USE_TRANSACTION" | "PARAMS", ..])
+        {
+            return Some("run something that can't be seen here".into());
+        }
     }
     // Only what is asked for or explained isn't done.
     if ["SELECT", "SHOW", "COMMENT", "GRANT", "REVOKE", "DESCRIBE"].contains(&first) || first == "EXPLAIN" && !w.contains(&"ANALYZE") {
@@ -234,9 +241,26 @@ pub enum Brought {
 fn behind<'a>(s: &'a Statement, n: &str) -> Option<&'a str> {
     s.words.iter().position(|x| x == n).map(|i| s.words.get(i + 1).map_or("", String::as_str))
 }
-/// Whether it brings something in only to read there. `READ_ONLY` alone means yes.
+/// Whether it brings something in only to read there: `(TYPE postgres, READ_ONLY)`. Whatever else stands in the brackets could change that, so
+/// only what is known here counts.
 fn only_reads(s: &Statement) -> bool {
-    s.words[0] == "ATTACH" && behind(s, "READ_ONLY").is_some_and(|v| !["FALSE", "OFF", "NO", "0", "=", "'…'"].contains(&v))
+    if s.words[0] != "ATTACH" {
+        return false;
+    }
+    let mut options = s.words.iter().zip(&s.deep).filter(|(_, d)| **d > 0).map(|(w, _)| w.as_str()).peekable();
+    let mut only = false;
+    while let Some(w) = options.next() {
+        match w {
+            "READ_ONLY" => {
+                only = true;
+                options.next_if(|v| ["TRUE", "ON", "YES", "1"].contains(v));
+            }
+            "TYPE" if options.next_if(|v| ["POSTGRES", "MYSQL", "SQLITE", "DUCKDB", "'…'"].contains(v)).is_some() => {}
+            "SCHEMA" if options.next_if_eq(&"'…'").is_some() => {}
+            _ => return false,
+        }
+    }
+    only
 }
 
 /// A text without the names of what it brings in only to read there. Fetching rows from somewhere is no danger to that place.
@@ -263,8 +287,12 @@ pub fn brings_in(text: &str) -> Vec<Brought> {
             _ => Brought::Unseen,
         })
     };
-    // `.open other.db`, a command of their own programs.
-    let opened = text.lines().filter_map(|l| l.trim().strip_prefix(".open ")).filter_map(|l| l.split_whitespace().last());
+    // `.open other.db`, a command of their own programs. They take the beginning of the word as well.
+    let opened = text.lines().filter_map(|l| {
+        let mut words = l.trim().strip_prefix('.')?.split_whitespace();
+        let is = words.next().is_some_and(|w| "open".starts_with(w));
+        words.next_back().filter(|_| is)
+    });
     let opened = opened.map(|f| Brought::Named(f.trim_matches(['\'', '"']).to_string(), None));
     statements(text, false).iter().filter_map(one).chain(opened).collect()
 }
@@ -430,6 +458,8 @@ mod tests {
             "create or replace table harvests (id int)",
             "call postgres_execute('p', 'drop table harvests')",
             "from postgres_query('p', 'truncate harvests')",
+            "call postgres_execute('p', 'drop ' || 'table harvests')",
+            "call postgres_execute('p', concat('drop ', 'table harvests'))",
         ] {
             assert!(destroys(text).is_some(), "{text}");
         }
@@ -493,13 +523,29 @@ mod tests {
         );
         assert_eq!(brings_in("attach 'a.db' as a (read_only false)"), named("a.db", None));
         assert_eq!(brings_in(".open 'b.db'\nselect 1"), named("b.db", None));
+        assert_eq!(brings_in(".op --new b.db"), named("b.db", None));
+        for text in [
+            "attach 'a.db' as read_only (type sqlite)",
+            "attach 'a.db' as a (read_only f)",
+            "attach 'a.db' as a (read_only not true)",
+            "attach 'a.db' as a (read_only 'false')",
+            "attach 'a.db' as a (type sqlite, schema read_only)",
+            "attach 'a.db' as a (read_only, read_write)",
+            "attach 'a.db' as a (type read_only)",
+        ] {
+            assert_eq!(brings_in(text).len(), 1, "{text}");
+        }
         for text in ["attach getenv('X') as p", "attach '' as p (type postgres, secret s)", "attach 'a' || 'b'"] {
             let all = brings_in(text);
             assert!(all == [Brought::Unseen] || text.contains("||"), "{text}: {all:?}");
         }
-        for text in
-            ["attach 'postgres://x/y' as p (type postgres, read_only)", "attach 'a' (read_only true)", "select 'attach'", "detach a"]
-        {
+        for text in [
+            "attach 'postgres://x/y' as p (type postgres, read_only)",
+            "attach 'a' (read_only true)",
+            "attach 'a' as a (schema 'b', type mysql, read_only)",
+            "select 'attach'",
+            "detach a",
+        ] {
             assert_eq!(brings_in(text), vec![], "{text}");
         }
     }

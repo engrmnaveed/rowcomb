@@ -70,9 +70,10 @@ pub enum Landing {
     Unknown(String),
 }
 
-/// The folder where Rowcomb keeps what the user has said. Agents have no business there.
+/// The folders where Rowcomb keeps what the user has said, and its checkpoints and add-ons. Agents have no business there.
 pub struct Own {
     pub settings: PathBuf,
+    pub state: PathBuf,
 }
 
 /// Judges a command that an agent wants to run in `dir`. `look` finds the databases of the project that a folder belongs to. That only

@@ -32,7 +32,8 @@ async function use(browser, width) {
     }
   };
   const see = (what) => until(what, async () => (await text()).includes(what)), dialog = page.locator(".dialog");
-  const left = async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); };
+  /** Where there is little room, the list closes by itself once something was chosen. So it counts only if it is still there a moment later. */
+  const left = () => until("the list at the left", async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); await sleep(150); return page.locator(".tool").count(); });
   const line = (name) => page.locator("[role=treeitem] .name", { hasText: new RegExp(`^${name.replace(".", "\\.")}$`) }).first();
   const menu = (name) => page.locator(".menu [role^=menuitem]").filter({ has: page.locator(".what", { hasText: name }) });
   const choose = async (...names) => { for (const n of names.slice(0, -1)) await menu(n).hover(); await menu(names.at(-1)).click(); };
@@ -85,9 +86,9 @@ async function use(browser, width) {
   assert.ok(shape("trees").includes("metres"), "nothing runs without a yes");
   // What the database refuses is told, and the form stays.
   await page.getByRole("button", { name: "Add a column…" }).click();
-  await field("Name of the column").fill("kind"); await field("Type of the column").fill("text"); await page.keyboard.press("Enter");
-  // While the types are offered below the field, Safari takes the first Enter for that list.
-  if (process.env.BROWSER === "webkit") await page.keyboard.press("Enter");
+  await field("Name of the column").fill("kind"); await field("Type of the column").fill("text");
+  // While the types are offered below the field, Safari's engine keeps Enter for that list. The button works everywhere.
+  if (process.env.BROWSER === "webkit") await dialog.getByRole("button", { name: "Run it" }).click(); else await page.keyboard.press("Enter");
   await see("duplicate column name"); assert.equal(await dialog.count(), 1); await page.keyboard.press("Escape"); await gone();
 
   // A new table, with a key and more columns.

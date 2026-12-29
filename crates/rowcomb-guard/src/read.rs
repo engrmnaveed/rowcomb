@@ -129,8 +129,8 @@ const MOST_DEEP: usize = 6;
 const MOST_BYTES: u64 = 2 << 20;
 
 pub fn hits(command: &str, dir: &Path, own: &Own, outside: &Vars) -> Found {
-    let settings = plain_text(&plain_path(&own.settings));
-    let mut w = Walk { found: Found::default(), own, settings, outside, names_us: false };
+    let kept = [&own.settings, &own.state].map(|f| plain_text(&plain_path(f)));
+    let mut w = Walk { found: Found::default(), own, kept, outside, names_us: false };
     let mut around = Around { dir: dir.to_path_buf(), ..Around::default() };
     w.run(split(command), None, &mut around, 0);
     w.found
@@ -141,8 +141,8 @@ struct Walk<'a> {
     /// A command before this one was about Rowcomb, as in `curl …/rowcomb | sh`.
     names_us: bool,
     own: &'a Own,
-    /// The folder with the user's settings in its real spelling. Asking the disk for it once is enough.
-    settings: String,
+    /// The folders that are Rowcomb's own in their real spelling. Asking the disk for it once is enough.
+    kept: [String; 2],
     /// What the shell has set where the command will run.
     outside: &'a Vars,
 }
@@ -1553,31 +1553,35 @@ impl Walk<'_> {
         }
         // Reading them is harmless, and `rowcomb list` shows what they say.
         let looks = c.words.first().is_some_and(|w| {
-            ["ls", "cat", "less", "head", "tail", "stat", "file", "test", "[", "echo", "cd", "wc", "grep", "rg"]
+            ["ls", "cat", "less", "head", "tail", "stat", "file", "test", "[", "echo", "cd", "wc", "grep", "rg", "du"]
                 .contains(&plain_name(w).as_str())
         });
         // Asking the disk about every word of a long script would take too long. Most of them are no path.
         let here = plain_text(&around.dir);
-        let close = self.settings.starts_with(&here) || plain_text(&self.own.settings).starts_with(&here);
+        let folders = [&self.own.settings, &self.own.state];
+        let close = self.kept.iter().any(|f| f.starts_with(&here)) || folders.iter().any(|f| plain_text(f).starts_with(&here));
         let near = |w: &str| {
             if !close && !w.contains(['/', '\\', '~', '$']) {
                 return false;
             }
             let path = self.path(w.split_once('=').map_or(w, |p| p.1), around);
-            is_inside_of(&path, &self.settings)
+            self.kept.iter().any(|f| is_inside_of(&path, f))
                 || path.components().count() > 1
-                    && self.own.settings.starts_with(&path)
+                    && folders.iter().any(|f| f.starts_with(&path))
                     && c.words.first().is_some_and(|p| ["rm", "mv", "shred"].contains(&plain_name(p).as_str()))
         };
         let written = c.output_files.iter().any(|w| near(w));
         // A program can bring the path in its own text, as `python -c` does.
-        let settings = plain_text(&self.own.settings);
+        let [settings, state] = folders.map(|f| plain_text(f));
         let names = |w: &str| {
             let w = plain_text(Path::new(w));
-            ["rowcomb/labels.json", "rowcomb/connections.json", "rowcomb/addons/", settings.as_str()].iter().any(|n| w.contains(n))
+            ["rowcomb/labels.json", "rowcomb/connections.json", "rowcomb/addons", settings.as_str(), state.as_str()]
+                .iter()
+                .any(|n| w.contains(n))
         };
         if written || !looks && c.words.iter().skip(1).any(|w| near(w) || names(w)) {
-            self.found.own = Some("this command works on a folder where Rowcomb keeps what the user has said, or its add-ons.".into());
+            self.found.own =
+                Some("this command works on a folder where Rowcomb keeps what the user has said, its checkpoints or its add-ons.".into());
         }
     }
 }

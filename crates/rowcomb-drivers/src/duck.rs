@@ -82,10 +82,12 @@ enum Use {
     Write,
     /// A statement that somebody else has written.
     Statement,
+    /// The same, only to see what it would do. The system lets it write to no file at all, whatever stands in it.
+    Trial,
 }
 impl Use {
     fn writes(self) -> bool {
-        matches!(self, Use::Write | Use::Statement)
+        matches!(self, Use::Write | Use::Statement | Use::Trial)
     }
     /// DuckDB lets a statement read and write in the folder for what doesn't fit into the memory. So there is none for the words of others.
     fn has_folder(self) -> bool {
@@ -104,6 +106,8 @@ struct Line {
     input: Option<ChildStdin>,
     /// Its answer, in pieces of whole lines.
     out: Receiver<Vec<u8>>,
+    /// What has come already and belongs to the next answer.
+    left: Vec<u8>,
     errors: Option<JoinHandle<String>>,
     /// Stands behind every answer. Nobody can know it before.
     mark: String,
@@ -111,7 +115,7 @@ struct Line {
 }
 #[derive(Deserialize)]
 struct One<'a> {
-    #[serde(borrow)]
+    #[serde(borrow, rename = "rowcomb's row")]
     r: Vec<Option<Cow<'a, str>>>,
 }
 
@@ -121,7 +125,13 @@ type Values<'a> = &'a mut dyn FnMut(&[Option<Cow<str>>]) -> Result<()>;
 impl Line {
     fn start(program: &Path, file: &Path, what: Use) -> Result<Line> {
         let writing = what.writes();
-        let mut c = Command::new(program);
+        let mut c = if cfg!(unix) && what == Use::Trial {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "ulimit -f 0 && exec \"$0\" \"$@\""]).arg(program);
+            c
+        } else {
+            Command::new(program)
+        };
         c.args(["-no-init", "-batch", "-no-agent", "-bail", "-jsonlines"]);
         // A file that is gone counts as empty, and nothing is made by looking. What is only in the memory can't be opened for reading alone.
         let there = file.is_file();
@@ -165,9 +175,12 @@ impl Line {
             String::from_utf8_lossy(&all).into_owned()
         });
         let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
-        let aside = program.parent().filter(|_| what.has_folder()).map(|p| p.join(format!("aside-{random:x}")));
+        let aside = program.parent().filter(|_| what.has_folder()).map(|p| {
+            drop_left_behind(p);
+            p.join(format!("aside-{random:x}"))
+        });
         let (mark, file) = (format!("rowcomb {random:x}"), file.to_path_buf());
-        let mut line = Line { what, aside, watch, child, input, out, errors: Some(errors), mark, file };
+        let mut line = Line { what, aside, watch, child, input, out, left: vec![], errors: Some(errors), mark, file };
         // Behind the safe mode, nothing of this can be changed any more, and it can't be left. So it comes last, and before any other word.
         let folder = line.aside.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let mut first = format!("set temp_directory={};\n", text(&folder));
@@ -196,20 +209,36 @@ impl Line {
     /// Runs one statement, and hands over its answer line by line. The first thing that goes wrong ends the program, and with it everything
     /// that wasn't final.
     fn each(&mut self, sql: &str, patience: Duration, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        self.say(sql)?;
+        self.hear(patience, take)
+    }
+    fn say(&mut self, sql: &str) -> Result<()> {
+        self.tell(&format!("{sql}\n;\n.print {}", self.mark))
+    }
+    /// The answer to what was said first and not heard yet. Several can come in one piece, so what is left of it waits for the next call.
+    fn hear(&mut self, patience: Duration, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
         let end = Instant::now() + patience;
-        self.tell(&format!("{sql}\n;\n.print {}", self.mark))?;
         loop {
-            let piece = match self.out.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(piece) => piece,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.stop();
-                    return Err("It took too long and was stopped".into());
-                }
-                Err(RecvTimeoutError::Disconnected) => return Err(self.why()),
-            };
-            for line in piece.split(|b| *b == b'\n') {
+            let mut piece = std::mem::take(&mut self.left);
+            if piece.is_empty() {
+                piece = match self.out.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok(piece) => piece,
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.stop();
+                        return Err("It took too long and was stopped".into());
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return Err(self.why()),
+                };
+            }
+            let mut read = 0;
+            for whole in piece.split_inclusive(|b| *b == b'\n') {
+                read += whole.len();
+                let line = whole.strip_suffix(b"\n").unwrap_or(whole);
                 match line.strip_suffix(b"\r").unwrap_or(line) {
-                    line if line == self.mark.as_bytes() => return Ok(()),
+                    line if line == self.mark.as_bytes() => {
+                        self.left = piece.split_off(read);
+                        return Ok(());
+                    }
                     // It ends some answers with an empty one, which is no row.
                     [] => {}
                     line => take(line).inspect_err(|_| self.stop())?,
@@ -227,6 +256,9 @@ impl Line {
     fn all_within(&mut self, sql: &str, patience: Duration) -> Result<Vec<Value>> {
         let mut all = vec![];
         self.each(sql, patience, &mut |line| {
+            if !is_row(line) {
+                return Ok(());
+            }
             all.push(serde_json::from_slice(line).map_err(|e| format!("DuckDB's answer can't be read: {e}"))?);
             Ok(())
         })?;
@@ -239,6 +271,9 @@ impl Line {
     /// The same without a copy of each value, for whole tables.
     fn values(&mut self, sql: &str, patience: Duration, take: Values) -> Result<()> {
         self.each(sql, patience, &mut |line| {
+            if !is_row(line) {
+                return Ok(());
+            }
             let one: One = serde_json::from_slice(line).map_err(|e| format!("DuckDB's answer can't be read: {e}"))?;
             take(&one.r)
         })
@@ -247,7 +282,13 @@ impl Line {
     fn why(&mut self) -> String {
         self.input = None;
         self.unwatch();
-        let _ = self.child.wait();
+        let ended = self.child.wait();
+        #[cfg(unix)]
+        if ended.is_ok_and(|s| std::os::unix::process::ExitStatusExt::signal(&s) == Some(SIGXFSZ)) {
+            return NOT_ALLOWED.into();
+        }
+        #[cfg(not(unix))]
+        drop(ended);
         let all = self.errors.take().and_then(|e| e.join().ok()).unwrap_or_default();
         let file = self.file.file_name().unwrap_or_default().to_string_lossy();
         said(&all, &file)
@@ -289,6 +330,14 @@ impl Drop for Line {
     }
 }
 
+/// Folders of programs that were stopped in the middle. They hold rows, so they don't stay.
+fn drop_left_behind(beside: &Path) {
+    for f in fs::read_dir(beside).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("aside-")) {
+        if f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400) {
+            let _ = fs::remove_dir_all(f.path());
+        }
+    }
+}
 /// Rowcomb can be stopped in the middle, for example by an agent whose patience has ended. A long question would go on without it, and nobody else
 /// could write to the file. So a shell waits for the end of a pipe that only Rowcomb holds, and then ends DuckDB's program. Windows has no
 /// such shell. There, a question goes on until it has its answer.
@@ -300,6 +349,16 @@ fn watch(child: &Child) -> Option<Child> {
     c.args(["-c", "read x; kill -9 \"$0\"", &child.id().to_string()]).env_clear();
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
 }
+/// What a program ends with that has tried to write a file longer than it may, on Linux as on macOS.
+#[cfg(unix)]
+const SIGXFSZ: i32 = 25;
+const NOT_ALLOWED: &str = "DuckDB has tried to write to the file, and here it may not";
+/// Rows are objects of JSON, one in each line. Between them can stand warnings, and how many rows a statement has changed.
+fn is_row(line: &[u8]) -> bool {
+    line.first() == Some(&b'{')
+}
+/// The name under which a row comes as one list. It has to be none that a column has, because `order by` would take the list for that column.
+const ROW: &str = "\"rowcomb's row\"";
 /// How many a question gets. An answer hardly comes later than with all of them, and the computer stays usable meanwhile.
 const THREADS: u64 = 4;
 const TAKEN: &str = "and DuckDB lets nobody else in meanwhile";
@@ -672,6 +731,10 @@ impl Duck {
         let patience = self.patience;
         let c = self.anew(what)?;
         if let Some(own) = w.condition() {
+            // The look before would see it, and the question itself wouldn't.
+            if own.contains("\r\n") {
+                return Err("The end of a line of Windows would get lost on its way to DuckDB. Write the condition in one line".into());
+            }
             let one = format!("select 1 from {} where (\n{own}\n) limit 0", full(&t.schema, &t.name));
             c.each(&format!("select 1 from {}", asked(&one)), patience, &mut |_| Ok(()))?;
         }
@@ -684,7 +747,7 @@ impl Duck {
         }
         let wanted = Self::wanted(t, w);
         let wanted = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
-        format!("select [{}] as r from {}{wanted}", columns.join(", "), full(&t.schema, &t.name))
+        format!("select [{}] as {ROW} from {}{wanted}", columns.join(", "), full(&t.schema, &t.name))
     }
     fn sorted(t: &Table, w: &Window) -> Result<Option<String>> {
         let Some((column, falling)) = &w.sort else { return Ok(None) };
@@ -701,7 +764,7 @@ impl Driver for Duck {
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
         let wanted = Self::wanted(t, w);
         let wanted = if wanted.is_empty() { String::new() } else { format!(" where {}", wanted.join(" and ")) };
-        let (sql, patience) = (format!("select [count(*)::varchar] as r from {}{wanted}", full(&t.schema, &t.name)), self.patience);
+        let (sql, patience) = (format!("select [count(*)::varchar] as {ROW} from {}{wanted}", full(&t.schema, &t.name)), self.patience);
         let mut n = 0;
         self.checked(t, w, Use::Question)?.rows(&sql, patience, &mut |r| {
             n = r.first().cloned().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -791,7 +854,7 @@ impl Driver for Duck {
         };
         let names: Vec<String> = (0..about.len()).map(|i| format!("c{i}")).collect();
         let texts = names.iter().map(|n| format!("{n}::varchar")).collect::<Vec<_>>().join(", ");
-        let sql = format!("select [{texts}] as r from {from} as q({}) limit {}", names.join(", "), limit + 1);
+        let sql = format!("select [{texts}] as {ROW} from {from} as q({}) limit {}", names.join(", "), limit + 1);
         let mut rows = vec![];
         self.now_for(Use::Question)?.rows(&sql, patience, &mut |r| {
             rows.push(r);
@@ -866,34 +929,54 @@ impl Driver for Duck {
 
     fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>> {
         let one = edit::only_one(statement)?;
-        let mut c = self.open_to_change(Use::Statement)?;
-        let mut n = 0;
-        // Which transaction this is. Between the answers stand lines about changes, which aren't meant here.
-        let which = |c: &mut Line| {
-            let mut one = vec![];
-            c.each("select txid_current() t", HOURS, &mut |l| {
-                one.extend(l.starts_with(b"{").then(|| l.to_vec()));
-                Ok(())
-            })?;
-            Ok::<_, String>(one)
+        let trial = how == Run::Try;
+        let mut c = match self.open_to_change(if trial { Use::Trial } else { Use::Statement }) {
+            // Its last changes stand in a file beside it, and DuckDB wants to take them in first.
+            Err(why) if why == NOT_ALLOWED => return Ok(None),
+            c => c?,
         };
-        let begun = which(&mut c)?;
-        c.run(".changes on\nselect 1")?;
-        c.each(one, HOURS, &mut |line| {
+        let which = "select txid_current() t";
+        let begun = c.all(which)?;
+        c.say(".changes on\nselect 1")?;
+        c.say(one)?;
+        c.say(which)?;
+        if trial {
+            c.say("rollback")?;
+            // If something in it isn't closed after all, nothing more comes that it could wait for.
+            c.input = None;
+        }
+        c.hear(HOURS, &mut |_| Ok(()))?;
+        let (mut n, mut returned) = (0, 0);
+        let done = c.hear(HOURS, &mut |line| {
+            returned += u64::from(is_row(line));
             // `changes: 5   total_changes: 6`
             let line = String::from_utf8_lossy(line);
             if let Some(all) = line.split_once("total_changes:").filter(|_| line.starts_with("changes:")) {
                 n = all.1.trim().parse().unwrap_or(n);
             }
             Ok(())
+        });
+        match done {
+            // So many rows would have to go into the file before anything is final. That can't be tried without doing it.
+            Err(why) if why == NOT_ALLOWED => return Ok(None),
+            done => done?,
+        }
+        // With `returning`, DuckDB's program counts nothing itself. Then each row that comes back is one that was changed.
+        if n == 0 && one.to_lowercase().contains("returning") {
+            n = returned;
+        }
+        // If it wasn't one statement after all, it could have made something final. In a trial the system doesn't let it, and otherwise somebody
+        // wants it. It still isn't passed over in silence.
+        let mut now = vec![];
+        c.hear(HOURS, &mut |l| {
+            now.extend(is_row(l).then(|| serde_json::from_slice::<Value>(l).unwrap_or_default()));
+            Ok(())
         })?;
-        // If it wasn't one statement after all, it could have made something final. That can't happen as far as anybody knows, so it isn't passed
-        // over in silence.
-        if which(&mut c)? != begun {
+        if now != begun {
             return Err("This statement has ended its own transaction, so something may have been written. Look at what changed".into());
         }
         match how {
-            Run::Try => c.run("rollback")?,
+            Run::Try => c.hear(HOURS, &mut |_| Ok(()))?,
             Run::Write(Some(seen)) if seen != n => return Err(edit::other_number(seen, n)),
             Run::Write(_) => {
                 c.run("commit")?;

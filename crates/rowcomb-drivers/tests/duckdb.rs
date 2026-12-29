@@ -273,6 +273,36 @@ fn with_duckdb_changes_are_all_or_nothing() {
     assert_eq!(o.is("select count(*) from notes;"), notes);
     assert_eq!(o.is("select count(*) from trees;"), "500");
 
+    // The system keeps a trial from writing, also where it would have to before the end. Then nobody can say how many rows it is about.
+    let many = "insert into notes select 'x', 1, 2 from range(3000000)";
+    let before = everything_in(o.0.path());
+    assert_eq!(db.run_one(many, Run::Try).unwrap(), if cfg!(unix) { None } else { Some(3_000_000) });
+    assert!(everything_in(o.0.path()) == before, "a trial leaves nothing behind");
+    assert_eq!(db.run_one("update trees set kind = 'x' returning *", Run::Try).unwrap(), Some(500));
+    assert_eq!(db.run_one("insert into notes values ('a',\n.5, 1)", Run::Try).unwrap(), Some(1));
+    assert_eq!(db.ask("show notes", 5).unwrap().rows.len(), 3);
+
+    // A column can be called as anything that Rowcomb needs a name for.
+    db.let_go();
+    duck(&o.file(), "create table odd (r integer primary key, place integer, rowid integer, t integer, g integer); insert into odd select i, 200 - i, i, i, i from range(1, 121) x(i);")
+        .unwrap();
+    let all = db.tables().unwrap();
+    let odd = of(&all, "odd");
+    let (mut seen, mut after) = (vec![], vec![]);
+    loop {
+        let r = db.rows(odd, &Window { after, limit: 7, ..Window::default() }).unwrap();
+        seen.extend(r.rows.iter().map(|r| r[0].clone().unwrap()));
+        after = vec![seen.last().unwrap().clone()];
+        if !r.more {
+            break;
+        }
+    }
+    assert_eq!(seen, (1..121).map(|i| i.to_string()).collect::<Vec<_>>());
+    for (column, first) in [("r", "120"), ("place", "1"), ("rowid", "120"), ("t", "120"), ("g", "120")] {
+        let w = Window { sort: Some((column.into(), true)), limit: 1, ..Window::default() };
+        assert_eq!(db.rows(odd, &w).unwrap().rows[0][0].as_deref(), Some(first), "{column}");
+    }
+
     // Every character arrives, also those at which its program would stop reading.
     for odd in ["a\r\nb\rc\nd", "a\0b\0", "\0", "\r\n", "\\\r\n'", "e'\\", ".quit\n.quit", "\u{1a}\u{4}x", ";\n.print x"] {
         db.change(trees, &[edit(Do::Set, &["7"], &[], &[("kind", some(odd))])]).unwrap();

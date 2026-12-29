@@ -34,7 +34,8 @@ async function use(browser, width) {
     }
   };
   const see = (what) => until(what, async () => (await text()).includes(what)), dialog = page.locator(".dialog");
-  const left = async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); };
+  /** Where there is little room, the list closes by itself once something was chosen. So it counts only if it is still there a moment later. */
+  const left = () => until("the list at the left", async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); await sleep(150); return page.locator(".tool").count(); });
   const line = (name) => page.locator("[role=treeitem] .name", { hasText: new RegExp(`^${name.replace(".", "\\.")}$`) }).first();
   const menu = (name) => page.locator(".menu [role^=menuitem]").filter({ has: page.locator(".what", { hasText: name }) });
   const choose = async (...names) => { for (const n of names.slice(0, -1)) await menu(n).hover(); await menu(names.at(-1)).click(); };

@@ -33,7 +33,8 @@ async function use(browser, width) {
     }
   };
   const see = (what) => until(what, async () => (await text()).includes(what)), dialog = page.locator(".dialog");
-  const left = async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); };
+  /** Where there is little room, the list closes by itself once something was chosen. So it counts only if it is still there a moment later. */
+  const left = () => until("the list at the left", async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); await sleep(150); return page.locator(".tool").count(); });
   const line = (name) => page.locator("[role=treeitem] .name", { hasText: new RegExp(`^${name.replace(".", "\\.")}$`) }).first();
   const choose = (what) => page.locator(".menu .what", { hasText: what }).first().click();
   const pick = async (open, path) => { const [c] = await Promise.all([page.waitForEvent("filechooser"), open()]); await c.setFiles(path); };

@@ -49,81 +49,99 @@ pub(crate) fn is_about_rows(statement: &str) -> bool {
     ["insert", "update", "delete", "replace", "merge", "with"].contains(&first.as_str())
 }
 
-/// The statement without its end, if it is one and no more. This is for a program that would take several, one after the other, and run each
-/// of them at once: then one could make final what is only tried. When in doubt, it says no.
+/// The statement without its end, if it is one and no more. This is for DuckDB's own program, which would take several, one after the other.
+///
+/// Where a text ends depends on small things, such as `e'\'`, `$tag$` and spaces that aren't usual ones, and DuckDB's own function for it
+/// gets some of them wrong. So this doesn't try to know them: without a `\` and a `$`, quotes have only one reading, and with one of them no `;`
+/// may stand before the end. It says no too often rather than too seldom. That a trial writes nothing is enforced by the system besides.
 pub(crate) fn only_one(text: &str) -> Result<&str, String> {
     let text = text.trim();
     if text.contains('\0') {
         return Err("There is a NUL in it, and DuckDB's own program reads nothing behind one".into());
     }
-    if text.lines().any(|l| l.trim_start().starts_with('.')) {
-        return Err("A line that begins with a dot is a command for DuckDB's own program, and not a statement".into());
-    }
-    let several = || Err("Only one statement at a time".to_string());
-    let unsure = || {
-        Err("It isn't certain where this statement ends, because a ; stands in it together with a \\ or a $. Write it without one of them"
-            .to_string())
+    let marks = text.contains(['\\', '$']);
+    let odd = |c: char| {
+        !c.is_ascii() && c.is_whitespace() || ('\u{200b}'..='\u{200f}').contains(&c) || ['\u{180e}', '\u{2060}', '\u{feff}'].contains(&c)
     };
+    if marks && text.contains(odd) {
+        return Err("There is a space in it that isn't a usual one, together with a \\ or a $. Write a usual one instead".into());
+    }
     let open = || Err("Something in it was opened and isn't closed: a quote or a comment".to_string());
-    // Whether something can begin here that needs a sign of its own in front of it, and not the end of a name.
-    let apart = |i: usize| !text[..i].ends_with(|c: char| c.is_alphanumeric() || ['_', '$'].contains(&c) || !c.is_ascii());
+    // Whether anything but comments has come yet, and whether this line has.
+    let (mut begun, mut fresh) = (false, true);
     let mut i = 0;
+    let mut end = text.len();
     while let Some(c) = text[i..].chars().next() {
         let rest = &text[i..];
-        i += match c {
-            '-' if rest.starts_with("--") => rest.find(['\n', '\r']).unwrap_or(rest.len()),
+        let mut comment = false;
+        let long = match c {
+            '-' if rest.starts_with("--") => {
+                comment = true;
+                rest.find(['\n', '\r']).unwrap_or(rest.len())
+            }
             '/' if rest.starts_with("/*") => match rest[2..].find("*/") {
                 // A comment inside of a comment ends somewhere else for some.
-                Some(e) if !rest[2..2 + e].contains("/*") => e + 4,
+                Some(e) if !rest[2..2 + e].contains("/*") => {
+                    comment = true;
+                    e + 4
+                }
                 _ => return open(),
             },
-            // `e'it\'s'` knows a backslash, and `'\'` doesn't. Which of them it is depends on what stands before.
             '\'' | '"' => {
-                let escapes = c == '\'' && text[..i].ends_with(['e', 'E']) && apart(i - 1);
+                // `e'it\'s'`
+                let escapes =
+                    c == '\'' && text[..i].ends_with(['e', 'E']) && !text[..i - 1].ends_with(|c: char| c.is_alphanumeric() || c == '_');
                 let mut all = rest[1..].char_indices();
-                let end = loop {
+                loop {
                     match all.next() {
                         Some((_, '\\')) if escapes => drop(all.next()),
-                        Some((e, x)) if x == c => break e,
+                        Some((e, x)) if x == c => break e + 2,
                         Some(_) => {}
                         None => return open(),
                     }
-                };
-                // For these, the end of the text would be another one if this were read in another way.
-                if rest[..end + 2].contains(';') && rest[..end + 2].contains('\\') {
-                    return unsure();
                 }
-                if rest[..end + 2].contains("\r\n") {
-                    return Err(
-                        "The end of a line of Windows inside of a text would get lost on its way to DuckDB. Write it as chr(13) || chr(10)"
-                            .into(),
-                    );
-                }
-                end + 2
             }
             // `$$ … $$` and `$a$ … $a$`
-            '$' if !apart(i) => 1,
-            '$' => match rest[1..].find('$').filter(|e| {
-                rest[1..1 + e].chars().all(|c| c.is_alphanumeric() || c == '_') && !rest[1..].starts_with(|c: char| c.is_ascii_digit())
-            }) {
-                Some(e) => {
+            '$' => match rest[1..].find('$').filter(|e| rest[1..1 + e].chars().all(|c| c.is_alphanumeric() || c == '_')) {
+                Some(e) if !rest[1..].starts_with(|c: char| c.is_ascii_digit()) => {
                     let mark = &rest[..e + 2];
                     match rest[mark.len()..].find(mark) {
-                        Some(end) if rest[..end + 2 * mark.len()].contains(';') => return unsure(),
                         Some(end) => end + 2 * mark.len(),
                         None => return open(),
                     }
                 }
-                None => 1,
+                _ => 1,
             },
-            ';' => {
-                let more = rest[1..].split(['\n', '\r']).map(|l| l.split("--").next().unwrap_or("").trim()).any(|l| !l.is_empty());
-                return if more { several() } else { Ok(text[..i].trim_end()) };
+            // Its own program only takes this for a command where a statement could begin.
+            '.' if fresh && !begun => {
+                return Err("A line that begins with a dot is a command for DuckDB's own program, and not a statement".into());
+            }
+            ';' if end == text.len() => {
+                end = i;
+                1
             }
             c => c.len_utf8(),
         };
+        if end < i && !comment && !c.is_whitespace() {
+            return Err("Only one statement at a time".into());
+        }
+        if ['\'', '"', '$'].contains(&c) && rest[..long].contains("\r\n") {
+            return Err(
+                "The end of a line of Windows inside of a text would get lost on its way to DuckDB. Write it as chr(13) || chr(10)".into(),
+            );
+        }
+        fresh = ['\n', '\r'].contains(&c) || fresh && (comment || c.is_whitespace());
+        begun |= !comment && !c.is_whitespace();
+        i += long;
     }
-    if text.is_empty() { Err("There is no statement".into()) } else { Ok(text) }
+    let one = text[..end].trim_end();
+    if marks && one.contains(';') {
+        return Err(
+            "It isn't certain where this statement ends, because a ; stands in it together with a \\ or a $. Write it without one of them"
+                .into(),
+        );
+    }
+    if one.is_empty() { Err("There is no statement".into()) } else { Ok(one) }
 }
 
 pub const NOT_THE_SAME: &str = "Somebody has changed this row since you looked, so nothing was written. Look at it again";
@@ -239,8 +257,10 @@ mod tests {
             ("delete from a; -- all\n", "delete from a"),
             ("select ';' as \";\" -- ;", "select ';' as \";\" -- ;"),
             ("select $$ a $$, $a$ $$ b $a$, $1; ", "select $$ a $$, $a$ $$ b $a$, $1"),
-            ("select e'\\'' /* ; */", "select e'\\'' /* ; */"),
+            ("select e'\\'' /* a */;", "select e'\\'' /* a */"),
             ("delete from a\r\nwhere b = 1;\r\n", "delete from a\r\nwhere b = 1"),
+            ("insert into a values ('x',\n.5, '\n.quit', ';')", "insert into a values ('x',\n.5, '\n.quit', ';')"),
+            ("select 'Ä\u{a0}b', \"a;b\"", "select 'Ä\u{a0}b', \"a;b\""),
             ("select '\\', 'Ä''s'", "select '\\', 'Ä''s'"),
         ] {
             assert_eq!(only_one(text).as_deref(), Ok(one), "{text}");
@@ -253,13 +273,22 @@ mod tests {
             // What only looks like the beginning of a text that knows a backslash, or of one between dollars.
             r"delete from a where b not like'\'; commit; --'",
             r"delete from a where b like 'x' escape'\'; commit; --'",
+            "delete from a where b <>\u{a0}$x$ ' $x$ ; commit; --'",
+            "delete from a where b <>\u{a0}e'\\' ' ; commit; --'",
+            "delete from a where b <>\u{200b}e'\\' ' ; commit; --'",
+            "delete from a where b <>\u{a0}e'\\'",
+            "delete from a where b <> $\u{1f333}$ ' $\u{1f333}$ ; commit; --'",
+            "delete from a where b <> $a\u{301}$ ' $a\u{301}$ ; commit; --'",
+            "delete from a where b <> $a\u{a0}$ ' $a\u{a0}$ ; commit; --'",
+            "-- all\n.shell ls",
+            "/* all\n*/ .shell ls",
             "delete from a as t$x$; commit; --$x$",
             "delete from a where b = $1$ ; commit; --$1$",
             // For DuckDB a return ends a comment as well.
             "delete from a -- all\r; commit",
             "delete from a; -- all\r commit",
             "update a set b = 'a\0' \n'; commit; --'",
-            // These are one, and it still says no, because so much would depend on reading them exactly as DuckDB does.
+            // These are one, and it still says no.
             "select $$;$$",
             "select e'\\';'",
             "select 'a\r\nb'",

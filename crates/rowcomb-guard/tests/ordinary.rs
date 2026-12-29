@@ -37,7 +37,7 @@ impl Orchard {
     fn judge(&self, command: &str, shell: &[(&str, &str)]) -> Verdict {
         let mut shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
-        let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
+        let own = Own { settings: self.0.path().join("home/.config/rowcomb"), state: self.0.path().join("home/.local/state/rowcomb") };
         judge(command, self.0.path(), &own, &shell, &|d| Ok(Reach::look(d, &shell, Labels::default(), &[], &[], &Ports)), &Ports)
     }
     fn check_with(&self, want: Answer, shell: &[(&str, &str)], commands: &[&str]) {

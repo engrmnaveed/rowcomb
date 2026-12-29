@@ -52,7 +52,8 @@ async function use(browser, width) {
   const see = (what) => until(what, async () => (await text()).includes(what));
   const did = (what) => console.log(`  ${width}: ${what}`);
   const line = (name) => page.locator("[role=treeitem] .name", { hasText: new RegExp(`^${name}$`) });
-  const left = async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); };
+  /** Where there is little room, the list closes by itself once something was chosen. So it counts only if it is still there a moment later. */
+  const left = () => until("the list at the left", async () => { if (!(await page.locator(".tool").count())) await page.locator(".strip [aria-label=databases]").click(); await sleep(150); return page.locator(".tool").count(); });
   const cell = (row, column) => page.locator(`.lines [data-r="${row}"] [data-c="${column}"]`);
   const head = (name) => page.locator(".headline [role=columnheader]").filter({ has: page.locator(".name", { hasText: new RegExp(`^${name}$`) }) });
   const heads = () => page.locator(".headline .name").allInnerTexts();

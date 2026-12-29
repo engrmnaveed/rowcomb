@@ -2,7 +2,7 @@
 //!
 //! DuckDB always watches over links between tables, and within one step it still counts a row that was just deleted. So tables that hang
 //! together are made again when their rows can't go one by one.
-use super::{Duck, full, name, text};
+use super::{Duck, ROW, full, name, text};
 use crate::{Back, Counter, Feed, HOURS, How, Keep, Object, Result, Scope, Table, Take, lines};
 use std::collections::BTreeMap;
 
@@ -12,12 +12,12 @@ pub(super) fn insert(t: &Table, columns: &[&str], kinds: &[&str], rows: &[Vec<Op
     Ok(format!("insert into {} ({names}) select {} from {}", full(&t.schema, &t.name), values(kinds), given(rows)?))
 }
 fn values(kinds: &[&str]) -> String {
-    kinds.iter().enumerate().map(|(i, k)| format!("cast(r[{}] as {k})", i + 1)).collect::<Vec<_>>().join(", ")
+    kinds.iter().enumerate().map(|(i, k)| format!("cast({ROW}[{}] as {k})", i + 1)).collect::<Vec<_>>().join(", ")
 }
 /// Rows as something to select from: each is a list `r` of texts.
 fn given(rows: &[Vec<Option<String>>]) -> Result<String> {
     let json = serde_json::to_string(rows).map_err(|e| e.to_string())?;
-    Ok(format!("(select unnest(from_json({}, '[[\"VARCHAR\"]]')) as r)", text(&json)))
+    Ok(format!("(select unnest(from_json({}, '[[\"VARCHAR\"]]')) as {ROW})", text(&json)))
 }
 fn kinds<'a>(t: &'a Table, columns: &[&str]) -> Vec<&'a str> {
     columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or("varchar", |x| x.kind.as_str())).collect()
@@ -70,12 +70,16 @@ impl Duck {
         let columns: Vec<&str> = t.kept().iter().map(|c| c.name.as_str()).collect();
         let kinds = kinds(t, &columns);
         // A table that points to itself takes a row only when the one that it points to is there.
+        // Its columns have names of ours there, because one of its own can be called as the place of a row is.
         let own: Vec<_> = t.links.iter().filter(|l| l.to == t.shown()).collect();
         let shelf = Table { schema: "temp".into(), name: "rowcomb_shelf".into(), ..t.clone() };
-        let to = if own.is_empty() { t } else { &shelf };
         let names = columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", ");
+        let ours: Vec<String> = (0..columns.len()).map(|i| format!("c{i}")).collect();
+        let there: Vec<&str> = ours.iter().map(String::as_str).collect();
+        let (to, into) = if own.is_empty() { (t, &columns) } else { (&shelf, &there) };
         if !own.is_empty() {
-            self.run(&format!("create or replace temp table rowcomb_shelf as select {names} from {} limit 0", called(t)))?;
+            let as_ours = columns.iter().zip(&ours).map(|(c, o)| format!("{} as {o}", name(c))).collect::<Vec<_>>().join(", ");
+            self.run(&format!("create or replace temp table rowcomb_shelf as select {as_ours} from {} limit 0", called(t)))?;
         }
         let (mut rows, mut bytes) = (vec![], 0);
         let c = self.now()?;
@@ -83,23 +87,24 @@ impl Duck {
             bytes += line.len();
             rows.push(if columns.is_empty() { vec![] } else { lines::texts(line) });
             if rows.len() >= 5_000 || bytes >= 2 << 20 {
-                c.run(&insert(to, &columns, &kinds, &rows)?)?;
+                c.run(&insert(to, into, &kinds, &rows)?)?;
                 (rows, bytes) = (vec![], 0);
             }
             Ok(())
         })?;
         if !rows.is_empty() {
-            c.run(&insert(to, &columns, &kinds, &rows)?)?;
+            c.run(&insert(to, into, &kinds, &rows)?)?;
         }
         if own.is_empty() {
             return Ok(());
         }
+        let on_shelf = |c: &String| columns.iter().position(|x| x == c).map_or("null".into(), |i| format!("s.{}", ours[i]));
         let fits: Vec<String> = own
             .iter()
             .map(|l| {
-                let empty = l.columns.iter().map(|c| format!("s.{} is null", name(c))).collect::<Vec<_>>().join(" or ");
+                let empty = l.columns.iter().map(|c| format!("{} is null", on_shelf(c))).collect::<Vec<_>>().join(" or ");
                 let same: Vec<String> =
-                    l.to_columns.iter().zip(&l.columns).map(|(p, c)| format!("p.{} = s.{}", name(p), name(c))).collect();
+                    l.to_columns.iter().zip(&l.columns).map(|(p, c)| format!("p.{} = {}", name(p), on_shelf(c))).collect();
                 format!("({empty} or exists (select 1 from {} p where {}))", called(t), same.join(" and "))
             })
             .collect();
@@ -113,7 +118,7 @@ impl Duck {
                 "create or replace temp table rowcomb_next as select s.rowid as place, s.* from temp.rowcomb_shelf s where {}",
                 fits.join(" and ")
             ))?;
-            c.run(&format!("insert into {} ({names}) select {names} from temp.rowcomb_next", called(t)))?;
+            c.run(&format!("insert into {} ({names}) select {} from temp.rowcomb_next", called(t), ours.join(", ")))?;
             c.run("delete from temp.rowcomb_shelf where rowid in (select place from temp.rowcomb_next)")?;
             let now = count(c)?;
             if now == left {
@@ -271,7 +276,7 @@ impl Duck {
     /// Gives rows that are there their values back. Only what is different is written, because DuckDB takes a row away and puts it back if a
     /// column is named that an index or a link needs, also with the same value.
     fn set(&mut self, t: &Table, columns: &[&str], kinds: &[&str], rows: &[Vec<u8>]) -> Result<()> {
-        let of = |i: usize| format!("cast(r[{}] as {})", i + 1, kinds[i]);
+        let of = |i: usize| format!("cast(g.{ROW}[{}] as {})", i + 1, kinds[i]);
         let (key, others): (Vec<usize>, Vec<usize>) = (0..columns.len()).partition(|i| t.key.iter().any(|k| k == columns[*i]));
         let same = key.iter().map(|i| format!("t.{} = {}", name(columns[*i]), of(*i))).collect::<Vec<_>>().join(" and ");
         for some in rows.chunks(2_000) {
@@ -283,9 +288,9 @@ impl Duck {
                 return Ok(());
             }
             let sql = format!(
-                "select [concat({}), {}] as r from {} as t, {} as g where {same}",
+                "select [concat({}), {}] as {ROW} from {} as t, {} as g where {same}",
                 differs.join(", "),
-                (0..columns.len()).map(|i| format!("r[{}]", i + 1)).collect::<Vec<_>>().join(", "),
+                (0..columns.len()).map(|i| format!("g.{ROW}[{}]", i + 1)).collect::<Vec<_>>().join(", "),
                 called(t),
                 given(&rows)?
             );
@@ -313,7 +318,7 @@ impl Duck {
             .iter()
             .zip(kinds(t, &key))
             .enumerate()
-            .map(|(i, (k, kind))| format!("t.{} = cast(r[{}] as {kind})", name(k), i + 1))
+            .map(|(i, (k, kind))| format!("t.{} = cast(g.{ROW}[{}] as {kind})", name(k), i + 1))
             .collect();
         for some in keys.chunks(2_000) {
             let rows: Vec<_> = some.iter().map(|k| lines::texts(k)).collect();
@@ -344,7 +349,8 @@ impl Keep for Duck {
             let next = of("b", 1);
             // One that is used up has no next number. Then the last one says it.
             let over = next < of("l", i64::MIN) || next > of("h", i64::MAX);
-            let last = if over { next.saturating_sub(of("i", 1)) } else { next };
+            // At the very end of all numbers, the next one has begun from the other side.
+            let last = if over { next.wrapping_sub(of("i", 1)) } else { next };
             Counter { name: full(&super::of(c, "s"), &super::of(c, "n")), of: None, last, used: over }
         };
         Ok(all.iter().map(one).collect())
@@ -398,7 +404,7 @@ impl Keep for Duck {
         let key = t.key.iter().map(|k| name(k)).collect::<Vec<_>>().join(", ");
         let order = if key.is_empty() { String::new() } else { format!(" order by {key}") };
         let mut line = Vec::with_capacity(1024);
-        self.now()?.values(&format!("select [{texts}] as r from {}{order}", called(t)), HOURS, &mut |r| {
+        self.now()?.values(&format!("select [{texts}] as {ROW} from {}{order}", called(t)), HOURS, &mut |r| {
             line.clear();
             for (i, v) in r.iter().enumerate() {
                 if i > 0 {

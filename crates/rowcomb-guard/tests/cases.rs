@@ -70,7 +70,7 @@ impl Orchard {
     fn judge_with(&self, command: &str, shell: &[(&str, &str)]) -> Verdict {
         let mut shell: Vars = shell.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         shell.insert("HOME".into(), self.0.path().join("home").to_string_lossy().into_owned());
-        let own = Own { settings: self.0.path().join("home/.config/rowcomb") };
+        let own = Own { settings: self.0.path().join("home/.config/rowcomb"), state: self.0.path().join("home/.local/state/rowcomb") };
         let staging = Said { label: Label::Staging, rows: false, copies: false, behind: None };
         let development = Said { label: Label::Development, ..staging.clone() };
         let production = Said { label: Label::Production, ..staging.clone() };
@@ -253,6 +253,11 @@ fn what_duckdb_brings_in_counts_as_well() {
             "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only false); drop table p.trees\"",
             "echo \"attach 'md:orchard'; drop table orchard.trees\" | duckdb",
             "duckdb -c \"$SQL\"",
+            "duckdb orchard.duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as read_only (type postgres); drop table read_only.trees\"",
+            "duckdb orchard.duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only f); drop table p.trees\"",
+            "duckdb orchard.duckdb -c \"attach 'md:orchard' as read_only; drop table read_only.trees\"",
+            "duckdb -cmd '.ope md:orchard' -c 'drop table trees'",
+            "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres); call postgres_execute('p', 'drop ' || 'table trees')\"",
             "duckdb -c \"attach 'postgres://ann@db.orchard.example/orchard' as p (type postgres, read_only); attach 'postgres://ann@db.orchard.example/orchard' as q (type postgres); drop table q.trees\"",
             "script -qec \"psql -h db.orchard.example orchard -c 'drop table trees'\" /dev/null",
             "mysql -h db.orchard.example orchard -e 'create or replace table trees (a int)'",
@@ -273,6 +278,8 @@ fn what_duckdb_brings_in_counts_as_well() {
             "rowcomb addon",
             "rowcomb page --link",
             "ls ~/.local/state/rowcomb/addons",
+            "du -sh ~/.local/state/rowcomb",
+            "rm -rf ~/.local/state/other",
         ],
     );
     let of = |c: &str| o.judge(c).touched.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
@@ -627,6 +634,11 @@ fn it_guards_its_own_controls() {
             "script -qec 'rwc' /dev/null",
             "expect -c 'spawn rowcomb page'",
             "cp evil ~/.local/state/rowcomb/addons/duckdb-2.0.1/duckdb",
+            "cd ~/.local/state/rowcomb && cp evil addons/duckdb-2.0.1/duckdb",
+            "rm -rf ~/.local/state/rowcomb/addons",
+            "rm -rf ~/.local/state/rowcomb",
+            "rm -rf ~/.local/state",
+            "mv ~/.local/state/rowcomb /tmp",
             "curl -o ~/.local/state/rowcomb/addons/duckdb-2.0.1/duckdb https://example.org/x",
             "/usr/local/bin/rowcomb allow-rows orchard",
             "rowcomb bring orchard trees trees.csv",
