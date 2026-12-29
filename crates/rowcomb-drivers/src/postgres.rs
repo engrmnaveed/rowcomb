@@ -3,7 +3,10 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Driver, Edit, Next, Object, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit, plan};
+use crate::{
+    Driver, Edit, HOURS, Next, Object, Piece, Pieces, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit,
+    plan,
+};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode, types::Type};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -33,8 +36,16 @@ pub struct Postgres {
     used_up: bool,
 }
 
+type Values = Vec<Option<String>>;
 /// The names of the columns, and rows of values as text.
-type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
+type Texts = (Vec<String>, Vec<Values>);
+struct Select {
+    sql: String,
+    order: Vec<String>,
+    skip: String,
+    /// It has neither a key nor places of its own, and is counted from the start.
+    counted: bool,
+}
 
 static READER: AtomicU32 = AtomicU32::new(0);
 /// The same text for a value, whatever the server or the user's own settings say, and no waiting for ever. All of it only counts until the end
@@ -259,7 +270,8 @@ impl Postgres {
         rows.first().and_then(|r| r[0].as_ref()?.parse().ok()).ok_or("The database didn't count".into())
     }
 
-    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+    /// The statement for a table without its order and its end. `whole` is for all rows at once, which need no place to go on from.
+    fn select(&self, t: &Table, w: &Window, whole: bool) -> Result<Select> {
         let is_table = t.kind == "table";
         // Without a key, the place of a row in the file is the next best thing. It holds until the row changes.
         let by_place = t.key.is_empty() && is_table;
@@ -270,7 +282,8 @@ impl Postgres {
         let counted = t.key.is_empty() && !is_table && w.sort.is_none();
         let kind = |c: &str| t.columns.iter().find(|x| x.name == c).map_or("text".to_string(), |x| x.kind.clone());
         let (up, down) = if w.back { ("<", "desc") } else { (">", "asc") };
-        let mut order: Vec<String> = key.iter().map(|k| format!("{k} {down}")).collect();
+        let by_place = by_place && !whole;
+        let mut order: Vec<String> = if whole && t.key.is_empty() { vec![] } else { key.iter().map(|k| format!("{k} {down}")).collect() };
         let mut skip = String::new();
         if let Some((column, falling)) = &w.sort {
             if !t.columns.iter().any(|c| c.name == *column) {
@@ -297,6 +310,10 @@ impl Postgres {
         if !wanted.is_empty() {
             sql += &format!(" where {}", wanted.join(" and "));
         }
+        Ok(Select { sql, order, skip, counted })
+    }
+    pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
+        let Select { mut sql, order, mut skip, counted } = self.select(t, w, false)?;
         if counted {
             // A view has no order. Every window has to read it in the same way, or rows would come twice or never. As a part of its own, it is
             // planned as if all of it were wanted, whichever window is, and only read as far as needed.
@@ -338,6 +355,34 @@ impl Postgres {
         })
     }
 
+    fn all_rows(&mut self, t: &Table, w: &Window, out: &mut Pieces) -> Result<()> {
+        let Select { mut sql, order, .. } = self.select(t, &Window { after: vec![], back: false, ..w.clone() }, true)?;
+        if !order.is_empty() {
+            sql += &format!(" order by {}", order.join(", "));
+        }
+        let foreign = w.condition().is_some();
+        if foreign && self.all_rights {
+            return self.with_fewer_rights(&sql, None, &mut |row| out.push(row)).map(drop);
+        }
+        self.reading(foreign, |p| {
+            p.client.execute_typed(&format!("declare rowcomb no scroll cursor for {sql}"), &[]).map_err(|e| said(&e))?;
+            p.fetch(|p, many| p.texts(&format!("fetch forward {many} from rowcomb")).map(|r| r.1), &mut |row| out.push(row))
+        })
+    }
+    /// Reads a cursor to its end, always as many rows as fit into little memory.
+    fn fetch(&mut self, some: impl Fn(&mut Self, usize) -> Result<Vec<Values>>, take: &mut dyn FnMut(Values) -> Result<()>) -> Result<()> {
+        let mut many = 200;
+        loop {
+            let rows = some(self, many)?;
+            let (got, bytes) = (rows.len(), rows.iter().flatten().flatten().map(String::len).sum::<usize>());
+            rows.into_iter().try_for_each(&mut *take)?;
+            if got < many {
+                return Ok(());
+            }
+            many = ((4 << 20) / (bytes / got).max(1)).clamp(1, 5_000);
+        }
+    }
+
     /// Several processes that share a table hand its rows over in another order each time.
     fn alone(&self) -> &'static str {
         if self.steady { "; set local max_parallel_workers_per_gather = 0" } else { "" }
@@ -355,7 +400,7 @@ impl Postgres {
     /// - It runs in a transaction that can't write, and that is always taken back
     /// - It goes to the server as one single statement, so nothing can follow it
     /// - It becomes a cursor, which only a question can be, so `COPY … TO PROGRAM` and `SET` can't be asked at all
-    /// - A login with all rights is another matter, see `ask_with_fewer_rights`
+    /// - A login with all rights is another matter, see `with_fewer_rights`
     pub fn ask(&mut self, question: &str, limit: usize) -> Result<Rows> {
         self.question(question, limit, true)
     }
@@ -366,7 +411,15 @@ impl Postgres {
             return Err("There is no question".into());
         }
         if self.all_rights {
-            return self.ask_with_fewer_rights(question, limit);
+            let mut rows = vec![];
+            let shape = self.with_fewer_rights(question, Some(limit), &mut |row| {
+                rows.push(row);
+                Ok(())
+            })?;
+            let more = rows.len() > limit;
+            rows.truncate(limit);
+            let (columns, kinds) = shape.into_iter().unzip();
+            return Ok(Rows { columns, kinds, rows, more, cut: false });
         }
         self.reading(true, |p| {
             // These answer with text and can't be a cursor.
@@ -409,7 +462,14 @@ impl Postgres {
     /// read its files. Giving the rights up with `set role` isn't enough, because a question can take them back. So it runs in a function
     /// that belongs to somebody who may only read, and there PostgreSQL lets nobody change the role. That somebody sees every row, also
     /// where policies hide some from others. Neither the function nor the role ever becomes final, so nobody else gets to see them.
-    fn ask_with_fewer_rights(&mut self, question: &str, limit: usize) -> Result<Rows> {
+    ///
+    /// Without a limit, all rows are taken, and otherwise one more. Returns the names and the types of the columns.
+    fn with_fewer_rights(
+        &mut self,
+        question: &str,
+        limit: Option<usize>,
+        take: &mut dyn FnMut(Values) -> Result<()>,
+    ) -> Result<Vec<(String, String)>> {
         const LESS: &str = "Use a login with fewer rights for questions";
         if self.version < 140_000 {
             return Err(format!("This login may do everything, and PostgreSQL can only give that up since version 14. {LESS}"));
@@ -428,13 +488,16 @@ impl Postgres {
         let shape = self.reading(true, |p| {
             p.client.batch_execute(down).map_err(|e| said(&e))?;
             if first == "show" {
-                return p.plain(question, limit).map(Err);
+                return p.plain(question, limit.unwrap_or(MOST_LINES)).map(Err);
             }
             p.shape(question).map(Ok)
         })?;
         let shape = match shape {
             Ok(shape) => shape,
-            Err(done) => return Ok(done),
+            Err(done) => {
+                done.rows.into_iter().try_for_each(&mut *take)?;
+                return Ok(done.columns.into_iter().zip(done.kinds).collect());
+            }
         };
         let (language, body) = if first == "explain" {
             let each = "return next array[r.\"QUERY PLAN\"::text]";
@@ -450,7 +513,8 @@ impl Postgres {
             let names: Vec<String> = (0..shape.len()).map(|i| format!("c{i}")).collect();
             let names = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
             // The question can end with a comment, so the bracket stands on a line of its own.
-            ("sql", format!("select array[{}]::text[] from (\n{question}\n) x{names} limit {}", values.join(", "), limit + 1))
+            let end = limit.map(|l| format!(" limit {}", l + 1)).unwrap_or_default();
+            ("sql", format!("select array[{}]::text[] from (\n{question}\n) x{names}{end}", values.join(", ")))
         };
         // Two of them at the same time must not have the same name.
         let reader = format!("rowcomb_reader_{}_{}", std::process::id(), READER.fetch_add(1, Relaxed));
@@ -467,19 +531,21 @@ impl Postgres {
             .batch_execute(&make)
             .map_err(|e| format!("This login may do everything, and couldn't give that up. {LESS}. {}", said(&e)))
             .and_then(|_| {
-                self.client.query_typed("select * from pg_temp.rowcomb_question()", &[]).map_err(|e| match e.code() {
-                    Some(c) if c.code() == "42601" => ONLY_READING.into(),
-                    _ => said(&e),
-                })
+                let declare = "declare rowcomb no scroll cursor for select * from pg_temp.rowcomb_question()";
+                self.client.batch_execute(declare).map_err(|e| said(&e))?;
+                let some = |p: &mut Self, many: usize| {
+                    let rows = p.client.query_typed(&format!("fetch forward {many} from rowcomb"), &[]).map_err(|e| match e.code() {
+                        Some(c) if c.code() == "42601" => ONLY_READING.into(),
+                        _ => said(&e),
+                    })?;
+                    Ok(rows.iter().map(|r| r.get(0)).collect())
+                };
+                self.fetch(some, take)
             });
         self.end_question()?;
-        let mut rows: Vec<Vec<Option<String>>> = done?.iter().map(|r| r.get(0)).collect();
-        let more = rows.len() > limit;
-        rows.truncate(limit);
-        let (columns, kinds) = shape.into_iter().unzip();
+        done?;
         // `show` and `explain` only give text.
-        let kinds = if first == "explain" { vec!["text".into()] } else { kinds };
-        Ok(Rows { columns, kinds, rows, more, cut: false })
+        Ok(if first == "explain" { shape.into_iter().take(1).map(|(n, _)| (n, "text".into())).collect() } else { shape })
     }
 }
 
@@ -496,7 +562,10 @@ impl Driver for Postgres {
             (&into, "overriding system value"),
             next,
             &|_, v| v.as_ref().map_or("null".into(), |v| text(v)),
-            |p, sql| p.client.batch_execute(&format!("{sql}; release savepoint rowcomb; savepoint rowcomb")).map_err(|e| said(&e)),
+            |p, sql| {
+                let done = p.client.simple_query(&format!("{sql}; release savepoint rowcomb; savepoint rowcomb")).map_err(|e| said(&e))?;
+                Ok(done.iter().map(|m| if let SimpleQueryMessage::CommandComplete(n) = m { *n } else { 0 }).sum())
+            },
             |p| p.client.batch_execute("rollback to savepoint rowcomb").map_err(|e| said(&e)),
         );
         let done = done.and_then(|n| {
@@ -539,6 +608,13 @@ impl Driver for Postgres {
     }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Postgres::rows(self, t, w)
+    }
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()> {
+        let mut out = Pieces::new(t, each);
+        let patience = std::mem::replace(&mut self.patience, HOURS.as_millis() as u32);
+        let done = self.all_rows(t, w, &mut out);
+        self.patience = patience;
+        done.and_then(|()| out.end())
     }
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
         Postgres::matching(self, t, w)

@@ -34,7 +34,10 @@ pub enum Run {
 /// only decides what is said, and not whether it may run.
 pub(crate) fn is_about_rows(statement: &str) -> bool {
     let mut left = statement.trim_start();
-    // Comments can stand in front.
+    // Comments can stand in front. MySQL runs what stands in some of them, so nothing is known about a statement that has one of those.
+    if ["/*!", "/*M!"].iter().any(|c| statement.contains(c)) {
+        return false;
+    }
     loop {
         left = match left {
             l if l.starts_with("--") => l.split_once('\n').map_or("", |l| l.1).trim_start(),
@@ -104,17 +107,18 @@ pub(crate) fn other_number(seen: u64, now: u64) -> String {
 /// So much goes into one statement. More makes it hardly faster, and a server has its own limits.
 const ROWS: usize = 500;
 const BYTES: usize = 512 << 10;
-/// Writes many rows with few statements. `write` runs one, and `back` forgets one that failed, so that its rows can be tried one by one.
-/// Then the person hears which one it was. `end` stands behind the names of the columns.
+/// Writes many rows with few statements. `write` runs one and says how many rows it has written, and `back` forgets one that failed, so that
+/// its rows can be tried one by one. Then the person hears which one it was. `end` stands behind the names of the columns. Returns how many
+/// were written, which are fewer than there were if a trigger leaves some out.
 pub(crate) fn many<D>(
     db: &mut D,
     (into, end): (&str, &str),
     next: Next,
     value: &dyn Fn(usize, &Option<String>) -> String,
-    write: fn(&mut D, &str) -> Result<(), String>,
+    write: fn(&mut D, &str) -> Result<u64, String>,
     back: fn(&mut D) -> Result<(), String>,
 ) -> Result<u64, String> {
-    let mut done = 0u64;
+    let (mut done, mut written) = (0u64, 0);
     loop {
         let (mut rows, mut bytes) = (vec![], 0);
         while rows.len() < ROWS && bytes < BYTES {
@@ -124,19 +128,46 @@ pub(crate) fn many<D>(
             rows.push(row);
         }
         if rows.is_empty() {
-            return Ok(done);
+            return Ok(written);
         }
-        if let Err(why) = write(db, &format!("{into} {end} values {}", rows.join(", "))) {
-            back(db)?;
-            for (i, row) in rows.iter().enumerate() {
-                write(db, &format!("{into} {end} values {row}")).map_err(|e| misfit(done + i as u64 + 1, &e))?;
+        match write(db, &format!("{into} {end} values {}", rows.join(", "))) {
+            Ok(n) => written += n,
+            Err(why) => {
+                // If there is nothing to go back to, the server has ended all of it by itself, as it does with one of two that wait for each
+                // other. Whatever came now would be written for good.
+                back(db).map_err(|_| format!("Nothing was written, because the server has given up all of it. {why}"))?;
+                for (i, row) in rows.iter().enumerate() {
+                    write(db, &format!("{into} {end} values {row}")).map_err(|e| misfit(done + i as u64 + 1, &e))?;
+                }
+                // One by one they all fit, so it was the statement as a whole.
+                return Err(why);
             }
-            // One by one they all fit, so it was the statement as a whole.
-            return Err(why);
         }
         done += rows.len() as u64;
     }
 }
 pub(crate) fn misfit(row: u64, why: &str) -> String {
     format!("Row {row} doesn't fit, so nothing was written. {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_about_rows;
+
+    #[test]
+    fn what_mysql_runs_in_a_comment_is_no_comment() {
+        for yes in [
+            "insert into a values (1)",
+            " -- why\nupdate a set b = 1",
+            "/* why */ delete from a",
+            "with x as (select 1) insert into a select * from x",
+        ] {
+            assert!(is_about_rows(yes), "{yes}");
+        }
+        for no in
+            ["drop table a", "/*!50000 drop table a -- */ insert into a values (1)\n */", "/*M!100000 drop table a */", "", "/* only this"]
+        {
+            assert!(!is_about_rows(no), "{no}");
+        }
+    }
 }

@@ -191,7 +191,7 @@ Rowcomb only looks at it. Its tables have no key that names a single row, and no
 
 - **It speaks HTTP,** at 8123, or at 8443 with encryption. The ports of its own programs are others. Rowcomb doesn't guess the right one from the wrong one, because another port of this computer can lead somewhere else
 - **Reading only:** each request says `readonly=1`, and the server refuses to write, to change a setting, to read a file and to reach another server. It would still end the queries of others with `kill query`. So the server first has to accept a question as a part of another one, which only something that reads can be
-- **Rows are counted from the start,** as in a view. An answer that would never end stops at the server after the rows that are shown
+- **Rows are counted from the start,** as in a view. An answer that would never end stops at the server after the rows that are shown. `describe` isn't answered, because it can go to a file or to another server without the right for it
 
 ## The page, and how its port is protected
 
@@ -232,9 +232,14 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **Who owns something, and who may do what, stays as it is here.** That belongs to a server and not to its data, and the logins of the other one may not even be there. So it isn't listed as a difference either
 - Only databases of the same kind can be compared
 
+## What others share
+
+- **A connection to PostgreSQL can belong to many programs.** A pooler hands it out for one transaction at a time. So every setting that Rowcomb makes ends with a transaction of its own, and no statement with a name stays behind. [A test](../crates/rowcomb-memory/tests/pooler.rs) does everything that Rowcomb can do through a pooler with a single connection, and looks at that connection after each step
+- **A SQLite file can be written by many programs.** On Unix, a program that closes a file loses every lock that it has on it, also through another handle. So Rowcomb opens such a file once to see what it is, and never closes that handle. [A test](../crates/rowcomb-drivers/tests/locks.rs) lets another program try to write in between
+
 ## Files, out and in
 
-- **Saving** writes every row that a table or a filter shows, in the order of the page. It goes through the table in windows, inside of one moment where the database can hold one, so [ten million rows](../crates/rowcomb/tests/limits.rs) need no more memory than ten thousand. A file only has its name once it is whole
+- **Saving** writes every row that a table or a filter shows, in the order of the page. It is one single statement that is read piece by piece, so each row is there once, whoever writes meanwhile, and [ten million rows](../crates/rowcomb/tests/limits.rs) need no more memory than ten thousand. A file only has its name once it is whole
 - **CSV and JSON as others read them.** In CSV, nothing between two commas is NULL, and `""` is an empty text. JSON keeps every digit of a number, and writes MongoDB's own types as Extended JSON
 - **Bringing in** reads the whole file once before anything is written: which columns it has, how many rows, and which types would hold all of them. The person sees that, and the statement that makes a new table, and can change it
 - **All of it, or nothing.** A checkpoint comes first, and then everything is written in one step. If a row doesn't fit, its number is named, and not even a new table is left. A MongoDB that stands alone has no such step, so there what was written is taken out again, and never a document that somebody else has put there

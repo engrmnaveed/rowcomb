@@ -5,7 +5,11 @@
 mod memory;
 mod values;
 
-use crate::{Column, Driver, Edit, Link, Next, Object, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit, plan};
+use crate::{
+    Column, Driver, Edit, HOURS, Link, Next, Object, Piece, Pieces, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit,
+    plan,
+};
+use rowcomb_reach::project::{Head, head_of};
 use rusqlite::{
     Connection, OpenFlags,
     config::DbConfig,
@@ -15,10 +19,10 @@ use rusqlite::{
 };
 use std::{
     fs,
-    io::Read as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+pub use values::given;
 use values::{Affinity, decode, encode, show};
 
 pub struct Sqlite {
@@ -59,8 +63,16 @@ fn said(e: rusqlite::Error) -> String {
 
 /// Whether the file is in write-ahead mode. A connection that may only read would leave two more files beside such a database.
 fn is_write_ahead(file: &Path) -> bool {
-    let mut start = [0; 20];
-    fs::File::open(file).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start[18] == 2
+    matches!(head_of(file), Head::Is(start) if start[18] == 2)
+}
+/// A table without a key has places, and three names for them. A column can have taken one of these for itself.
+fn place(t: &Table) -> Result<&'static str> {
+    let free = |n: &&&str| !t.columns.iter().any(|c| c.name.eq_ignore_ascii_case(n));
+    ["rowid", "_rowid_", "oid"]
+        .iter()
+        .find(free)
+        .copied()
+        .ok_or(format!("The rows of {} have neither a key nor a place that could be named", t.name))
 }
 
 impl Sqlite {
@@ -295,7 +307,8 @@ impl Sqlite {
     pub fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         let is_table = t.kind == "table";
         let by_place = t.key.is_empty() && is_table;
-        let key: Vec<String> = if by_place { vec!["rowid".into()] } else { t.key.iter().map(|k| name(k)).collect() };
+        let place = if by_place { place(t)? } else { "" };
+        let key: Vec<String> = if by_place { vec![place.into()] } else { t.key.iter().map(|k| name(k)).collect() };
         let affinity = |c: &str| t.columns.iter().find(|x| x.name == c).map_or(Affinity::Integer, |x| Affinity::of(&x.kind));
         let (mut wanted, mut given) = Self::wanted(t, w);
         // What has neither a key nor places of its own, such as a view, is counted from the start.
@@ -322,7 +335,7 @@ impl Sqlite {
         }
         let mut columns: Vec<String> = t.columns.iter().map(|c| name(&c.name)).collect();
         if by_place {
-            columns.push("rowid".into());
+            columns.push(place.into());
         }
         let mut sql = format!("select {} from {}", columns.join(", "), name(&t.name));
         if !wanted.is_empty() {
@@ -361,6 +374,35 @@ impl Sqlite {
             }
             let names = |f: fn(&Column) -> &String| t.columns.iter().map(|c| f(c).clone()).collect();
             Ok(Rows { columns: names(|c| &c.name), kinds: names(|c| &c.kind), rows, more, cut: false })
+        })
+    }
+
+    fn all_rows(&mut self, t: &Table, w: &Window, out: &mut Pieces) -> Result<()> {
+        let (wanted, given) = Self::wanted(t, w);
+        let mut order: Vec<String> = t.key.iter().map(|k| name(k)).collect();
+        if let Some((column, falling)) = &w.sort {
+            if !t.columns.iter().any(|c| c.name == *column) {
+                return Err(format!("{} has no column {column}", t.name));
+            }
+            order.insert(0, format!("{} {}", name(column), if *falling { "desc" } else { "asc" }));
+        }
+        let columns: Vec<String> = t.columns.iter().map(|c| name(&c.name)).collect();
+        let mut sql = format!("select {} from {}", columns.join(", "), name(&t.name));
+        if !wanted.is_empty() {
+            sql += &format!(" where {}", wanted.join(" and "));
+        }
+        if !order.is_empty() {
+            sql += &format!(" order by {}", order.join(", "));
+        }
+        let kinds: Vec<Affinity> = t.columns.iter().map(|c| Affinity::of(&c.kind)).collect();
+        self.carefully(w.condition().is_some(), |c| {
+            let mut s = c.prepare(&sql).map_err(refused)?;
+            let mut from = s.query(rusqlite::params_from_iter(given)).map_err(said)?;
+            while let Some(r) = from.next().map_err(said)? {
+                let one = (0..columns.len()).map(|i| Ok(encode(r.get_ref(i)?, kinds[i]).map(|v| String::from_utf8_lossy(&v).into_owned())));
+                out.push(one.collect::<rusqlite::Result<_>>().map_err(said)?)?;
+            }
+            Ok(())
         })
     }
 
@@ -442,6 +484,13 @@ fn only_reading(a: AuthContext<'_>) -> Authorization {
 }
 
 impl Driver for Sqlite {
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()> {
+        let mut out = Pieces::new(t, each);
+        let patience = std::mem::replace(&mut self.patience, HOURS);
+        let done = self.all_rows(t, w, &mut out);
+        self.patience = patience;
+        done.and_then(|()| out.end())
+    }
     fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
         edit::check(t, &[])?;
         let kinds: Vec<Affinity> =
@@ -451,17 +500,17 @@ impl Driver for Sqlite {
             format!("insert into {} ({}) values ({places})", name(&t.name), columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "));
         let mut c = self.open_to_change()?;
         let all = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(said)?;
-        let mut n = 0;
+        let (mut n, mut written) = (0, 0);
         {
             let mut one = all.prepare(&sql).map_err(said)?;
             while let Some(row) = next()? {
                 let given = row.iter().zip(&kinds).map(|(v, k)| v.as_ref().map_or(Value::Null, |v| decode(v.as_bytes(), *k)));
-                one.execute(rusqlite::params_from_iter(given)).map_err(|e| edit::misfit(n + 1, &said(e)))?;
+                written += one.execute(rusqlite::params_from_iter(given)).map_err(|e| edit::misfit(n + 1, &said(e)))? as u64;
                 n += 1;
             }
         }
         all.commit().map_err(said)?;
-        Ok(n)
+        Ok(written)
     }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
         if run {
@@ -474,8 +523,9 @@ impl Driver for Sqlite {
     }
     fn rights(&mut self, tables: &[Table]) -> Result<Option<Rights>> {
         let n = tables.iter().filter(|t| t.holds_rows()).count();
-        // Opening it for writing changes nothing in it.
-        let may = std::fs::OpenOptions::new().append(true).open(&self.file).is_ok();
+        // SQLite opens it for writing if it can, and says whether it could. That changes nothing in it.
+        let flags = OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_READ_WRITE;
+        let may = Connection::open_with_flags(&self.file, flags).and_then(|c| c.is_readonly("main")).is_ok_and(|only| !only);
         Ok(Some(Rights { login: None, all: false, tables: n, reads: n, changes: if may { n } else { 0 } }))
     }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {

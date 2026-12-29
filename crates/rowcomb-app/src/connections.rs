@@ -152,15 +152,12 @@ impl App {
             return Err(format!("\"{s}\" is no name of a server for ssh"));
         }
         let plain = a.without_password().ok_or("Put the password in front of the host, or leave it out, and Rowcomb asks for it")?;
-        let before = self.connections()?;
-        let mut all = before.clone();
         if self.reach()?.databases.iter().any(|d| d.name == name) {
             return Err(format!(
                 "{name} is the name of another database here. Take another one, or remove it first: rowcomb disconnect {name}"
             ));
         }
         let one = Connection { name: name.into(), folder: self.top(), address: plain.whole.reveal().into(), ssh: ssh.map(String::from) };
-        all.connections.push(one);
         let given = a.login().1;
         let password = match given {
             Some(p) => Some(p),
@@ -172,6 +169,9 @@ impl App {
                     .map(rowcomb_reach::address::Secret::new)
             }
         };
+        // Read as late as possible, because a terminal and a page can be at it at the same time.
+        let mut all = self.connections()?;
+        all.connections.push(one);
         self.write_connections(&all)?;
         let d = self.fresh(name)?;
         // Only a password that has opened something goes into the keychain, or one that the user wants to keep all the same.
@@ -213,7 +213,10 @@ impl App {
                 }
                 Err(why) if must_open => {
                     remember(None);
-                    self.write_connections(&before)?;
+                    // Trying can take a while. Whatever the user has added, trusted or removed meanwhile stays as it is.
+                    let (mut now, top) = (self.connections()?, self.top());
+                    now.connections.retain(|c| !(c.name == name && c.folder == top));
+                    self.write_connections(&now)?;
                     return Ok((d, why, false));
                 }
                 Err(why) => {

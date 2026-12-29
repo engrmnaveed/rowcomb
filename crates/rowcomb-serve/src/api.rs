@@ -76,7 +76,7 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             let c = app.take(&d, Kind::Start, "By hand", v["large"] == true, &mut |_, _, _| {})?;
             Ok(json!({"checkpoint": rowcomb_app::memory::about(&c)}))
         }
-        "name" => app.keep(text(v, "database")?, text(v, "checkpoint")?, text(v, "name")?).map(|a| a.json),
+        "name" => app.keep(text(v, "database")?, text(v, "checkpoint")?, text(v, "name")?, &mut Nobody).map(|a| a.json),
         "rollback" => {
             let d = app.fresh(text(v, "database")?)?;
             let id = text(v, "since")?;

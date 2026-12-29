@@ -6,7 +6,7 @@ use crate::{
     memory::about,
     record::now,
 };
-use rowcomb_drivers::{Run, Table};
+use rowcomb_drivers::{Run, Table, sqlite};
 use rowcomb_memory::Kind as Why;
 use rowcomb_reach::{Database, address::Kind};
 use serde_json::{Value, json};
@@ -92,36 +92,47 @@ impl Seen {
 
 /// Rows of a file, one by one, with the columns that they belong to.
 enum From {
-    Csv(Csv<BufReader<File>>, usize),
-    /// The names of all fields, and which database it is for.
-    Json(Json<BufReader<File>>, HashMap<String, usize>, Kind),
+    Csv(Csv<BufReader<File>>, usize, For),
+    /// The names of all fields.
+    Json(Json<BufReader<File>>, HashMap<String, usize>, For),
+}
+/// Which database the rows are for, and which type each value gets there, as far as that is known.
+struct For(Kind, Vec<String>);
+impl For {
+    fn value(&self, i: usize, v: String, quoted: bool) -> Result<String> {
+        // There a value has a type of its own, and says so with a mark. A text of the file that looks like one is none.
+        if self.0 == Kind::Sqlite { sqlite::given(&v, self.1.get(i).map_or("", |k| k), quoted) } else { Ok(v) }
+    }
 }
 impl From {
     fn next(&mut self) -> Result<Option<Row>> {
         match self {
-            From::Csv(c, n) => {
+            From::Csv(c, n, to) => {
                 let Some(mut row) = c.row()? else { return Ok(None) };
                 if row.len() > *n && row[*n..].iter().any(Option::is_some) {
                     return Err(format!("Line {} has {} values, and there are only {n} columns", c.line, row.len()));
                 }
-                row.resize(*n, None);
-                Ok(Some(row))
+                // It could be a text that goes on in the next line without having quotes, and then all of this would go wrong.
+                if row.len() < *n {
+                    return Err(format!("Line {} has only {} of {n} values. A text with several lines needs quotes", c.line, row.len()));
+                }
+                row.truncate(*n);
+                let one = |(i, v): (usize, Option<String>)| v.map(|v| to.value(i, v, false)).transpose();
+                row.into_iter().enumerate().map(one).collect::<Result<Row>>().map(Some).map_err(|e| format!("Line {}: {e}", c.line))
             }
-            From::Json(j, at, of) => {
+            From::Json(j, at, to) => {
                 let Some(fields) = j.fields()? else { return Ok(None) };
                 let mut row: Row = vec![None; at.len()];
                 for (name, v) in fields {
                     let raw = v.get().trim();
-                    let v = match *of {
+                    let i = *at.get(&name).ok_or_else(|| format!("The file has changed, and holds a field {name} now"))?;
+                    row[i] = match to.0 {
                         // It tells `"5"` from `5` by the quotes, and a field that is null from one that isn't there.
                         Kind::Mongo => Some(raw.to_string()),
-                        // So does SQLite, where one column can hold both. Its marks say so, and bytes have one already.
-                        Kind::Sqlite if raw.starts_with('"') => {
-                            files::plain(&v).map(|v| if v.starts_with('\\') { v } else { format!("\\t{v}") })
-                        }
-                        _ => files::plain(&v),
+                        _ => files::plain(&v)
+                            .and_then(|p| p.map(|p| to.value(i, p, raw.starts_with('"'))).transpose())
+                            .map_err(|e| format!("Object {}: {e}", j.object))?,
                     };
-                    row[*at.get(&name).ok_or_else(|| format!("The file has changed, and holds a field {name} now"))?] = v;
                 }
                 Ok(Some(row))
             }
@@ -136,6 +147,12 @@ struct Look {
     rows: u64,
     first: Vec<Row>,
 }
+/// The names in the first line of a CSV file.
+fn named_in(line: Row) -> Vec<String> {
+    let one =
+        |(i, n): (usize, Option<String>)| n.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(format!("column {}", i + 1));
+    line.into_iter().enumerate().map(one).collect()
+}
 fn look(path: &Path) -> Result<Look> {
     let (form, from) = files::open(path)?;
     let (mut columns, mut rows, mut first): (Vec<Seen>, u64, Vec<Row>) = (vec![], 0, vec![]);
@@ -144,14 +161,13 @@ fn look(path: &Path) -> Result<Look> {
         Form::Csv { between } => {
             let mut c = Csv::new(from, between)?;
             let Some(names) = c.row()? else { return Err("There is nothing in this file".into()) };
-            for (i, n) in names.into_iter().enumerate() {
-                let n = n.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(format!("column {}", i + 1));
+            for n in named_in(names) {
                 if columns.iter().any(|c| c.name == n) {
                     return Err(format!("Two columns of this file are called {n}. Its first line has to name each one"));
                 }
                 columns.push(named(n));
             }
-            let mut all = From::Csv(c, columns.len());
+            let mut all = From::Csv(c, columns.len(), For(Kind::Unknown, vec![]));
             while let Some(row) = all.next()? {
                 columns.iter_mut().zip(&row).for_each(|(c, v)| c.add(v, false));
                 rows += 1;
@@ -162,19 +178,24 @@ fn look(path: &Path) -> Result<Look> {
         }
         Form::Json => {
             let mut j = Json::new(from);
+            let mut places: HashMap<String, usize> = HashMap::new();
             while let Some(fields) = j.fields()? {
                 let mut row: Row = vec![None; columns.len()];
                 let mut there = vec![false; columns.len()];
                 for (name, v) in fields {
-                    let i = columns.iter().position(|c| c.name == name).unwrap_or_else(|| {
+                    let i = places.get(&name).copied().unwrap_or_else(|| {
+                        places.insert(name.clone(), columns.len());
                         // Those before it had no such field.
                         columns.push(Seen { nulls: rows > 0, ..named(name) });
                         row.push(None);
                         there.push(true);
                         columns.len() - 1
                     });
+                    if i >= MOST_COLUMNS {
+                        return Err("These objects have too many different fields for a table".into());
+                    }
                     let t = v.get().trim();
-                    let value = files::plain(&v);
+                    let value = files::plain(&v).map_err(|e| format!("Object {}: {e}", j.object))?;
                     columns[i].add(&value, t.starts_with(['{', '[']));
                     // A text that looks like a number was meant as a text.
                     if t.starts_with('"') {
@@ -183,9 +204,6 @@ fn look(path: &Path) -> Result<Look> {
                     (row[i], there[i]) = (value, true);
                 }
                 there.iter().zip(&mut columns).filter(|(t, _)| !**t).for_each(|(_, c)| c.nulls = true);
-                if columns.len() > MOST_COLUMNS {
-                    return Err("These objects have too many different fields for a table".into());
-                }
                 rows += 1;
                 if first.len() < 20 {
                     first.push(row);
@@ -200,18 +218,22 @@ fn look(path: &Path) -> Result<Look> {
     }
     Ok(Look { form, columns, rows, first })
 }
-fn again(path: &Path, l: &Look, of: Kind) -> Result<From> {
+const CHANGED: &str = "The file has changed since it was looked at, so nothing was written";
+fn again(path: &Path, l: &Look, to: For) -> Result<From> {
     let (form, from) = files::open(path)?;
     if form != l.form {
-        return Err("The file has changed since it was looked at".into());
+        return Err(CHANGED.into());
     }
     Ok(match form {
         Form::Csv { between } => {
             let mut c = Csv::new(from, between)?;
-            c.row()?;
-            From::Csv(c, l.columns.len())
+            // With the columns in another order, every value would land in a wrong one.
+            if c.row()?.map(named_in).is_none_or(|n| n.iter().ne(l.columns.iter().map(|c| &c.name))) {
+                return Err(CHANGED.into());
+            }
+            From::Csv(c, l.columns.len(), to)
         }
-        Form::Json => From::Json(Json::new(from), l.columns.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect(), of),
+        Form::Json => From::Json(Json::new(from), l.columns.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect(), to),
     })
 }
 
@@ -300,10 +322,12 @@ impl App {
         let d = self.may_bring(name)?;
         let l = look(path)?;
         let mut db = self.open(&d)?;
+        let mut too_large = false;
         let (table, statement, goes) = match into {
             Into::Table(t) => {
                 let t = self.find_table(&db.tables()?, t)?;
                 let goes = self.fit(&t, &l, leave);
+                too_large = t.bytes > self.large_from;
                 (t.shown(), None, goes)
             }
             Into::New(n, own) => {
@@ -324,7 +348,7 @@ impl App {
         let (goes, why) = goes.map_or_else(|e| (vec![], Some(e)), |g| (g, None));
         Ok(
             json!({"version": VERSION, "database": d.name, "table": table, "form": kind, "rows": l.rows, "columns": l.columns.iter().map(|c| &c.name).collect::<Vec<_>>(),
-            "first": l.first, "statement": statement, "goes": goes, "why": why}),
+            "first": l.first, "statement": statement, "goes": goes, "why": why, "too_large": too_large}),
         )
     }
 
@@ -353,33 +377,49 @@ impl App {
                 false,
             ),
             Into::New(n, own) => {
-                db.run_one(&own.map_or_else(|| made(d.address.kind, n, &l), String::from), Run::Write(None))?;
-                // The statement may give it another name.
+                let statement = own.map_or_else(|| made(d.address.kind, n, &l), String::from);
+                db.run_one(&statement, Run::Write(None))?;
+                // It is final by now, whatever it was.
+                self.note("changed by hand", Some(&d.name), Some(&statement), "");
+                // The statement may give it another name. If another table is gone, it was no new one, and isn't ours to fill or to drop.
                 let mut now = db.tables()?;
-                now.retain(|t| !there.iter().any(|o| o.schema == t.schema && o.name == t.name));
-                match now.pop().filter(|_| now.is_empty()) {
+                let same = |a: &Table, b: &Table| a.schema == b.schema && a.name == b.name;
+                let stay = there.iter().all(|o| now.iter().any(|t| same(t, o)));
+                now.retain(|t| !there.iter().any(|o| same(o, t)));
+                match now.pop().filter(|t| now.is_empty() && stay && t.holds_rows()) {
                     Some(t) => (t, true),
                     None => {
-                        return Err("This statement didn't make exactly one table, so no rows were brought in. Look at what changed".into());
+                        return Err(format!(
+                            "This statement did something else than making one table, so no rows were brought in. What it did can be rolled back: {} is the checkpoint from before",
+                            before.id
+                        ));
                     }
                 }
             }
         };
         let done = self.fit(&t, &l, leave).and_then(|goes| {
+            let all = goes.clone();
             let (which, columns): (Vec<usize>, Vec<String>) = goes.into_iter().enumerate().filter_map(|(i, g)| Some((i, g?))).unzip();
-            let mut from = again(path, &l, d.address.kind)?;
-            let n = db.bring(&t, &columns, &mut || Ok(from.next()?.map(|mut r| which.iter().map(|i| r[*i].take()).collect())))?;
-            if n == l.rows {
-                Ok(n)
-            } else {
-                Err(format!("The file has changed while it was read. {n} rows were written, and {} were seen before", l.rows))
-            }
+            let kinds =
+                |g: &Option<String>| t.columns.iter().find(|c| Some(&c.name) == g.as_ref()).map_or(String::new(), |c| c.kind.clone());
+            let mut from = again(path, &l, For(d.address.kind, all.iter().map(kinds).collect()))?;
+            let mut n = 0u64;
+            // Before anything is final, it has to be as many rows as there were at the look.
+            db.bring(&t, &columns, &mut || {
+                let row = from.next().map_err(|e| format!("Nothing was written. {e}"))?;
+                n += row.is_some() as u64;
+                if n > l.rows || row.is_none() && n < l.rows {
+                    return Err(CHANGED.into());
+                }
+                Ok(row.map(|mut r| which.iter().map(|i| r[*i].take()).collect()))
+            })
         });
         if done.is_err() && new {
             // It was made a moment ago for these rows, and nobody else has put anything into it.
-            let full = if ["public", "main", ""].contains(&t.schema.as_str()) || d.address.kind == Kind::MySql {
+            let full = if d.address.kind != Kind::Postgres {
                 quoted(d.address.kind, &t.name)
             } else {
+                // Without its schema it could be another one, wherever this login looks first.
                 format!("{}.{}", quoted(d.address.kind, &t.schema), quoted(d.address.kind, &t.name))
             };
             db.run_one(&format!("drop table {full}"), Run::Write(None))
@@ -388,7 +428,10 @@ impl App {
         let n = done?;
         drop(db);
         self.note("brought in", Some(&d.name), None, &format!("{n} rows into {}", t.shown()));
-        Ok(json!({"version": VERSION, "database": d.name, "table": t.shown(), "rows": n, "before": about(&before), "at": now()}))
+        // A trigger of the table can leave some out.
+        Ok(
+            json!({"version": VERSION, "database": d.name, "table": t.shown(), "rows": n, "left_out": l.rows.saturating_sub(n), "before": about(&before), "at": now()}),
+        )
     }
 }
 
@@ -405,6 +448,7 @@ impl App {
     /// Takes the next part, or the first one, and says how the file is called here.
     pub fn take_part(&self, id: Option<&str>, part: &[u8]) -> Result<String> {
         const MOST: u64 = 1 << 30;
+        const TOGETHER: u64 = 3 << 30;
         let failed = |e: std::io::Error| format!("The file can't be kept here: {e}");
         let dir = self.coming();
         let path = match id {
@@ -413,13 +457,10 @@ impl App {
                 std::fs::create_dir_all(&dir).map_err(failed)?;
                 #[cfg(unix)]
                 std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(failed)?;
-                // What was left behind by a page that went away.
-                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let old =
-                        e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400);
-                    if old {
-                        let _ = std::fs::remove_file(e.path());
-                    }
+                self.drop_left_behind();
+                let all = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len());
+                if all.sum::<u64>() > TOGETHER {
+                    return Err("Too many files are waiting to be brought in. Close the windows that they were chosen in".into());
                 }
                 let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
                 dir.join(format!("{:024x}{:08x}", time.as_nanos(), std::process::id()))
@@ -431,7 +472,24 @@ impl App {
             return Err("This file is too large for the page. In a terminal: rowcomb bring".into());
         }
         std::io::Write::write_all(&mut f, part).map_err(failed)?;
-        Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        let id = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.coming_in.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
+        Ok(id)
+    }
+    /// Copies of a page or a program that ended without saying so. Whoever still needs one has touched it in the last hours.
+    pub fn drop_left_behind(&self) {
+        const HOURS: u64 = 3 * 3600;
+        for e in std::fs::read_dir(self.coming()).into_iter().flatten().flatten() {
+            let rest = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if rest.is_some_and(|t| t.as_secs() > HOURS) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    /// All that came to this program, when it ends.
+    pub fn drop_all_sent(&self) {
+        let all = std::mem::take(&mut *self.coming_in.lock().unwrap_or_else(|e| e.into_inner()));
+        all.iter().for_each(|id| self.drop_sent(id));
     }
     pub fn drop_sent(&self, id: &str) {
         if let Ok(p) = self.sent(id) {
@@ -466,11 +524,20 @@ impl App {
         if let Some(s) = look["statement"].as_str() {
             what += &format!("\nThe table is made first:\n{s}");
         }
-        what += "\nA checkpoint is taken before that, so it can be rolled back. If one row doesn't fit, nothing is written.";
+        what += if look["too_large"] == true {
+            "\nThis table is too large to be copied, so there is no way back with Rowcomb. If one row doesn't fit, nothing is written."
+        } else {
+            "\nA checkpoint is taken before that, so it can be rolled back. If one row doesn't fit, nothing is written."
+        };
         crate::labels::confirm(person, &what, &self.fresh(name)?, &command)?;
         let done = self.bring(name, path, into, leave)?;
+        let left = done["left_out"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map(|n| format!(" The database left {n} out, as a trigger can do."))
+            .unwrap_or_default();
         let text = format!(
-            "{} rows are in {} now. To take them back: rowcomb rollback {name} --since {}",
+            "{} rows are in {} now.{left} To take them back: rowcomb rollback {name} --since {}",
             done["rows"],
             done["table"].as_str().unwrap_or(""),
             done["before"]["id"].as_str().unwrap_or("")

@@ -1,10 +1,6 @@
 //! Writes a table or an answer to a file, row by row. What is saved here can be brought in again, and is the same then.
-use crate::{
-    App, Result, VERSION,
-    data::{MOST_ROWS, Who},
-    files::write_csv,
-};
-use rowcomb_drivers::{Driver, Table, Window};
+use crate::{App, Result, VERSION, data::Who, files::write_csv};
+use rowcomb_drivers::{Driver, Table, Window, mongo};
 use rowcomb_reach::address::Kind;
 use serde_json::{Value, json};
 use std::{
@@ -13,9 +9,6 @@ use std::{
     path::Path,
 };
 
-/// So many rows are asked for at once. Where only places can be counted, more, because each window begins at the first row again.
-const WINDOW: usize = 5_000;
-const BY_PLACE: usize = 50_000;
 /// An answer is held as a whole, so it has an end.
 const MOST_OF_AN_ANSWER: usize = 100_000;
 
@@ -32,8 +25,8 @@ fn is_number(v: &str) -> bool {
     only(whole) && only(part) && only(e) && (whole == "0" || !whole.starts_with('0'))
 }
 /// A value as JSON. What the database keeps as a number is one, with every digit it has.
-fn as_json(db: &dyn Driver, of: Kind, kind: &str, v: &str) -> String {
-    if let Some(own) = db.as_json(v) {
+fn as_json(of: Kind, kind: &str, v: &str) -> String {
+    if let Some(own) = (of == Kind::Mongo).then(|| mongo::as_json(v)).flatten() {
         return own;
     }
     let low = kind.to_ascii_lowercase();
@@ -87,7 +80,7 @@ impl Out<'_> {
     fn head(&mut self, columns: &[String]) -> std::io::Result<()> {
         if self.json { self.to.write_all(b"[") } else { write_csv(self.to, &columns.iter().map(|c| Some(c.clone())).collect::<Vec<_>>()) }
     }
-    fn row(&mut self, db: &dyn Driver, of: Kind, columns: &[String], kinds: &[String], row: &[Option<String>]) -> std::io::Result<()> {
+    fn row(&mut self, of: Kind, columns: &[String], kinds: &[String], row: &[Option<String>]) -> std::io::Result<()> {
         self.rows += 1;
         if !self.json {
             let plain = |v: &Option<String>| v.as_ref().map(|v| if of == Kind::Sqlite { unmarked(v).to_string() } else { v.clone() });
@@ -100,7 +93,7 @@ impl Out<'_> {
             if v.is_none() && of == Kind::Mongo {
                 continue;
             }
-            let v = v.as_ref().map_or("null".into(), |v| as_json(db, of, &kinds[i], v));
+            let v = v.as_ref().map_or("null".into(), |v| as_json(of, &kinds[i], v));
             write!(self.to, "{}{}: {v}", if first { "" } else { ", " }, Value::from(columns[i].as_str()))?;
             first = false;
         }
@@ -150,18 +143,12 @@ impl App {
             What::Question(q) => {
                 let r = db.ask(q, MOST_OF_AN_ANSWER)?;
                 out.head(&r.columns).map_err(failed)?;
-                r.rows.iter().try_for_each(|row| out.row(&*db, of, &r.columns, &r.kinds, row)).map_err(failed)?;
+                r.rows.iter().try_for_each(|row| out.row(of, &r.columns, &r.kinds, row)).map_err(failed)?;
                 more = r.more;
             }
             What::Table(t, wish) => {
                 let t = self.find_table(&db.tables()?, t)?;
-                // All of it as it was at one moment, where the database can do that.
-                let still = db.hold_still().is_ok();
-                let done = table(&mut *db, of, &t, wish, &mut out, news);
-                if still {
-                    db.rest()?;
-                }
-                done?;
+                table(&mut *db, of, &t, wish, &mut out, news)?;
             }
         }
         out.end().map_err(failed)?;
@@ -198,7 +185,7 @@ fn table(db: &mut dyn Driver, of: Kind, t: &Table, wish: &Wish, out: &mut Out, n
     let mut fixed: Option<Vec<String>> = None;
     if of == Kind::Mongo && !out.json {
         let mut all: Vec<String> = vec![];
-        windows(db, t, &w, &mut |_, r| {
+        db.stream(t, &w, &mut |r| {
             let new: Vec<String> = r.columns.iter().filter(|c| !all.contains(c)).cloned().collect();
             all.extend(new);
             Ok(())
@@ -206,8 +193,14 @@ fn table(db: &mut dyn Driver, of: Kind, t: &Table, wish: &Wish, out: &mut Out, n
         fixed = Some(wish.order(&all));
     }
     let mut begun = false;
-    windows(db, t, &w, &mut |db, r| {
+    db.stream(t, &w, &mut |r| {
         let columns = fixed.clone().unwrap_or_else(|| wish.order(&r.columns));
+        if let Some(late) = r.columns.iter().find(|c| !columns.contains(c) && !wish.hidden.contains(c)) {
+            return Err(format!("Somebody has written a document with a new field, {late}, while this was saved. Save it again"));
+        }
+        if r.cut {
+            return Err(format!("{} holds values that are too long to be saved whole", t.shown()));
+        }
         if !begun {
             out.head(&columns).map_err(failed)?;
             begun = true;
@@ -216,39 +209,9 @@ fn table(db: &mut dyn Driver, of: Kind, t: &Table, wish: &Wish, out: &mut Out, n
         let kinds: Vec<String> = at.iter().map(|i| i.map_or(String::new(), |i| r.kinds[i].clone())).collect();
         for row in &r.rows {
             let row: Vec<_> = at.iter().map(|i| i.and_then(|i| row[i].clone())).collect();
-            out.row(db, of, &columns, &kinds, &row).map_err(failed)?;
+            out.row(of, &columns, &kinds, &row).map_err(failed)?;
         }
         news(out.rows);
         Ok(())
     })
 }
-/// Goes through a whole table. An empty one comes once, so that its columns are known as well.
-fn windows(
-    db: &mut dyn Driver,
-    t: &Table,
-    w: &Window,
-    each: &mut dyn FnMut(&dyn Driver, &rowcomb_drivers::Rows) -> Result<()>,
-) -> Result<()> {
-    let limit = if t.key.is_empty() || w.sort.is_some() { BY_PLACE } else { WINDOW };
-    let (mut after, mut n): (Vec<String>, usize) = (vec![], 0);
-    loop {
-        let r = db.rows(t, &Window { after: after.clone(), limit, ..w.clone() })?;
-        if r.cut {
-            return Err(format!("{} holds values that are too long to be saved whole", t.shown()));
-        }
-        each(db, &r)?;
-        n += r.rows.len();
-        let Some(last) = r.rows.last().filter(|_| r.more) else { return Ok(()) };
-        after = if w.sort.is_some() {
-            vec![n.to_string()]
-        } else if t.key.is_empty() {
-            vec![last.last().cloned().flatten().ok_or("The place of a row isn't known")?]
-        } else {
-            t.key
-                .iter()
-                .map(|k| r.columns.iter().position(|c| c == k).and_then(|i| last[i].clone()).ok_or("The key of a row isn't known"))
-                .collect::<std::result::Result<_, _>>()?
-        };
-    }
-}
-const _: () = assert!(MOST_ROWS < WINDOW);

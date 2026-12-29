@@ -246,7 +246,18 @@ impl Store {
         // Only now, because nobody can take them back. A table that was made again has counters of its own.
         let made: Vec<String> = plan.iter().filter(|b| matches!(b.how, How::Whole { again: true })).map(|b| b.table.shown()).collect();
         let own = |n: &&Counter| scope == Scope::Everything || n.of.as_ref().is_some_and(|t| made.contains(t));
-        let counters: Vec<_> = c.counters.iter().filter(own).cloned().collect();
+        let mut counters: Vec<_> = c.counters.iter().filter(own).cloned().collect();
+        // Rows of another database bring numbers that weren't given out here yet, and the next one would be there already.
+        if c.elsewhere.is_some() && scope != Scope::Everything {
+            let here = db.counters()?;
+            let ahead = |n: &&Counter| {
+                n.of.as_ref().is_some_and(|t| planned.contains(t))
+                    && !counters.contains(n)
+                    && here.iter().any(|h| h.name == n.name && (n.last, n.used) > (h.last, h.used))
+            };
+            let more: Vec<_> = c.counters.iter().filter(ahead).cloned().collect();
+            counters.extend(more);
+        }
         db.set_counters(&counters)?;
         Ok(changes)
     }

@@ -298,10 +298,48 @@ pub(crate) fn counted_window(w: &Window, all: impl FnOnce() -> Result<u64>) -> R
     Ok((first, end - first))
 }
 
+/// Takes some rows of many.
+pub type Piece<'a> = &'a mut dyn FnMut(&Rows) -> Result<()>;
+/// Hands rows on before they take much memory, however many there are and however long they are.
+pub(crate) struct Pieces<'a> {
+    each: Piece<'a>,
+    piece: Rows,
+    bytes: usize,
+    sent: bool,
+}
+impl<'a> Pieces<'a> {
+    const ROWS: usize = 5_000;
+    const BYTES: usize = 4 << 20;
+    pub fn new(t: &Table, each: Piece<'a>) -> Pieces<'a> {
+        let of = |f: fn(&Column) -> &String| t.columns.iter().map(f).cloned().collect();
+        let piece = Rows { columns: of(|c| &c.name), kinds: of(|c| &c.kind), rows: vec![], more: false, cut: false };
+        Pieces { each, piece, bytes: 0, sent: false }
+    }
+    pub fn push(&mut self, row: Vec<Option<String>>) -> Result<()> {
+        self.bytes += row.iter().flatten().map(String::len).sum::<usize>() + 24 * row.len();
+        self.piece.rows.push(row);
+        if self.piece.rows.len() >= Self::ROWS || self.bytes >= Self::BYTES { self.send() } else { Ok(()) }
+    }
+    fn send(&mut self) -> Result<()> {
+        (self.each)(&self.piece)?;
+        self.piece.rows.clear();
+        (self.bytes, self.sent) = (0, true);
+        Ok(())
+    }
+    pub fn end(mut self) -> Result<()> {
+        if self.sent && self.piece.rows.is_empty() { Ok(()) } else { self.send() }
+    }
+}
+/// So long a single statement may take that goes through a whole table to save it.
+pub(crate) const HOURS: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
 /// One family of databases: what the memory needs, and what people and agents look at.
 pub trait Driver: Keep + Send {
     /// One window of a table's rows.
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows>;
+    /// Every row that a window would show if it had no end, in pieces: each row once, whoever writes meanwhile. The first piece names the
+    /// columns, also if there is no row at all.
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()>;
     /// How many rows a window without a limit would have. That can take long in a large table.
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64>;
     /// One question by somebody else. The database itself has to keep it from writing.
@@ -332,10 +370,6 @@ pub trait Driver: Keep + Send {
     fn parts(&mut self, t: &Table) -> Result<Vec<Object>> {
         let itself = |o: &Object| ["table", "view", "materialized view"].contains(&o.kind.as_str()) && t.is_called(&o.name);
         Ok(self.objects()?.into_iter().filter(|o| o.of.as_ref().map_or_else(|| itself(o), |of| t.is_called(of))).collect())
-    }
-    /// A value as JSON, for databases whose values have more types than JSON.
-    fn as_json(&self, _v: &str) -> Option<String> {
-        None
     }
     /// Which server this is, with its version, for people.
     fn server(&mut self) -> Result<String>;

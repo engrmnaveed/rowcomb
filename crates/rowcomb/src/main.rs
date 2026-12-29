@@ -392,7 +392,7 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             _ => return Err("Say which database: rowcomb checkpoints <database>".into()),
         },
         "keep" => match rest {
-            [d, which, called] => app().and_then(|a| a.keep(d, which, called)),
+            [d, which, called] => app().and_then(|a| a.keep(d, which, called, &mut Terminal)),
             _ => return Err("Say which one, and how to call it: rowcomb keep <database> <checkpoint> <name>".into()),
         },
         _ => return Err(format!("Rowcomb doesn't know \"{name}\", or what comes after it. Try rowcomb --help")),

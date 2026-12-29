@@ -267,11 +267,16 @@ impl App {
         Ok(Answer { json, text })
     }
 
-    /// Gives a checkpoint a name, so that it isn't cleaned away. Taking the name away isn't offered, because then an agent could do it.
-    pub fn keep(&self, name: &str, which: &str, called: &str) -> Result<Answer> {
+    /// Gives a checkpoint a name, so that it isn't cleaned away. One that has a name only gets another one from a person: under a name that is
+    /// free again, an agent could put another state, and somebody would roll back to that.
+    pub fn keep(&self, name: &str, which: &str, called: &str, person: &mut dyn Person) -> Result<Answer> {
         let d = self.database(name)?;
         let store = self.store(&d);
         let c = self.pick(&d, Some(which))?;
+        if let Some(own) = c.name.as_ref().filter(|n| *n != called.trim()) {
+            let what = format!("The checkpoint \"{own}\" of {}, taken {}, gets the name \"{}\".", d.name, ago(c.taken), called.trim());
+            confirm(person, &what, &d, &format!("rowcomb keep {} \"{own}\" \"{}\"", d.name, called.trim()))?;
+        }
         store.call(&c.id, called)?;
         let c = self.pick(&d, Some(&c.id))?;
         Ok(Answer {

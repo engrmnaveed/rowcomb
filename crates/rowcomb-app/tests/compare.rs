@@ -1,5 +1,8 @@
 //! Which databases may be compared, how far, and what is said about it. That the differences are the right ones is tested in rowcomb-memory.
-use rowcomb_app::{App, labels::Person};
+use rowcomb_app::{
+    App,
+    labels::{Nobody, Person},
+};
 use rowcomb_memory::What;
 use std::fs;
 
@@ -81,4 +84,27 @@ fn two_files_are_compared_and_made_alike() {
     let c = app().store(&d).find(done.json["before"]["id"].as_str().unwrap()).unwrap();
     app().roll_back(&d, &c, &What::Everything, None).unwrap();
     assert_eq!(ask("early.db", "select group_concat(id || kind) from (select * from trees order by id)"), "1Apple,2Pear,3Fig,9New");
+}
+
+/// An agent can keep a checkpoint, and never take a name away from one, or put another state under it.
+#[test]
+fn a_name_is_only_changed_by_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let c = rusqlite::Connection::open(dir.path().join("orchard.db")).unwrap();
+    c.execute_batch("create table trees (id integer primary key)").unwrap();
+    let home = dir.path().join("home").to_string_lossy().into_owned();
+    let app = App::new(dir.path().to_path_buf(), [("ROWCOMB_HOME".to_string(), home)].into()).unwrap();
+    let take = |app: &App| {
+        app.checkpoint("orchard.db", false, &mut Nobody, &mut |_, _, _| {}).unwrap().json["checkpoint"]["id"].as_str().unwrap().to_string()
+    };
+    let first = take(&app);
+    app.keep("orchard.db", &first, "before the move", &mut Nobody).unwrap();
+    app.keep("orchard.db", &first, "before the move", &mut Nobody).unwrap();
+    assert!(app.keep("orchard.db", &first, "old", &mut Nobody).unwrap_err().contains("Only a person"));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = take(&app);
+    assert!(app.keep("orchard.db", &second, "before the move", &mut Nobody).unwrap_err().contains("already"));
+    app.keep("orchard.db", &first, "old", &mut Yes("orchard.db", String::new())).unwrap();
+    assert_eq!(app.store(&app.fresh("orchard.db").unwrap()).find("old").unwrap().id, first);
 }

@@ -1,7 +1,8 @@
 //! ClickHouse, over the HTTP that every server of it speaks. Rowcomb only looks at it: rows there have no key that names them, and nothing
 //! can be taken back in one step. Every request says that it may only read, and the server holds it to that.
 use crate::{
-    Back, Column, Counter, Driver, Edit, Feed, Keep, Object, Plan, Result, Rights, Rows, Run, Scope, Table, Take, Way, Window, plan,
+    Back, Column, Counter, Driver, Edit, Feed, HOURS, Keep, Object, Piece, Pieces, Plan, Result, Rights, Rows, Run, Scope, Table, Take,
+    Way, Window, plan,
     wire::{Need, Wire},
 };
 use rowcomb_reach::address::Address;
@@ -71,6 +72,60 @@ fn holds_others(kind: &str) -> bool {
         .iter()
         .any(|k| kind.starts_with(k))
 }
+/// The values of a line. `whole` says which of them are lists and the like.
+fn cells(line: &[u8], whole: &[bool]) -> Vec<Option<String>> {
+    let cell = |(i, v): (usize, &[u8])| {
+        if whole.get(i) == Some(&true) && v != b"\\N" { Some(String::from_utf8_lossy(v).into_owned()) } else { value(v) }
+    };
+    line.split(|b| *b == b'\t').enumerate().map(cell).collect()
+}
+/// The names of columns, or their types.
+fn named(line: &[u8]) -> Vec<String> {
+    let all = line.split(|b| *b == b'\t').map(|v| value(v).unwrap_or_default());
+    if line.is_empty() { vec![] } else { all.collect() }
+}
+fn broken(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "It took too long".to_string(),
+        _ => format!("The connection broke: {e}"),
+    }
+}
+/// What follows the head of an answer, in pieces that each say their size, or in one.
+struct Body {
+    from: BufReader<Wire>,
+    chunked: bool,
+    left: u64,
+    begun: bool,
+    done: bool,
+}
+impl Read for Body {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            if !self.chunked || self.done {
+                return Ok(0);
+            }
+            if self.begun {
+                self.from.read_exact(&mut [0; 2])?;
+            }
+            let mut l = vec![];
+            (&mut self.from).take(100).read_until(b'\n', &mut l)?;
+            let size = String::from_utf8_lossy(&l);
+            let size = u64::from_str_radix(size.trim().split(';').next().unwrap_or(""), 16);
+            self.left = size.map_err(|_| std::io::Error::other("the answer can't be read"))?;
+            (self.begun, self.done) = (true, self.left == 0);
+            if self.done {
+                return Ok(0);
+            }
+        }
+        let n = (&mut self.from).take(self.left).read(to)?;
+        // Without a size, the end of the connection is the end of the answer.
+        if n == 0 && !to.is_empty() && self.left < u64::MAX - (1 << 60) {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
 type Told = (Vec<String>, Vec<String>, Vec<Vec<Option<String>>>);
 
 impl ClickHouse {
@@ -109,8 +164,9 @@ impl ClickHouse {
         if let At::Host(_, p) | At::Behind { port: p, .. } = &self.address.at { *p } else { 0 }
     }
 
-    /// Sends one statement, and returns names, types and rows. Never more than `most` rows and one block of the server's.
-    fn send(&self, sql: &str, most: usize) -> Result<Told> {
+    /// Sends one statement, and returns its answer to read from, and in which form that is. Never more than `most` rows and one block of the
+    /// server's, unless all are wanted.
+    fn request(&self, sql: &str, most: Option<usize>) -> Result<(BufReader<Body>, String)> {
         let (mut wire, need) = Wire::open(&self.address, &self.way, &[])?;
         wire.patience(Some(Duration::from_secs(self.patience + 10)));
         if self.wants() {
@@ -125,8 +181,8 @@ impl ClickHouse {
             ("database", self.address.database.clone()),
             ("default_format", "TabSeparatedWithNamesAndTypes".into()),
             ("max_execution_time", self.patience.to_string()),
-            ("max_result_rows", most.to_string()),
-            ("result_overflow_mode", "break".into()),
+            ("max_result_rows", most.map(|m| m.to_string()).unwrap_or_default()),
+            ("result_overflow_mode", most.map(|_| "break".into()).unwrap_or_default()),
             // So that an error in the middle is told as one.
             ("wait_end_of_query", "1".into()),
         ];
@@ -138,10 +194,6 @@ impl ClickHouse {
             self.password,
             sql.len()
         );
-        let broken = |e: std::io::Error| match e.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "It took too long".to_string(),
-            _ => format!("The connection broke: {e}"),
-        };
         wire.write_all(head.as_bytes()).and_then(|_| wire.write_all(sql.as_bytes())).and_then(|_| wire.flush()).map_err(broken)?;
         let mut from = BufReader::with_capacity(64 << 10, wire);
         let mut line = || -> Result<String> {
@@ -167,29 +219,23 @@ impl ClickHouse {
                 _ => {}
             }
         }
-        let mut body = vec![];
-        if chunked {
-            loop {
-                let mut l = vec![];
-                (&mut from).take(100).read_until(b'\n', &mut l).map_err(broken)?;
-                let size = String::from_utf8_lossy(&l);
-                let size = u64::from_str_radix(size.trim().split(';').next().unwrap_or(""), 16).map_err(|_| "The answer can't be read")?;
-                if size == 0 || body.len() as u64 + size > MOST_BYTES {
-                    if size > 0 {
-                        return Err("This answer is too large to be shown. Ask for fewer columns or rows".into());
-                    }
-                    break;
-                }
-                (&mut from).take(size).read_to_end(&mut body).map_err(broken)?;
-                let mut end = [0; 2];
-                from.read_exact(&mut end).map_err(broken)?;
-            }
-        } else {
-            (&mut from).take(length.unwrap_or(MOST_BYTES).min(MOST_BYTES)).read_to_end(&mut body).map_err(broken)?;
-        }
+        let left = if chunked { 0 } else { length.unwrap_or(u64::MAX) };
+        let mut body = BufReader::with_capacity(64 << 10, Body { from, chunked, left, begun: false, done: false });
         if status != 200 {
-            let why = String::from_utf8_lossy(&body);
+            let mut why = vec![];
+            (&mut body).take(MOST_BYTES).read_to_end(&mut why).map_err(broken)?;
+            let why = String::from_utf8_lossy(&why);
             return Err(if why.trim().is_empty() { format!("The server answered with the status {status}") } else { told(&why) });
+        }
+        Ok((body, format))
+    }
+    /// The same with all of the answer: names, types and rows.
+    fn send(&self, sql: &str, most: usize) -> Result<Told> {
+        let (from, format) = self.request(sql, Some(most))?;
+        let mut body = vec![];
+        from.take(MOST_BYTES + 1).read_to_end(&mut body).map_err(broken)?;
+        if body.len() as u64 > MOST_BYTES {
+            return Err("This answer is too large to be shown. Ask for fewer columns or rows".into());
         }
         let mut lines = body.split(|b| *b == b'\n');
         // A question can ask for another form. Then its lines are shown as they are.
@@ -197,15 +243,11 @@ impl ClickHouse {
             let rows = lines.filter(|l| !l.is_empty()).map(|l| vec![Some(String::from_utf8_lossy(l).into_owned())]).collect();
             return Ok((vec![format], vec!["String".into()], rows));
         }
-        let mut one = || lines.next().filter(|l| !l.is_empty()).map(|l| l.split(|b| *b == b'\t').map(value).collect::<Vec<_>>());
-        let names = |r: Option<Vec<Option<String>>>| r.unwrap_or_default().into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>();
-        let (columns, kinds) = (names(one()), names(one()));
-        // An empty text alone in a row makes an empty line, so only the last one is no row.
+        let mut one = || lines.next().map(named).unwrap_or_default();
+        let (columns, kinds) = (one(), one());
         let whole: Vec<bool> = kinds.iter().map(|k| holds_others(k)).collect();
-        let cell = |(i, v): (usize, &[u8])| {
-            if whole.get(i) == Some(&true) && v != b"\\N" { Some(String::from_utf8_lossy(v).into_owned()) } else { value(v) }
-        };
-        let mut rows: Vec<Vec<Option<String>>> = lines.map(|l| l.split(|b| *b == b'\t').enumerate().map(cell).collect()).collect();
+        // An empty text alone in a row makes an empty line, so only the last one is no row.
+        let mut rows: Vec<Vec<Option<String>>> = lines.map(|l| cells(l, &whole)).collect();
         rows.pop();
         Ok((columns, kinds, rows))
     }
@@ -214,13 +256,14 @@ impl ClickHouse {
     /// another one, without running it. Only what reads can stand there.
     fn only_reads(&self, question: &str) -> Result<()> {
         let first = question.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
-        // These can't be a part of a question, and all of them only tell something.
-        if ["show", "describe", "desc", "explain", "exists"].contains(&first.as_str()) {
+        // These can't be a part of a question, and all of them only tell something. `describe` isn't among them, because it can be about a
+        // file or another server, and goes there without the right that a question would need for it.
+        if ["show", "explain", "exists"].contains(&first.as_str()) {
             return Ok(());
         }
         // How a whole answer is written is no part of a question.
         let bare = question
-            .to_lowercase()
+            .to_ascii_lowercase()
             .rfind("format")
             .filter(|i| question[i + 6..].trim().chars().all(char::is_alphanumeric))
             .map_or(question, |i| &question[..i]);
@@ -265,6 +308,33 @@ impl Driver for ClickHouse {
         rows.iter_mut().enumerate().for_each(|(i, r)| r.push(Some((skip + i as u64 + 1).to_string())));
         let of = |f: fn(&Column) -> &String| t.columns.iter().map(f).cloned().collect();
         Ok(Rows { columns: of(|c| &c.name), kinds: of(|c| &c.kind), rows, more, cut: false })
+    }
+    fn stream(&mut self, t: &Table, w: &Window, each: Piece) -> Result<()> {
+        let mut order = String::new();
+        if let Some((column, falling)) = &w.sort {
+            if !t.columns.iter().any(|c| c.name == *column) {
+                return Err(format!("{} has no column {column}", t.name));
+            }
+            order = format!(" order by {} {}", name(column), if *falling { "desc" } else { "asc" });
+        }
+        let columns: Vec<String> = t.columns.iter().map(|c| name(&c.name)).collect();
+        let sql = format!("select {} from {}{}{order}", columns.join(", "), name(&t.name), Self::condition(t, w));
+        let patience = std::mem::replace(&mut self.patience, HOURS.as_secs());
+        let done = self.request(&sql, None);
+        self.patience = patience;
+        let mut from = done?.0;
+        let whole: Vec<bool> = t.columns.iter().map(|c| holds_others(&c.kind)).collect();
+        let (mut out, mut line, mut n) = (Pieces::new(t, each), vec![], 0u64);
+        while from.read_until(b'\n', &mut line).map_err(broken)? > 0 {
+            line.pop();
+            n += 1;
+            // Names and types come first.
+            if n > 2 {
+                out.push(cells(&line, &whole))?;
+            }
+            line.clear();
+        }
+        out.end()
     }
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64> {
         self.number(&format!("select count() from {}{}", name(&t.name), Self::condition(t, w)))

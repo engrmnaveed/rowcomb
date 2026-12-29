@@ -60,6 +60,15 @@ async function check(name, kind, address) {
       for (const w of [{ do: "type", column: "code", kind: "text" }, { do: "may be empty", column: "kind of", may: true }, { do: "default", column: "code", fallback: "1" }, { do: "new link", column: "row_id", to: "rows", toColumn: "id", gone: "" }]) await cannot(T, w);
       await cannot(T, { do: "new column", column: { name: "x", kind: "text", nullable: false, fallback: "" } });
     } else {
+      // A text that is too long for its new type is refused, and never cut off.
+      await assert.rejects(make(T, { do: "type", column: "kind of", kind: "varchar(5)" }), /too long|invalid default/i);
+      if (my) {
+        const own = (t) => t.parts.find((p) => p.kind === "table").sql;
+        t = await make(T, { do: "may be empty", column: "size", may: true });
+        assert.match(own(t), /`size` enum\('very  big','b'\) .*DEFAULT 'very  big' COMMENT 'two  spaces'/i);
+        t = await make(T, { do: "type", column: "tag", kind: "varchar(30)" });
+        assert.match(own(t), /`tag` varchar\(30\)( CHARACTER SET utf8mb4)? COLLATE utf8mb4_bin/i);
+      }
       // Whatever else belongs to the column stays.
       const says = (t) => t.parts.find((p) => p.kind === "table").sql;
       t = await make(T, { do: "type", column: "kind of", kind: "varchar(90)" });
@@ -123,7 +132,7 @@ try {
     }],
     ...[["MySQL", "mysql:8.4", "mysql"], ["MariaDB", "mariadb:11.4", "mariadb"]].map(([name, image, client]) => [name, async () => {
       const { box, address, ask } = await b.mysql(image, client), q = (n) => `\`${n}\``;
-      ask(`${ORCHARD(q, "id int primary key auto_increment, row_id int not null, `kind of` varchar(20) not null default 'not null, null' comment 'null or not null, (x)', code int, sort enum('a)','b') character set utf8mb4 null, height int, constraint tall check (height > 0)")}
+      ask(`${ORCHARD(q, "id int primary key auto_increment, row_id int not null, `kind of` varchar(20) not null default 'not null, null' comment 'null or not null, (x)', code int, sort enum('a)','b') character set utf8mb4 null, size enum('very  big','b') not null default 'very  big' comment 'two  spaces', tag varchar(9) character set utf8mb4 collate utf8mb4_bin, height int, constraint tall check (height > 0)")}
         create trigger grown before update on \`Tr ees\` for each row set new.height = 1;`);
       await check(name, "mysql", address); docker("rm", "-f", box);
     }]),

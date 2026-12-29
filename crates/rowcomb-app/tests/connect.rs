@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 fn app(dir: &Path) -> App {
     let shell = [("ROWCOMB_HOME", dir.join("home").to_string_lossy().into_owned()), ("PATH", String::new())];
-    App::new(dir.to_path_buf(), shell.into_iter().map(|(k, v)| (k.to_string(), v)).collect()).unwrap()
+    App::new(dir.join("orchard"), shell.into_iter().map(|(k, v)| (k.to_string(), v)).collect()).unwrap()
 }
 fn names(a: &App) -> Vec<String> {
     let list = a.list().unwrap().json;
@@ -25,7 +25,7 @@ fn written(dir: &Path) -> String {
 #[test]
 fn only_a_person_adds_a_database_on_the_page() {
     let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::create_dir_all(dir.path().join("orchard/.git")).unwrap();
     // Outside of the project, so that it isn't found by itself.
     let other = tempfile::tempdir().unwrap();
     let file = other.path().join("orchard.db");

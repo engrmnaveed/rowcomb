@@ -193,7 +193,8 @@ export function checkpointMenu(name: string, id: string): Entry[] {
     // The question comes after the comparison, so that it says what will happen.
     { name: "Roll back everything to it…", icon: "undo", run: () => void rollBackTo(name, id) },
     "-",
-    { name: p?.name ? "Give it another name…" : "Keep it under a name…", icon: "mark", run: () => askForName(name, id) },
+    !p?.name && { name: "Keep it under a name…", icon: "mark", run: () => askForName(name, id) },
+    !!p?.name && { name: "Copy the command that gives it another name", icon: "mark", run: () => void copyText(`rowcomb keep ${name} ${id} "${p.name}"`, "The command for your own terminal") },
     // An agent can press what is on this page, and it must never take away the way back.
     { name: "Copy the command that deletes it", run: () => void copyText(`rowcomb forget ${name} ${id}`, "The command for your own terminal") },
   ];

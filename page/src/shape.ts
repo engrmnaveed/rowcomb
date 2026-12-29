@@ -53,7 +53,8 @@ function without(text: string): string {
     if (plain && /^null$/i.test(w.is) && before !== "default") { if (before === "not") { while (out.pop()?.toLowerCase() !== "not"); } continue; }
     out.push(w.is);
   }
-  return out.join("").replace(/ {2,}/g, " ").trim();
+  // Where something went, two spaces are left. Inside of quotes, every one of them counts.
+  return out.filter((x, i) => !(/^\s+$/.test(x) && /^\s+$/.test(out[i - 1] ?? ""))).join("").trim();
 }
 
 /** `q` puts a name in quotes if it needs them, and `full` does it for a whole table with its schema. */
@@ -88,11 +89,16 @@ export function statement(kind: string, t: Table | null, all: Part[], w: Wish, q
     case "remove table": return text(`drop ${t!.kind === "view" || t!.kind === "materialized view" ? t!.kind : "table"} ${on}`);
     case "new column": return lite && !w.column.nullable && !w.column.fallback.trim() ? { why: "The rows that are there need a value, so a column that is never empty needs a default" } : text(`${alter} add column ${column(w.column)}`);
     case "rename column": return text(`${alter} rename column ${q(w.column)} to ${q(w.to)}`);
-    case "type": return lite ? { why: OLD } : my ? again(w.column, (d) => w.kind.trim() + d.slice(typeOf(d).length)) : text(`${alter} alter column ${q(w.column)} type ${w.kind.trim()} using ${q(w.column)}::${w.kind.trim()}`);
+    case "type": return lite ? { why: OLD } : my ? again(w.column, (d) => {
+      const was = typeOf(d), letters = /char|text|enum|set/i, order = / (CHARACTER SET|COLLATE) .*$/i;
+      // How texts are compared stays, unless the new type says something else.
+      return w.kind.trim() + (letters.test(w.kind) && !order.test(w.kind) ? order.exec(was)?.[0] ?? "" : "") + d.slice(was.length);
+    // With its own type there, PostgreSQL would cut off a text that is too long. As a plain text it refuses that.
+    }) : text(`${alter} alter column ${q(w.column)} type ${w.kind.trim()} using ${q(w.column)}::${/^(var)?char|^character|^bpchar/i.test(w.kind.trim()) ? "text" : w.kind.trim()}`);
     case "may be empty": {
       if (lite) return { why: OLD };
       if (!my) return text(`${alter} alter column ${q(w.column)} ${w.may ? "drop" : "set"} not null`);
-      return again(w.column, (d) => { const kind = typeOf(d); return `${kind} ${w.may ? "null" : "not null"} ${without(d.slice(kind.length)).replace(w.may ? /$^/ : /\bDEFAULT NULL\b/i, "").trim()}`.trim().replace(/ {2,}/g, " "); });
+      return again(w.column, (d) => { const kind = typeOf(d); const rest = without(d.slice(kind.length)); return `${kind} ${w.may ? "null" : "not null"} ${w.may ? rest : rest.replace(/^DEFAULT NULL\b ?/i, "")}`.trim(); });
     }
     case "default": return lite ? { why: OLD } : text(`${alter} alter column ${q(w.column)} ${w.fallback.trim() ? `set default ${w.fallback.trim()}` : "drop default"}`);
     case "remove column": return text(`${alter} drop column ${q(w.column)}`);

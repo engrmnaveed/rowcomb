@@ -193,6 +193,7 @@ impl Server {
         };
         note().map_err(|e| format!("{} can't be written: {e}", file.display()))?;
         self.listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        self.app.drop_left_behind();
         let mut looked = Instant::now();
         loop {
             match self.listener.accept() {
@@ -232,6 +233,7 @@ impl Server {
     }
     /// Takes the note away that leads here, but not one of a newer server for the same project.
     fn forget(&self, file: &Path) {
+        self.app.drop_all_sent();
         if fs::read_to_string(file).is_ok_and(|t| t.contains(&self.key)) {
             let _ = fs::remove_file(file);
         }

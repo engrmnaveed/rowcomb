@@ -96,6 +96,44 @@ pub fn decode(text: &[u8], a: Affinity) -> Value {
     }
     Value::Text(s.into_owned())
 }
+/// A value out of a file as `decode` wants it, for a column of this kind. `quoted` is one that JSON says is a text. A mark in it only counts if
+/// Rowcomb has written it there when it saved a table, because a text such as `\temp` is none. What the column would keep less exactly than
+/// it stands there is refused.
+pub fn given(v: &str, kind: &str, quoted: bool) -> Result<String, String> {
+    let a = Affinity::of(kind);
+    let ours = v.starts_with("\\t\\")
+        || v.strip_prefix("\\x").is_some_and(|r| a != Affinity::Text && from_hex(r).is_some())
+        // Four of them are more likely a letter as JSON writes it.
+        || v.strip_prefix("\\u").is_some_and(|r| r.len() != 4 && from_hex(r).is_some_and(|b| std::str::from_utf8(&b).is_err()));
+    if ours {
+        return Ok(v.into());
+    }
+    let numbers = matches!(a, Affinity::Integer | Affinity::Real | Affinity::Numeric);
+    if numbers && ["inf", "-inf"].contains(&v) {
+        return Ok(format!("\\r{v}"));
+    }
+    if v.starts_with('\\') {
+        return Ok(format!("\\t{v}"));
+    }
+    if numbers && loses(v) {
+        return Err(format!("{v} has more digits than SQLite keeps in a column of numbers"));
+    }
+    Ok(if quoted { format!("\\t{v}") } else { v.into() })
+}
+/// Whether a number as a column of numbers keeps it is another one than what stands here.
+fn loses(v: &str) -> bool {
+    let own = v.strip_prefix('-').unwrap_or(v);
+    let plain = !own.is_empty() && own.bytes().all(|b| b.is_ascii_digit() || b == b'.') && own.matches('.').count() < 2;
+    // Few digits always fit, and every whole number of 64 bits.
+    if !plain || own.len() <= 15 || v.parse::<i64>().is_ok() {
+        return false;
+    }
+    let digits = |t: &str| {
+        let t = t.split('e').next().unwrap_or("").replace(['.', '-'], "");
+        t.trim_start_matches('0').trim_end_matches('0').to_string()
+    };
+    v.parse::<f64>().is_ok_and(|r| digits(own) != digits(&format!("{r:e}")))
+}
 /// Whether this stands for text that isn't valid.
 pub fn is_broken_text(text: &[u8]) -> bool {
     text.starts_with(b"\\u") && matches!(decode(text, Affinity::Text), Value::Blob(_))
@@ -115,6 +153,28 @@ pub fn show(v: ValueRef<'_>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_of_a_file_is_no_mark() {
+        for (v, kind, value) in [
+            ("\\temp\\apples", "text", Value::Text("\\temp\\apples".into())),
+            ("\\i5", "text", Value::Text("\\i5".into())),
+            ("\\x41", "text", Value::Text("\\x41".into())),
+            ("\\x41", "blob", Value::Blob(vec![0x41])),
+            ("\\u0041", "text", Value::Text("\\u0041".into())),
+            ("\\t\\x41", "blob", Value::Text("\\x41".into())),
+            ("inf", "real", Value::Real(f64::INFINITY)),
+            ("inf", "text", Value::Text("inf".into())),
+            ("9223372036854775807", "integer", Value::Integer(i64::MAX)),
+            ("0.1000000000000000", "real", Value::Text("0.1000000000000000".into())),
+        ] {
+            assert_eq!(decode(given(v, kind, false).unwrap().as_bytes(), Affinity::of(kind)), value, "{v} in {kind}");
+        }
+        for v in ["12345678901234567891", "0.12345678901234567890"] {
+            assert!(given(v, "numeric", false).is_err() && given(v, "real", false).is_err() && given(v, "text", false).is_ok(), "{v}");
+        }
+        assert_eq!(decode(given("5", "", true).unwrap().as_bytes(), Affinity::None), Value::Text("5".into()));
+    }
 
     #[test]
     fn every_value_comes_back_as_what_it_was() {

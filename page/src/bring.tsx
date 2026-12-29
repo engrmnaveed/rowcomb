@@ -7,8 +7,11 @@ import { back } from "./keys";
 import { Key } from "./small";
 import { catchUpWith, draw, openTable, openTab, state, tell, why } from "./state";
 
-interface Look { table: string; form: string; rows: number; columns: string[]; first: Value[][]; statement: string | null; goes: (string | null)[]; why: string | null }
+interface Look { table: string; form: string; rows: number; columns: string[]; first: Value[][]; statement: string | null; goes: (string | null)[]; why: string | null; too_large: boolean }
 export interface Bringing { db: string; table: string; isNew: boolean; file: string; id: string; sent: number; size: number; leave: string[]; statement: string | null; look: Look | null; busy: boolean; why: string }
+
+// A page that goes away can still say that nobody needs its copy any more.
+addEventListener("pagehide", () => { const id = state.bringing?.id; if (id) void ask("drop-file", { file: id }, true).catch(() => {}); });
 
 /** Lets the user choose a file. Without a table, a new one is made of it. */
 export function chooseFile(name: string, table: string | null) {
@@ -46,11 +49,11 @@ async function write(b: Bringing) {
   if (b.busy || b.why || !b.look) return;
   b.busy = true; draw();
   try {
-    const r = await ask<{ rows: number; table: string }>("bring", wish(b));
+    const r = await ask<{ rows: number; left_out: number; table: string }>("bring", wish(b));
     b.id = ""; state.overlay = null; state.bringing = null;
     await catchUpWith(b.db, true);
     await openTable(b.db, r.table);
-    tell(`${r.rows.toLocaleString("en")} rows are in ${r.table} now`, { action: { name: "Show what changed", run: () => openTab({ kind: "overview", db: b.db }) } });
+    tell(`${r.rows.toLocaleString("en")} rows are in ${r.table} now${r.left_out ? `. The database left ${r.left_out.toLocaleString("en")} out, as a trigger can do` : ""}`, { action: { name: "Show what changed", run: () => openTab({ kind: "overview", db: b.db }) } });
   } catch (e) { b.why = why(e); b.busy = false; draw(); }
 }
 
@@ -69,7 +72,7 @@ export function Bring() {
           <tbody>{l.first.slice(0, 8).map((r, i) => <tr key={i}>{r.map((v, k) => <td key={k} class={v === null ? "null" : b.leave.includes(l.columns[k]!) ? "faint" : ""}>{v === null ? "NULL" : v === "" ? <i class="faint">empty</i> : v.length > 60 ? `${v.slice(0, 60)}…` : v}</td>)}</tr>)}</tbody></table></div>
         {b.isNew && l.statement === null && <label class="line"><span>Name</span><input class="field" spellcheck={false} value={b.table} onInput={(e) => change(() => { b.table = e.currentTarget.value; })} /></label>}
         {b.isNew && b.statement !== null && <label class="block"><span class="quiet">The table is made with this. Change it if you want other types or another name:</span><textarea class="field code" spellcheck={false} rows={Math.min(14, b.statement.split("\n").length + 1)} value={b.statement} onInput={(e) => change(() => { b.statement = e.currentTarget.value; })} /></label>}
-        <ul><li>First takes a checkpoint, so this can be rolled back.</li><li>All rows are written, or none if one of them doesn't fit.</li></ul>
+        <ul><li>{l.too_large ? `${b.table} is too large to be copied, so there is no way back with Rowcomb.` : "First takes a checkpoint, so this can be rolled back."}</li><li>All rows are written, or none if one of them doesn't fit.</li></ul>
       </>}
       {b.why && <p class="gone wrap" role="alert">{b.why}</p>}
       <button class="btn go" type="submit" disabled={b.busy || !l || !!b.why}><Key k="Enter" /> {b.busy && l ? "Writing…" : `Bring in ${l ? l.rows.toLocaleString("en") : ""} rows`}</button>

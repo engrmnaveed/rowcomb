@@ -4,10 +4,11 @@ use crate::{
     settings,
     text::{Node, Vars, code_value, env_file, fill, in_code, is_open, yaml},
 };
+#[cfg(not(unix))]
+use std::io::Read as _;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -138,8 +139,58 @@ pub fn is_worth_a_look(folder: &str) -> bool {
 }
 
 pub fn is_sqlite(path: &Path) -> bool {
-    let mut start = [0; 16];
-    fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"SQLite format 3\0"
+    match head_of(path) {
+        Head::Is(start) => start.starts_with(b"SQLite format 3\0"),
+        Head::Unread(bytes) => bytes >= 512 && bytes % 512 == 0,
+        Head::None => false,
+    }
+}
+/// How a file begins that may be a database.
+pub enum Head {
+    Is([u8; 20]),
+    /// There are too many such files, and only its size is known.
+    Unread(u64),
+    None,
+}
+/// On Unix, closing any handle of a file drops every lock that this whole program has on it. If SQLite is writing to it at that moment, for
+/// another request, others can write in the middle of that, and somebody's row is lost. So a database is opened once here, and that handle is
+/// never closed.
+#[cfg(unix)]
+pub fn head_of(path: &Path) -> Head {
+    use std::{
+        os::unix::fs::{FileExt as _, MetadataExt as _},
+        sync::Mutex,
+    };
+    static OPEN: Mutex<BTreeMap<(u64, u64), fs::File>> = Mutex::new(BTreeMap::new());
+    const MOST: usize = 100;
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let id = |m: &fs::Metadata| (m.dev(), m.ino());
+    let Ok(about) = fs::metadata(path).map_err(drop).and_then(|m| if m.is_file() { Ok(m) } else { Err(()) }) else { return Head::None };
+    let mut start = [0; 20];
+    if let Some(f) = open.get(&id(&about)) {
+        return if f.read_exact_at(&mut start, 0).is_ok() { Head::Is(start) } else { Head::None };
+    }
+    if open.len() >= MOST {
+        return Head::Unread(about.len());
+    }
+    let Ok(f) = fs::File::open(path) else { return Head::None };
+    let read = f.read_exact_at(&mut start, 0).is_ok();
+    // An empty one can become a database at this very moment. What holds something else never has a lock of SQLite.
+    if !read || start.starts_with(b"SQLite") {
+        match f.metadata() {
+            Ok(m) if !open.contains_key(&id(&m)) => drop(open.insert(id(&m), f)),
+            _ => std::mem::forget(f),
+        }
+    }
+    if read { Head::Is(start) } else { Head::None }
+}
+#[cfg(not(unix))]
+pub fn head_of(path: &Path) -> Head {
+    let mut start = [0; 20];
+    match fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)) {
+        Ok(()) => Head::Is(start),
+        Err(_) => Head::None,
+    }
 }
 
 /// What a word such as `prod` in a file's or section's name says about its use. Only a hint.

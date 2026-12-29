@@ -38,10 +38,11 @@ const secret = (() => {
   return sessionStorage.getItem("rowcomb") ?? "none";
 })();
 
-export async function ask<T>(what: string, body: object = {}): Promise<T> {
+/** `last` is for a page that goes away, whose question shall still arrive. */
+export async function ask<T>(what: string, body: object = {}, last = false): Promise<T> {
   let answer: Response;
   try {
-    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": secret }, body: JSON.stringify(body) });
+    answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": secret }, body: JSON.stringify(body), keepalive: last });
   } catch {
     throw new Error("Rowcomb has stopped. Start it again with: rowcomb");
   }

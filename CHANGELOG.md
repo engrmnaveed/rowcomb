@@ -4,6 +4,13 @@ What people notice, version by version. Everything else is in the pull requests.
 
 ## Next
 
+**Two faults are fixed that could touch your data. Please update.**
+
+- **SQLite: a row that your app wrote could get lost** if that happened in the moment in which Rowcomb wrote to the same file, for a roll back or a change by hand, and somebody looked at the page meanwhile. On macOS and Linux, looking at the file took away the protection of the write
+- **PostgreSQL behind a pooler,** such as PgBouncer, or the pooled addresses of hosting companies: settings that Rowcomb made for itself stayed on a connection that your app got next, among them a limit of 10 seconds for waiting on a lock, and for a moment an empty `search_path`. Now nothing that Rowcomb sets outlives its own transaction
+
+And this is new:
+
 - **What a table is made of,** in the words of its database: indexes, rules, triggers, links from other tables, and the text of a view. `rowcomb structure <database> <table>` says the same
 - **About a database:** its server and version, what your login may do in it, and its functions, types and the like. If a login can change production, Rowcomb says so. Also as `rowcomb about <database>`
 - **Checkpoints with a name** stay, while others make room for newer ones: with a right click on one, or `rowcomb keep`. `rowcomb checkpoints` lists them, and `rowcomb forget <database> <checkpoint>` deletes a single one
@@ -16,6 +23,8 @@ What people notice, version by version. Everything else is in the pull requests.
 - **Change the structure with forms:** add, rename and remove columns, change their type or default, add indexes and links, make, rename and remove tables. Each form shows the statement that it runs, and all of it can be rolled back
 - **Compare two databases** of the same kind, in how they are made and row by row, and make one like the other: a row, a table, or everything. In the menu of a database, or with `rowcomb compare` and `rowcomb make-like`. Of production, only the structure is compared, and it is never changed
 - **MySQL and MariaDB: a view that pointed to a missing table** comes back when you roll back. Before, the roll back stopped half way
+- **Rowcomb finds more databases by itself:** WordPress, Supabase on your own computer, Cloudflare's D1, settings in TOML, INI, YAML and JSON, and addresses that stand in the code which sets up the database
+- A checkpoint that has a name only gets another one in your own terminal. An agent could have put another state under its name
 - **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
 - In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own
 - With a menu open, a right click somewhere else opens the menu of that place. Before, it only closed the first one
