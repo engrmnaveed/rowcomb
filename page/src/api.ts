@@ -61,3 +61,15 @@ export function listen(database: string | null, heard: (what: "record" | "here" 
   news.addEventListener("record", () => heard("record", null));
   news.addEventListener("changed", (e) => heard("changed", pulse(e)));
 }
+
+/** The same for an answer that comes bit by bit. If it breaks off, this fails, so nobody takes a part for the whole. */
+export async function stream(what: string, body: object, take: (part: Uint8Array) => void): Promise<void> {
+  const answer = await fetch(`/api/${what}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Rowcomb": secret }, body: JSON.stringify(body) });
+  if (!answer.ok) throw new Error((await answer.json().catch(() => ({ why: "" }))).why || "Rowcomb doesn't answer any more");
+  const from = answer.body!.getReader();
+  for (;;) {
+    const { done, value } = await from.read().catch(() => { throw new Error("It broke off in the middle"); });
+    if (done) return;
+    take(value);
+  }
+}

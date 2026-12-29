@@ -1,6 +1,14 @@
 //! What the page can ask for. It is the same as what the commands offer, less what only a person in a terminal may do.
 use crate::{Counted, Server, http};
-use rowcomb_app::{App, Database, Window, data::Who, labels::Nobody, list::describe, record::now};
+use rowcomb_app::{
+    App, Database, Window,
+    bring::Into,
+    data::Who,
+    labels::Nobody,
+    list::describe,
+    record::now,
+    save::{What as Saved, Wish},
+};
 use rowcomb_memory::{Kind, What};
 use serde_json::{Value, json};
 use std::{io::Write as _, net::TcpStream, sync::Arc, time::Duration};
@@ -100,9 +108,87 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             let ssh = Some(some("ssh")).filter(|s| !s.is_empty());
             app.connect_on_page(some("name"), some("address"), ssh, some("password"), v["anyway"] == true, who)
         }
+        // A file from the browser. Whatever it holds, it is only written into a local or development database.
+        "part" => {
+            let part = base64::Engine::decode(&base64::prelude::BASE64_STANDARD, v["data"].as_str().unwrap_or(""))
+                .map_err(|_| "This part can't be read")?;
+            app.take_part(v["file"].as_str(), &part).map(|id| json!({"file": id}))
+        }
+        "look-at-file" | "bring" => {
+            let (file, table) = (text(v, "file")?, text(v, "table")?);
+            let path = app.sent(file)?;
+            let into = if v["new"] == true { Into::New(table, v["statement"].as_str()) } else { Into::Table(table) };
+            let leave = texts(&v["leave"]);
+            if what == "look-at-file" {
+                return app.look_at_file(text(v, "database")?, &path, &into, &leave);
+            }
+            let done = app.bring(text(v, "database")?, &path, &into, &leave)?;
+            app.drop_sent(file);
+            Ok(done)
+        }
+        "drop-file" => {
+            app.drop_sent(text(v, "file")?);
+            Ok(json!({}))
+        }
         // Nobody is there to confirm, so this can only make a label stricter.
         "label" => app.label(text(v, "database")?, text(v, "label")?, &mut Nobody).map(|a| a.json),
         _ => Err("Rowcomb doesn't know this".into()),
+    }
+}
+
+/// Sends an answer in pieces, whose length nobody knows at the beginning. Nothing goes out before the first piece is full, so that a wish that
+/// can't be fulfilled gets a plain answer.
+struct Pieces {
+    stream: TcpStream,
+    kind: &'static str,
+    held: Vec<u8>,
+    begun: bool,
+}
+impl Pieces {
+    fn send(&mut self) -> std::io::Result<()> {
+        if !self.begun {
+            let more = [("Connection", "close".to_string()), ("Transfer-Encoding", "chunked".to_string())];
+            self.stream.write_all((http::head(200, self.kind, &more) + "\r\n").as_bytes())?;
+            self.begun = true;
+        }
+        if !self.held.is_empty() {
+            self.stream.write_all(format!("{:x}\r\n", self.held.len()).as_bytes())?;
+            self.held.extend_from_slice(b"\r\n");
+            self.stream.write_all(&self.held)?;
+            self.held.clear();
+        }
+        Ok(())
+    }
+}
+impl std::io::Write for Pieces {
+    fn write(&mut self, from: &[u8]) -> std::io::Result<usize> {
+        self.held.extend_from_slice(from);
+        if self.held.len() >= 128 << 10 {
+            self.send()?;
+        }
+        Ok(from.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.send()
+    }
+}
+/// Every row that a table shows, as a file. If it breaks off, the browser hears that it isn't whole.
+pub fn save(app: &App, stream: TcpStream, v: &Value, who: Who) {
+    let some = |n: &str| v[n].as_str().filter(|t| !t.is_empty()).map(String::from);
+    let json = v["form"] == "json";
+    let mut to = Pieces { stream, kind: if json { "application/json" } else { "text/csv; charset=utf-8" }, held: vec![], begun: false };
+    let wish = Wish {
+        filter: some("filter"),
+        find: some("find"),
+        sort: some("sort").map(|s| (s, v["down"] == true)),
+        first: texts(&v["columns"]),
+        hidden: texts(&v["hidden"]),
+    };
+    let done = text(v, "database").and_then(|d| app.save(d, &Saved::Table(text(v, "table")?, wish), json, &mut to, who, &mut |_| {}));
+    match done {
+        Ok(_) => drop(to.stream.write_all(b"0\r\n\r\n")),
+        Err(why) if !to.begun => drop(http::write(&mut to.stream, &http::Response::json(400, &json!({"why": why})), false)),
+        Err(_) => {}
     }
 }
 

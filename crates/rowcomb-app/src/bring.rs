@@ -390,3 +390,90 @@ impl App {
         Ok(json!({"version": VERSION, "database": d.name, "table": t.shown(), "rows": n, "before": about(&before), "at": now()}))
     }
 }
+
+/// Files that the page has sent, part by part, because a browser doesn't say where a file is.
+impl App {
+    fn coming(&self) -> std::path::PathBuf {
+        self.places.state.join("incoming")
+    }
+    /// The file with this name, if it is one that the page has sent.
+    pub fn sent(&self, id: &str) -> Result<std::path::PathBuf> {
+        let good = (8..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+        Some(self.coming().join(id)).filter(|p| good && p.is_file()).ok_or("This file is gone. Choose it again".into())
+    }
+    /// Takes the next part, or the first one, and says how the file is called here.
+    pub fn take_part(&self, id: Option<&str>, part: &[u8]) -> Result<String> {
+        const MOST: u64 = 1 << 30;
+        let failed = |e: std::io::Error| format!("The file can't be kept here: {e}");
+        let dir = self.coming();
+        let path = match id {
+            Some(id) => self.sent(id)?,
+            None => {
+                std::fs::create_dir_all(&dir).map_err(failed)?;
+                #[cfg(unix)]
+                std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(failed)?;
+                // What was left behind by a page that went away.
+                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let old =
+                        e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400);
+                    if old {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+                let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                dir.join(format!("{:024x}{:08x}", time.as_nanos(), std::process::id()))
+            }
+        };
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(failed)?;
+        if f.metadata().map_err(failed)?.len() + part.len() as u64 > MOST {
+            let _ = std::fs::remove_file(&path);
+            return Err("This file is too large for the page. In a terminal: rowcomb bring".into());
+        }
+        std::io::Write::write_all(&mut f, part).map_err(failed)?;
+        Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    }
+    pub fn drop_sent(&self, id: &str) {
+        if let Ok(p) = self.sent(id) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    /// The same as `bring`, for the user in a terminal, after a look and a yes.
+    pub fn bring_by_hand(
+        &self,
+        name: &str,
+        path: &Path,
+        into: &Into,
+        leave: &[String],
+        person: &mut dyn crate::labels::Person,
+    ) -> Result<crate::Answer> {
+        let command = format!("rowcomb bring {name} <table> {}", path.display());
+        if !person.is_there() {
+            return Err(format!("Only a person can do this, in their own terminal: {command}"));
+        }
+        let look = self.look_at_file(name, path, into, leave)?;
+        if let Some(why) = look["why"].as_str() {
+            return Err(why.into());
+        }
+        let list = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        let mut what = format!(
+            "{} rows of {} go into {} of {name}, into the columns {}.",
+            look["rows"],
+            look["form"].as_str().unwrap_or(""),
+            look["table"].as_str().unwrap_or(""),
+            list(&look["goes"])
+        );
+        if let Some(s) = look["statement"].as_str() {
+            what += &format!("\nThe table is made first:\n{s}");
+        }
+        what += "\nA checkpoint is taken before that, so it can be rolled back. If one row doesn't fit, nothing is written.";
+        crate::labels::confirm(person, &what, &self.fresh(name)?, &command)?;
+        let done = self.bring(name, path, into, leave)?;
+        let text = format!(
+            "{} rows are in {} now. To take them back: rowcomb rollback {name} --since {}",
+            done["rows"],
+            done["table"].as_str().unwrap_or(""),
+            done["before"]["id"].as_str().unwrap_or("")
+        );
+        Ok(crate::Answer { json: done, text })
+    }
+}

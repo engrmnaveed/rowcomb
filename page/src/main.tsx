@@ -7,6 +7,7 @@ import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
 import { Count, eventName, Label, Left, openItem, showDatabase, unfold } from "./left";
+import { Bring, bringIn } from "./bring";
 import { addressOf, Connect, openConnect, taken } from "./connect";
 import { keepNow, look } from "./look";
 import { menuKey, Menus, openMenuAt } from "./menu";
@@ -202,6 +203,7 @@ function Overlay() {
     );
   }
   if (state.overlay === "connect" && state.adding) return <Connect />;
+  if (state.overlay === "bring" && state.bringing) return <Bring key={state.bringing.file} />;
   if (state.overlay === "name") {
     const t = tab(), p = state.naming;
     return (
@@ -334,6 +336,15 @@ addEventListener("copy", (e) => {
   tell(`${c.what} copied`);
 });
 addEventListener("beforeunload", keepNow);
+// A file that is dropped on a table is meant for it. Elsewhere it would make the browser leave this page.
+for (const what of ["dragover", "drop"]) addEventListener(what, (e) => {
+  const d = (e as DragEvent).dataTransfer;
+  if (!d?.types.includes("Files")) return;
+  e.preventDefault();
+  const t = tab(), one = d.files[0], may = !state.overlay && !state.confirm && !state.form && "db" in t && mayChange(t.db);
+  d.dropEffect = may ? "copy" : "none";
+  if (what === "drop" && one && "db" in t) { if (may) void bringIn(t.db, t.kind === "table" ? t.table : null, one); else if (!state.overlay) tell(`${t.db} can't be changed here`); }
+});
 // After a click, a button doesn't keep the keys. They belong to the table again.
 addEventListener("click", (e) => { if (e.detail > 0 && document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); });
 
@@ -350,7 +361,7 @@ addEventListener("keydown", (e) => {
     return;
   }
   // A name is typed like in every form.
-  if (state.overlay === "name" || state.overlay === "connect") {
+  if (state.overlay === "name" || state.overlay === "connect" || state.overlay === "bring") {
     if (pressed === "Esc") { done(); back(); }
     return;
   }

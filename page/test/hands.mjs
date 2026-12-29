@@ -188,8 +188,7 @@ try {
   // A file holds what was on the screen when somebody saved it.
   await press("Control+Home");
   await until("the start", async () => (await cell(0, 0).innerText()) === "1");
-  let slow = true;
-  await page.route("**/api/rows", async (r) => { if (slow && r.request().postDataJSON().limit === 1000) await sleep(150); await r.continue(); });
+  await page.route("**/api/save", async (r) => { await sleep(1500); await r.continue(); });
   const save = async (what) => { await page.locator("[aria-label='Save the rows']").click(); await page.locator(".menu .what", { hasText: what }).click(); };
   const file = page.waitForEvent("download");
   await save("Save as CSV");
@@ -199,17 +198,16 @@ try {
   await press("Enter");
   const lines = readFileSync(await (await file).path(), "utf8").trim().split("\r\n").slice(1).map((l) => Number(l.split(",")[0]));
   assert.deepEqual(lines, sql("select id from trees order by id").split("\n").map(Number), "the file mixes two views of the table");
-  slow = false;
+  await page.unroute("**/api/save");
   // A view has no key to go on from, and is longer than one window.
   await page.locator(".tree .name", { hasText: /^tall$/ }).click();
   await until("the view", async () => (await cell(0, 1).innerText()) !== "");
   const [seen] = await Promise.all([page.waitForEvent("download"), save("Save as JSON")]);
   assert.equal(JSON.parse(readFileSync(await seen.path(), "utf8")).length, Number(sql("select count(*) from tall")));
-  await page.unroute("**/api/rows");
-  await page.route("**/api/rows", (r) => r.abort());
+  await page.route("**/api/save", (r) => r.abort());
   await save("Save as CSV");
   await see("It isn't saved.");
-  await page.unroute("**/api/rows");
+  await page.unroute("**/api/save");
   console.log("  a file is one view of the table, and a failure is said");
 
   // The filter's field, whoever had the keys before.

@@ -114,9 +114,25 @@ impl Out<'_> {
     }
 }
 
+/// Which rows of a table, in which order, and which of its columns.
+#[derive(Clone, Debug, Default)]
+pub struct Wish {
+    pub filter: Option<String>,
+    pub find: Option<String>,
+    pub sort: Option<(String, bool)>,
+    /// These come first, in this order. All others follow.
+    pub first: Vec<String>,
+    pub hidden: Vec<String>,
+}
+impl Wish {
+    fn order(&self, all: &[String]) -> Vec<String> {
+        let first = self.first.iter().filter(|c| all.contains(c));
+        first.chain(all.iter().filter(|c| !self.first.contains(c))).filter(|c| !self.hidden.contains(c)).cloned().collect()
+    }
+}
 /// What is saved.
 pub enum What<'a> {
-    Table(&'a str, Option<&'a str>),
+    Table(&'a str, Wish),
     Question(&'a str),
 }
 
@@ -137,12 +153,11 @@ impl App {
                 r.rows.iter().try_for_each(|row| out.row(&*db, of, &r.columns, &r.kinds, row)).map_err(failed)?;
                 more = r.more;
             }
-            What::Table(t, filter) => {
+            What::Table(t, wish) => {
                 let t = self.find_table(&db.tables()?, t)?;
-                let window = Window { filter: filter.map(String::from), ..Window::default() };
                 // All of it as it was at one moment, where the database can do that.
                 let still = db.hold_still().is_ok();
-                let done = table(&mut *db, of, &t, &window, &mut out, news);
+                let done = table(&mut *db, of, &t, wish, &mut out, news);
                 if still {
                     db.rest()?;
                 }
@@ -176,55 +191,57 @@ impl App {
     }
 }
 
-fn table(db: &mut dyn Driver, of: Kind, t: &Table, w: &Window, out: &mut Out, news: &mut dyn FnMut(u64)) -> Result<()> {
+fn table(db: &mut dyn Driver, of: Kind, t: &Table, wish: &Wish, out: &mut Out, news: &mut dyn FnMut(u64)) -> Result<()> {
     let failed = |e: std::io::Error| format!("The file can't be written: {e}");
-    let by_place = t.key.is_empty();
-    let limit = if by_place { BY_PLACE } else { WINDOW };
+    let w = Window { filter: wish.filter.clone(), find: wish.find.clone(), sort: wish.sort.clone(), ..Window::default() };
     // Documents don't all have the same fields, and CSV names them in its first line. So they are looked at once more.
-    let mut columns: Vec<String> = vec![];
+    let mut fixed: Option<Vec<String>> = None;
     if of == Kind::Mongo && !out.json {
-        windows(db, t, w, limit, &mut |_, r| {
-            columns.extend(r.columns.iter().filter(|c| !columns.contains(c)).cloned().collect::<Vec<_>>());
+        let mut all: Vec<String> = vec![];
+        windows(db, t, &w, &mut |_, r| {
+            let new: Vec<String> = r.columns.iter().filter(|c| !all.contains(c)).cloned().collect();
+            all.extend(new);
             Ok(())
         })?;
+        fixed = Some(wish.order(&all));
     }
-    let fixed = !columns.is_empty();
     let mut begun = false;
-    windows(db, t, w, limit, &mut |db, r| {
+    windows(db, t, &w, &mut |db, r| {
+        let columns = fixed.clone().unwrap_or_else(|| wish.order(&r.columns));
         if !begun {
-            out.head(if fixed { &columns } else { &r.columns }).map_err(failed)?;
+            out.head(&columns).map_err(failed)?;
             begun = true;
         }
         let at: Vec<Option<usize>> = columns.iter().map(|c| r.columns.iter().position(|x| x == c)).collect();
+        let kinds: Vec<String> = at.iter().map(|i| i.map_or(String::new(), |i| r.kinds[i].clone())).collect();
         for row in &r.rows {
-            if fixed {
-                let row: Vec<_> = at.iter().map(|i| i.and_then(|i| row[i].clone())).collect();
-                out.row(db, of, &columns, &vec![String::new(); columns.len()], &row).map_err(failed)?;
-            } else {
-                out.row(db, of, &r.columns, &r.kinds, &row[..r.columns.len()]).map_err(failed)?;
-            }
+            let row: Vec<_> = at.iter().map(|i| i.and_then(|i| row[i].clone())).collect();
+            out.row(db, of, &columns, &kinds, &row).map_err(failed)?;
         }
         news(out.rows);
         Ok(())
     })
 }
-/// Goes through a whole table. Rows come at least once, so that an empty table has its columns as well.
+/// Goes through a whole table. An empty one comes once, so that its columns are known as well.
 fn windows(
     db: &mut dyn Driver,
     t: &Table,
     w: &Window,
-    limit: usize,
     each: &mut dyn FnMut(&dyn Driver, &rowcomb_drivers::Rows) -> Result<()>,
 ) -> Result<()> {
-    let mut after: Vec<String> = vec![];
+    let limit = if t.key.is_empty() || w.sort.is_some() { BY_PLACE } else { WINDOW };
+    let (mut after, mut n): (Vec<String>, usize) = (vec![], 0);
     loop {
         let r = db.rows(t, &Window { after: after.clone(), limit, ..w.clone() })?;
         if r.cut {
             return Err(format!("{} holds values that are too long to be saved whole", t.shown()));
         }
         each(db, &r)?;
+        n += r.rows.len();
         let Some(last) = r.rows.last().filter(|_| r.more) else { return Ok(()) };
-        after = if t.key.is_empty() {
+        after = if w.sort.is_some() {
+            vec![n.to_string()]
+        } else if t.key.is_empty() {
             vec![last.last().cloned().flatten().ok_or("The place of a row isn't known")?]
         } else {
             t.key

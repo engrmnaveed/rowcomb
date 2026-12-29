@@ -62,7 +62,7 @@ jobs:
         env:
           BROWSER: ${{ matrix.browser }}
           PLAYWRIGHT_BROWSERS_PATH: 0
-      - run: for test in mouse hands asking changing several documents menus adding; do node "test/$test.mjs"; done
+      - run: for test in mouse hands asking changing several documents menus adding bring; do node "test/$test.mjs"; done
         working-directory: page
         env:
           BROWSER: ${{ matrix.browser }}

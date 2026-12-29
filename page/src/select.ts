@@ -1,7 +1,7 @@
 // Cells and rows that the user has selected, and how they leave the page.
 import type { Value } from "./api";
 import { cellOf, tableOf } from "./edit";
-import { ask, type Rows } from "./api";
+import { stream } from "./api";
 import { languageOf, tableName } from "./lang";
 import { columnsLook } from "./look";
 import { db, draw, tell, type GridState } from "./state";
@@ -43,7 +43,8 @@ export function within(g: GridState, s: Source) {
 export function unselect(g: GridState) { g.from = null; g.whole = false; }
 
 export type Form = "text" | "csv" | "json" | "markdown" | "sql";
-const quotedCsv = (v: Value, by: string) => (v === null ? "" : v.includes(by) || /["\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+/** Nothing at all is NULL, and an empty text has quotes. */
+const quotedCsv = (v: Value, by: string) => (v === null ? "" : v === "" && by === "," ? '""' : v.includes(by) || /["\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 /** A value as people mean it. Only SQLite's tables have marks that say which type a single value has. */
 const unmarked = (v: Value, kind: string, s: Source): Value => (v !== null && s.table !== null && kind === "sqlite" ? v.replace(/^\\[irt]/, "") : v);
 /** A value as JSON. A number stays one as long as whoever reads it doesn't round it. */
@@ -103,38 +104,31 @@ export async function copyText(text: string, what: string) {
 }
 export const copy = (g: GridState, s: Source, form: Form) => { const c = chosen(g, s, form); void copyText(c.text, c.what); };
 
-const MOST = 100_000;
 /** Saves every row that the filter shows, not only those that are on the page. */
 export async function save(g: GridState, s: Source, form: "csv" | "json") {
   try { await saveAll(g, s, form); } catch (e) { tell(`It isn't saved. ${e instanceof Error ? e.message : String(e)}`, { bad: true }); }
 }
 async function saveAll(g: GridState, s: Source, form: "csv" | "json") {
-  // What is saved is what was on the screen when it began, whatever happens to the table meanwhile.
-  const { sort, down, find, filter } = g, hidden = new Set(g.columns.filter((_, i) => !shown(g, s).includes(i)));
-  const columns = shown(g, s).map((i) => g.columns[i]!), kinds = shown(g, s).map((i) => g.kinds[i] ?? "");
-  let rows: Value[][] = g.rows.map((r) => shown(g, s).map((i) => r[i] ?? null)), more = false, cut = false;
-  if (s.table !== null) {
-    rows = [];
-    let after: string[] = [];
-    for (;;) {
-      const r: Rows = await ask<Rows>("rows", { database: s.db, table: s.table, sort, down, find, filter, after, limit: 1000 });
-      // Later documents can have fields that no earlier one had.
-      r.columns.forEach((c, i) => { if (!columns.includes(c) && !hidden.has(c)) { columns.push(c); kinds.push(r.kinds[i] ?? ""); } });
-      const place = columns.map((c) => r.columns.indexOf(c));
-      rows.push(...r.rows.map((x) => place.map((i) => (i < 0 ? null : x[i] ?? null))));
-      cut ||= !!r.cut;
-      const last = r.rows[r.rows.length - 1], key = r.key ?? [];
-      more = r.more && rows.length >= MOST;
-      if (!r.more || !last || more) break;
-      after = sort ? [String(rows.length)] : key.length ? key.map((k) => last[r.columns.indexOf(k)] ?? "") : [last[last.length - 1] ?? ""];
-      tell(`Saving… ${rows.length.toLocaleString("en")} rows so far`);
-    }
-    for (const r of rows) while (r.length < columns.length) r.push(null);
+  const all = shown(g, s), first = all.map((i) => g.columns[i]!), hidden = g.columns.filter((_, i) => !all.includes(i)), type = form === "csv" ? "text/csv" : "application/json";
+  let blob: Blob, told = "";
+  if (s.table === null) {
+    blob = new Blob([written(form, first, all.map((i) => g.kinds[i] ?? ""), g.rows.map((r) => all.map((i) => r[i] ?? null)), s)], { type });
+    told = `${g.rows.length.toLocaleString("en")} rows saved`;
+  } else {
+    // The program writes it, so that a file from here is the same as one from a terminal, and can be brought in again as it was.
+    const parts: BlobPart[] = [], size = () => `${(n / 1e6).toLocaleString("en", { maximumFractionDigits: 1 })} MB`;
+    let n = 0, last = Date.now();
+    await stream("save", { database: s.db, table: s.table, form, filter: g.filter, find: g.find, sort: g.sort, down: g.down, columns: first, hidden }, (part) => {
+      parts.push(part as BlobPart); n += part.length;
+      if (Date.now() - last > 500) { last = Date.now(); tell(`Saving… ${size()} so far`); }
+    });
+    blob = new Blob(parts, { type });
+    told = `Saved, ${n < 1e5 ? `${n.toLocaleString("en")} bytes` : size()}`;
   }
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([written(form, columns, kinds, rows, s)], { type: form === "csv" ? "text/csv" : "application/json" }));
+  link.href = URL.createObjectURL(blob);
   link.download = `${(s.table ?? "answer").replace(/[^\w.-]+/g, "_")}.${form}`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
-  tell(`${rows.length.toLocaleString("en")} rows saved as ${link.download}${more ? `. There are more, and a file holds ${MOST.toLocaleString("en")} at most` : ""}${cut ? ". Of very long values, only the beginning is in it" : ""}`, { bad: cut });
+  tell(`${told} as ${link.download}`);
 }

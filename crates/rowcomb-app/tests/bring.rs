@@ -1,6 +1,11 @@
 //! What goes out of a table and comes back is the same table, for each type of each family. The database itself says so. And if one row
 //! doesn't fit, nothing is there afterwards that wasn't there before.
-use rowcomb_app::{App, bring::Into, data::Who, save::What};
+use rowcomb_app::{
+    App,
+    bring::Into,
+    data::Who,
+    save::{What, Wish},
+};
 use rowcomb_testing::Container;
 use serde_json::Value;
 use std::{
@@ -34,7 +39,7 @@ impl Farm {
     fn save(&self, table: &str, file: &str) -> PathBuf {
         let path = self.0.path().join(file);
         self.app()
-            .save_file(&self.name(), &What::Table(table, None), &path, true, Who::Person, &mut |_| {})
+            .save_file(&self.name(), &What::Table(table, Wish::default()), &path, true, Who::Person, &mut |_| {})
             .unwrap_or_else(|e| panic!("{table} to {file}: {e}"));
         path
     }
@@ -265,9 +270,21 @@ fn rows_of_sqlite_go_out_and_come_back() {
     // What is saved is only there once it is whole, and nothing is written over by accident.
     let app = f.app();
     let path = f.0.path().join("trees.csv");
-    app.save_file(&f.name(), &What::Table("trees", Some("id = 1")), &path, false, Who::Person, &mut |_| {}).unwrap();
+    app.save_file(
+        &f.name(),
+        &What::Table("trees", Wish { filter: Some("id = 1".into()), ..Wish::default() }),
+        &path,
+        false,
+        Who::Person,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "id,kind\r\n1,Apple\r\n");
-    assert!(app.save_file(&f.name(), &What::Table("trees", None), &path, false, Who::Person, &mut |_| {}).unwrap_err().contains("--over"));
+    assert!(
+        app.save_file(&f.name(), &What::Table("trees", Wish::default()), &path, false, Who::Person, &mut |_| {})
+            .unwrap_err()
+            .contains("--over")
+    );
     let gone = f.0.path().join("none.csv");
     assert!(app.save_file(&f.name(), &What::Question("select * from nowhere"), &gone, false, Who::Person, &mut |_| {}).is_err());
     assert!(!gone.exists() && fs::read_dir(f.0.path()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".rowcomb-")));
