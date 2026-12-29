@@ -5,7 +5,6 @@ import { dragEdge, Grid } from "./grid";
 import { Icon } from "./icons";
 import { actions } from "./keys";
 import { keep, look } from "./look";
-import { openMenuAt } from "./menu";
 import { columnsMenu, keyOfAction, saveMenu } from "./menus";
 import { meantPart, parts, statements } from "./parts";
 import type { Source } from "./select";
@@ -113,10 +112,10 @@ export function QuestionTab({ t }: { t: Question }) {
         {offer && <div class="offer" role="listbox" style={{ left: `${offer.x}px`, top: `${offer.y}px` }}>{offer.names.map((n, i) => <div role="option" aria-selected={i === offer.at} class={i === offer.at ? "sel" : ""} key={n.name} onMouseDown={(e) => { e.preventDefault(); take(n.name); }}><b>{n.name}</b><span class="quiet">{n.what}</span></div>)}</div>}
       </div>
       <div class="seam" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.editor ?? 220, 1, (n) => { look.editor = Math.max(80, Math.min(innerHeight - 260, n)); }, true)} />
-      {t.why && <p class="pad gone wrap">{t.why}</p>}
+      {t.why && <p class="pad gone wrap" role="alert">{t.why}</p>}
       {t.why && mayChange(t.db) && <p class="pad quiet">Is it meant to change data? <Button a="Run It as a Change" name="Look at what it changes…" /></p>}
       {a && <div class="bar quiet answer"><span class="cut">{a.rows.length.toLocaleString("en")} row{a.rows.length === 1 ? "" : "s"}{t.more ? ", and there are more" : ""} in {t.milliseconds} ms{t.asked && t.asked !== t.text.trim() && <> <span class="faint">from</span> <code>{t.asked.replace(/\s+/g, " ").slice(0, 160)}</code></>}</span>
-        <span class="tools"><Tool icon="columns" name="Columns" run={(e) => openMenuAt(e.currentTarget as Element, columnsMenu(a, s, true))} /><Tool icon="save" name="Save the answer" run={(e) => openMenuAt(e.currentTarget as Element, saveMenu(a, s))} /></span></div>}
+        <span class="tools"><Tool icon="columns" name="Columns" menu={() => columnsMenu(a, s, true)} /><Tool icon="save" name="Save the answer" menu={() => saveMenu(a, s)} /></span></div>}
       {a && <div class="split"><Grid t={null} g={a} s={s} key={`${t.number} ${a.columns.join()}`} /></div>}
     </>
   );

@@ -1,6 +1,7 @@
 // The menu that opens where the user is: with a right click, or with the key that keyboards have for it.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { Icon, type Name } from "./icons";
+import { mac } from "./menus";
 import { draw, state } from "./state";
 
 export interface Item { name: string; key?: string; icon?: Name; run?: () => void; items?: Entry[]; /** Why it can't be used right now. */ off?: string; checked?: boolean; strong?: boolean }
@@ -78,12 +79,19 @@ export function menuKey(e: KeyboardEvent) {
   draw();
 }
 
+/** A right click somewhere else means that place. The menu lies above the whole page, so it hands the click on. */
+function elsewhere(e: MouseEvent) {
+  const at = document.elementsFromPoint(e.clientX, e.clientY).find((x) => !x.closest(".menus"));
+  closeMenu();
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  for (const type of ["mousedown", "contextmenu"]) at?.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 2, clientX: e.clientX, clientY: e.clientY }));
+}
 export function Menus() {
   if (!state.menu) return null;
   const all: MenuState[] = [];
   for (let m: MenuState | null = state.menu; m; m = m.sub) all.push(m);
   return (
-    <div class="menus" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMenu(); }} onContextMenu={(e) => { e.preventDefault(); if (e.target === e.currentTarget) closeMenu(); }}>
+    <div class="menus" onMouseDown={(e) => { if (e.target === e.currentTarget && e.button !== 2 && !(mac && e.ctrlKey)) closeMenu(); }} onContextMenu={(e) => { e.preventDefault(); if (e.target === e.currentTarget) elsewhere(e); }}>
       {all.map((m, d) => <One m={m} depth={d} key={d} />)}
     </div>
   );
@@ -92,11 +100,13 @@ function One({ m, depth }: { m: MenuState; depth: number }) {
   const box = useRef<HTMLDivElement>(null);
   // It never leaves the page. A menu beside another one goes to the other side if there is no room.
   useLayoutEffect(() => {
-    const b = box.current!, w = b.offsetWidth, h = b.offsetHeight;
+    const b = box.current!, size = b.getBoundingClientRect(), w = Math.ceil(size.width), h = Math.ceil(size.height);
     const above = depth > 0 ? b.previousElementSibling?.getBoundingClientRect() : undefined;
-    const x = m.x + w > innerWidth - 4 ? (above ? above.left - w + 2 : Math.max(4, innerWidth - w - 4)) : m.x;
+    const right = m.x + w <= innerWidth - 4, down = m.y + h <= innerHeight - 4, up = !down && !above && m.y - h >= 4;
+    // The first one opens away from the mouse, to the side where there is room. If it lay under it, the next click would hit it.
+    const x = right ? m.x + (above ? 0 : 1) : above ? above.left - w + 2 : m.x - w >= 4 ? m.x - w : innerWidth - w - 4;
     b.style.left = `${Math.max(4, x)}px`;
-    b.style.top = `${Math.max(4, Math.min(m.y, innerHeight - h - 4))}px`;
+    b.style.top = `${up ? m.y - h : Math.max(4, Math.min(m.y + (above ? 0 : 1), innerHeight - h - 4))}px`;
     b.style.visibility = "visible";
     // The innermost one has the keys, so that a screen reader reads its lines.
     b.focus({ preventScroll: true });

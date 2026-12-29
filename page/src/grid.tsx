@@ -6,7 +6,8 @@ import { Icon, kindOfColumn } from "./icons";
 import { columnsLook, keep, look } from "./look";
 import { cellMenu, followLink, headerMenu } from "./menus";
 import { openMenu } from "./menu";
-import { heldIn, lookId, range, several, shown, unselect, within, type Source } from "./select";
+import { detailsMenu, goneMenu, menuOn, spaceMenu, typingMenu } from "./places";
+import { copyText, heldIn, lookId, range, several, shown, unselect, within, type Source } from "./select";
 import { changesOf, draw, keyOf, load, nothing, sortBy, state, time, type GridState, type Tab } from "./state";
 
 const HIGH = 24;
@@ -207,7 +208,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
     const lost = gone[n];
     if (lost) {
       // The columns of the comparison can be fewer than those of the table.
-      lines.push(<div role="row" class="row gone" key={`gone ${n}`} style={{ top: `${n * HIGH}px` }} title="Gone since the checkpoint"><div class="mark"><b>−</b></div>{all.map((i, k) => { const at = c!.columns.indexOf(g.columns[i]!); return cell(at < 0 ? "" : lost.before![at], k); })}</div>);
+      lines.push(<div role="row" class="row gone" key={`gone ${n}`} style={{ top: `${n * HIGH}px` }} title="Gone since the checkpoint" onContextMenu={t ? menuOn((e) => { const i = (e.target as Element).closest<HTMLElement>("[data-c]")?.dataset.c, k = i === undefined ? -1 : c!.columns.indexOf(g.columns[Number(i)]!); return goneMenu(t, lost, k < 0 ? null : lost.before![k] ?? null); }) : undefined}><div class="mark"><b>−</b></div>{all.map((i, k) => { const at = c!.columns.indexOf(g.columns[i]!); return cell(at < 0 ? "" : lost.before![at], k); })}</div>);
       continue;
     }
     if (n < front) { lines.push(<div class="row gone note" key="more gone" style={{ top: `${n * HIGH}px` }}><div class="mark" /><span>{more.toLocaleString("en")} more rows are gone. The comparison shows them all</span></div>); continue; }
@@ -230,7 +231,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
   return (
     <div class={`grid${g.busy && !g.rows.length ? " waiting" : ""}${g.why && (g.filter || g.rows.length) ? " old" : ""}`} ref={box} role="grid" aria-label={s.table ?? "Answer"} aria-rowcount={-1} aria-multiselectable="true" onScroll={(e) => setTop((e.currentTarget as HTMLElement).scrollTop)}
       onMouseDown={press} onDblClick={(e) => { const at = under(e.target as Element); if (!at || (e.target as Element).closest(".typing")) return; if (at.column !== null && canChange()) startTyping(); else if (t) { t.details = true; draw(); } }}
-      onContextMenu={(e) => { if (!under(e.target as Element)) return; e.preventDefault(); openMenu(e.clientX, e.clientY, cellMenu(t, g, s)); }}>
+      onContextMenu={menuOn((e) => ((e.target as Element).closest(".typing") ? typingMenu(g) : under(e.target as Element) ? cellMenu(t, g, s) : spaceMenu(t, g, s)))}>
       <div class="row headline" role="row" style={{ width: `${full}px` }}>
         <button class="mark" title="Select every row that is here" aria-label="Select every row" onClick={() => { g.from = { row: 0, column: g.column }; g.row = Math.max(0, g.rows.length - 1); g.whole = true; draw(); }} />
         {all.map((i, n) => {
@@ -238,7 +239,7 @@ export function Grid({ g, s, t }: { g: GridState; s: Source; t: TableTab | null 
           return (
             <div role="columnheader" data-h={i} aria-sort={g.sort === name ? (g.down ? "descending" : "ascending") : "none"} class={`cell${lefts[n] === null ? "" : ` held${n === lastHeld ? " last" : ""}`}${i === g.column ? " here" : ""}${land?.from === n ? " taken" : ""}${land?.at === n ? " before" : ""}${land && land.at === all.length && n === all.length - 1 ? " after" : ""}`}
               style={{ width: `${w[n]}px`, left: lefts[n] === null ? undefined : `${lefts[n]}px` }} key={name} title={`${name}, ${g.kinds[i] || "of no kind"}${g.key.includes(name) ? ", key" : ""}`}
-              onPointerDown={(e) => take(e, n)} onClick={(e) => { if (e.detail === 0 && e.target === e.currentTarget) void sortBy(t, g, name, g.sort === name && !g.down); }} onContextMenu={(e) => { e.preventDefault(); settle(); g.column = i; openMenu(e.clientX, e.clientY, headerMenu(t, g, s, i)); }}>
+              onPointerDown={(e) => take(e, n)} onClick={(e) => { if (e.detail === 0 && e.target === e.currentTarget) void sortBy(t, g, name, g.sort === name && !g.down); }} onContextMenu={menuOn(() => { settle(); g.column = i; return headerMenu(t, g, s, i); })}>
               <Icon name={g.sort === name ? (g.down ? "down" : "up") : g.key.includes(name) ? "key" : kindOfColumn(g.kinds[i])} /><span class="name">{name}</span>
               <button class="more" tabIndex={-1} aria-label={`Menu of ${name}`} onClick={(e) => { settle(); g.column = i; const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom, headerMenu(t, g, s, i)); }}><Icon name="opened" /></button>
               <span class="edge" title="Drag to resize. Double-click to fit" onPointerDown={(e) => stretch(e, n)} onDblClick={(e) => { e.stopPropagation(); setWidth(g, s, i, "fit"); }} />
@@ -276,7 +277,7 @@ function Typing({ g, s, width, left }: { g: GridState; s: Source; width: number;
   return (
     <div role="gridcell" class={`cell typing${left === null ? "" : " held"}`} style={{ width: `${width}px`, left: left === null ? undefined : `${left}px` }}>
       <textarea ref={box} spellcheck={false} aria-label={`${g.columns[g.column]}, new value`} value={g.typing ?? ""} rows={lines} style={{ width: `${Math.max(width, 220)}px` }}
-        onInput={(e) => { g.typing = e.currentTarget.value; draw(); }} onBlur={() => { if (document.hasFocus() && g.column === column && g.rows[g.row] === row) settle(); }}
+        onInput={(e) => { g.typing = e.currentTarget.value; draw(); }} onBlur={() => { if (!state.menu && document.hasFocus() && g.column === column && g.rows[g.row] === row) settle(); }}
         onKeyDown={(e) => {
           if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             e.preventDefault(); e.stopPropagation();
@@ -310,9 +311,15 @@ export function Details({ t }: { t: TableTab }) {
   if (!row) return null;
   const c = changesOf(t.db, t.table), change = c?.key.length ? c.rows.find((r) => r.now && JSON.stringify(r.key) === JSON.stringify(keyOf(g, row))) : undefined;
   const since = state.changes[t.db];
-  const links = tableOf(t.db, t.table)?.links ?? [];
+  const links = tableOf(t.db, t.table)?.links ?? [], s: Source = { db: t.db, table: t.table };
+  /** A field here is a cell of the table. One whose column is hidden can only be copied, or shown again. */
+  const field = (i: number) => menuOn(() => {
+    if (shown(g, s).includes(i)) { unselect(g); g.column = i; return cellMenu(t, g, s); }
+    const name = g.columns[i]!;
+    return [{ name: "Show this column in the table", icon: "columns", run: () => { const l = columnsLook(lookId(s)!); l.hidden = l.hidden?.filter((x) => x !== name); keep(); draw(); } }, row[i] != null && { name: "Copy", icon: "copy", run: () => void copyText(row[i]!, "One value") }, "-", ...detailsMenu(t, s)];
+  });
   return (
-    <aside class="side" aria-label="Whole row" style={{ width: state.narrow ? undefined : `${look.side ?? 320}px` }}>
+    <aside class="side" aria-label="Whole row" style={{ width: state.narrow ? undefined : `${look.side ?? 320}px` }} onContextMenu={menuOn(() => detailsMenu(t, s))}>
       <span class="handle" onPointerDown={(e) => dragEdge(e, look.side ?? 320, -1, (n) => { look.side = Math.max(220, Math.min(innerWidth - 400, n)); })} />
       <button class="only close" aria-label="Close" onClick={() => { t.details = false; draw(); }}><Icon name="close" /></button>
       <h2>Row {keyOf(g, row).join(", ")} {change && <span class={`lab ${change.before ? "dev" : "fresh"}`}>{change.before ? "~ changed" : "+ new"}</span>}</h2>
@@ -322,8 +329,8 @@ export function Details({ t }: { t: TableTab }) {
           const was = at >= 0 ? change!.before![at] : undefined, differs = at >= 0 && was !== change!.now![at];
           const link = links.find((l) => l.columns.includes(name));
           return [
-            <dt key={name}>{name}</dt>,
-            <dd key={`${name} value`} class={row[i] == null ? "null" : ""}>{differs ? <b>{unfolded(row[i])}</b> : unfolded(row[i])}{differs && <span class="quiet"> was {unfolded(was)}</span>}{link && row[i] != null && <button class="go" title={`Show this row of ${link.to}`} onClick={() => followLink(t, link)}><Icon name="link" /> {link.to}</button>}</dd>,
+            <dt key={name} onContextMenu={field(i)}>{name}</dt>,
+            <dd key={`${name} value`} class={row[i] == null ? "null" : ""} onContextMenu={field(i)}>{differs ? <b>{unfolded(row[i])}</b> : unfolded(row[i])}{differs && <span class="quiet"> was {unfolded(was)}</span>}{link && row[i] != null && <button class="go" title={`Show this row of ${link.to}`} onClick={() => followLink(t, link)}><Icon name="link" /> {link.to}</button>}</dd>,
           ];
         })}
       </dl>

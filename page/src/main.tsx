@@ -6,15 +6,16 @@ import { Again, ChangesTab, OverviewTab } from "./changes";
 import { FilterBar, Number_, Standing } from "./filter";
 import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
-import { Count, eventName, Label, Left, openItem, unfold } from "./left";
+import { Count, eventName, Label, Left, openItem, showDatabase, unfold } from "./left";
 import { keepNow, look } from "./look";
-import { menuKey, Menus, openMenu, openMenuAt } from "./menu";
+import { menuKey, Menus, openMenuAt } from "./menu";
 import { parts, statements } from "./parts";
 import { found, openPalette, Palette } from "./palette";
 import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
-import { columnsMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, themeEntries } from "./menus";
-import { chosen, shown, unselect, type Source } from "./select";
+import { columnsMenu, databaseMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, tableEntries, themeEntries } from "./menus";
+import { columnEntries, menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
+import { chosen, copyText, shown, unselect, type Source } from "./select";
 import { activate, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
 
 function StartTab() {
@@ -36,7 +37,7 @@ function StartTab() {
         <thead><tr><th>Name</th><th>Label</th><th>Address</th><th class="only-wide">Found in</th></tr></thead>
         <tbody>
           {dbs.map((d) => (
-            <tr key={d.name} title={d.why} onClick={() => { state.left = "databases"; state.shown = true; state.focus = "left"; state.cursor.databases = leftItems().findIndex((i) => i.kind === "db" && i.db === d.name); if (!state.open.has(d.name)) openItem({ kind: "db", db: d.name }); draw(); }}>
+            <tr key={d.name} title={d.why} onClick={() => showDatabase(d.name)} onContextMenu={menuOn(() => databaseMenu(d.name))}>
               <td><b>{d.name}</b></td><td><Label d={d} /></td><td class="quiet">{d.address}</td><td class="quiet only-wide">{d.found.slice(0, 2).map((f) => f.file).join(", ")}{d.found.length > 2 ? "…" : ""}</td>
             </tr>
           ))}
@@ -54,21 +55,21 @@ function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
   const hidden = g.columns.length - shown(g, s).length, n = (x: number) => x.toLocaleString("en"), waits = pending(g).length;
   return (
     <>
-      {d?.treated_as_production && <div class="bar alarm"><Icon name="warning" /> This is {d.label ?? "treated as production, because it has no label"}. You can look, and nothing here can change it.</div>}
+      {d?.treated_as_production && <div class="bar alarm" onContextMenu={menuOn(() => databaseMenu(t.db))}><Icon name="warning" /> This is {d.label ?? "treated as production, because it has no label"}. You can look, and nothing here can change it.</div>}
       <div class="bar table-bar">
         <FilterBar t={t} />
         <Number_ t={t} />
         <span class="tools">
           {canAdd() && <Tool icon="plus" name={`Add a row (${keyOfAction("Add a Row")})`} run={openForm} />}
-          <Tool icon="columns" name="Columns" run={(e) => openMenuAt(e.currentTarget as Element, columnsMenu(g, s, true))}>{hidden > 0 && <small>{hidden} hidden</small>}</Tool>
-          <Tool icon="save" name="Save the rows" run={(e) => openMenuAt(e.currentTarget as Element, saveMenu(g, s))} />
+          <Tool icon="columns" name="Columns" menu={() => columnsMenu(g, s, true)}>{hidden > 0 && <small>{hidden} hidden</small>}</Tool>
+          <Tool icon="save" name="Save the rows" menu={() => saveMenu(g, s)} />
           <Tool icon="refresh" name={`Refresh (${keyOfAction("Refresh")})`} run={() => actions.find((a) => a.name === "Refresh")!.run()} />
         </span>
       </div>
       {g.why && (g.filter || g.rows.length > 0) && <div class="bar bad" role="alert"><Icon name="warning" /> <span class="wrap">{g.filter ? g.why : `${g.why.replace(/\.$/, "")}. These rows are from before`}</span></div>}
       {waits > 0 && <div class="bar waits"><b>{waits} row{waits === 1 ? "" : "s"} changed here and not written yet</b><span class="push"><Button a="Drop What Isn't Written" name="Drop" /><Button a="Write What You Changed" name="Look and write…" go /></span></div>}
       {c && (
-        <div class="bar since">
+        <div class="bar since" onContextMenu={menuOn(() => sinceMenu(t))}>
           <span class="quiet">Since {typeof since === "object" ? time(since.since.taken) : "the checkpoint"}</span>
           <Count n={c.new} c={c.changed} g={c.gone} words /> {c.structure.length > 0 && <span class="honey" title={c.structure.join(", ")}>its structure</span>}
           {c.gone > 0 && !g.filter && !g.find && <label class="check"><input type="checkbox" checked={!look.noGone} onChange={() => goneEntry().run!()} /> show the {n(c.gone)} gone</label>}
@@ -89,9 +90,9 @@ function StructureTab({ t }: { t: Extract<Tab, { kind: "structure" }> }) {
       <p class="quiet">{table.kind === "keys" ? "All keys of this database" : `A ${table.kind}`}{table.about_rows != null && ` with about ${table.about_rows.toLocaleString("en")} ${table.kind === "keys" ? "keys" : "rows"}`}, {(table.bytes / 1e6).toFixed(1)} MB</p>
       {c && c.structure.length > 0 && <div class="box wait"><h2 class="honey">Since the checkpoint</h2><ul>{c.structure.map((s) => <li key={s}>{s}</li>)}</ul></div>}
       <table class="plain"><thead><tr><th>Column</th><th>Type</th><th></th><th>Default</th></tr></thead><tbody>
-        {table.columns.map((c) => <tr key={c.name}><td><b>{c.name}</b>{table.key.includes(c.name) && <small class="honey"> key</small>}</td><td><code>{c.kind}</code></td><td class="quiet">{c.nullable ? "may be empty" : ""}{c.generated ? "worked out by the database" : ""}</td><td class="quiet"><code>{c.default}</code></td></tr>)}
+        {table.columns.map((c) => <tr key={c.name} onContextMenu={menuOn(() => columnEntries(t.db, t.table, c.name))}><td><b>{c.name}</b>{table.key.includes(c.name) && <small class="honey"> key</small>}</td><td><code>{c.kind}</code></td><td class="quiet">{c.nullable ? "may be empty" : ""}{c.generated ? "worked out by the database" : ""}</td><td class="quiet"><code>{c.default}</code></td></tr>)}
       </tbody></table>
-      {table.links.map((l) => <p key={l.columns.join()}>{l.columns.join(", ")} <span class="quiet">points to</span> <button class="link" onClick={() => openTab({ kind: "structure", db: t.db, table: l.to })}>{l.to}</button> <span class="quiet">({l.to_columns.join(", ")})</span></p>)}
+      {table.links.map((l) => <p key={l.columns.join()} onContextMenu={menuOn(() => tableEntries(t.db, l.to))}>{l.columns.join(", ")} <span class="quiet">points to</span> <button class="link" onClick={() => openTab({ kind: "structure", db: t.db, table: l.to })}>{l.to}</button> <span class="quiet">({l.to_columns.join(", ")})</span></p>)}
       <p><Button a="Open the Table" /></p>
     </div>
   );
@@ -141,10 +142,10 @@ function Tabs() {
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   };
   return (
-    <div class="tabs" role="tablist" ref={box} onWheel={(e) => { if (!e.deltaX) box.current!.scrollLeft += e.deltaY; }}>
+    <div class="tabs" role="tablist" ref={box} onContextMenu={menuOn(tabsMenu)} onWheel={(e) => { if (!e.deltaX) box.current!.scrollLeft += e.deltaY; }}>
       {state.tabs.map((t, i) => (
         <div role="tab" tabIndex={i === state.tab ? 0 : -1} aria-selected={i === state.tab} class={`${i === state.tab ? "on" : ""}${land === i ? " before" : ""}${land === state.tabs.length && i === land - 1 ? " after" : ""}`} key={`${t.kind} ${"db" in t ? t.db : ""} ${"table" in t ? t.table : ""} ${t.kind === "question" ? t.number : ""}`}
-          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onClick={(e) => { if (e.detail === 0) activate(i); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); activate(i); } }} onAuxClick={(e) => e.preventDefault()} onDblClick={() => { if (t.kind === "question" && t.text.trim()) actions.find((a) => a.name === "Keep This Question")!.run(); }} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tabMenu(i)); }}>
+          title={"db" in t ? `${nameOf(t)} in ${t.db}` : nameOf(t)} onPointerDown={(e) => press(e, i)} onClick={(e) => { if (e.detail === 0) activate(i); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); activate(i); } }} onAuxClick={(e) => e.preventDefault()} onDblClick={() => { if (t.kind === "question" && t.text.trim()) actions.find((a) => a.name === "Keep This Question")!.run(); }} onContextMenu={menuOn(() => tabMenu(i))}>
           <Icon name={signOf(t)} /><span>{nameOf(t)}</span>{many && "db" in t && <small>{t.db}</small>}{t.kind === "table" && pending(t.grid).length > 0 && <b class="honey" title="Not written yet">✎</b>}
           {t.kind !== "start" && <button class="only" tabIndex={-1} title={`Close (${keyOfAction("Close Tab")})`} aria-label={`Close ${nameOf(t)}`} onClick={() => closeTabs([t])}><Icon name="close" /></button>}
         </div>
@@ -155,7 +156,7 @@ function Tabs() {
 function Middle() {
   const t = tab();
   return (
-    <section class="mid" aria-label={nameOf(t)}>
+    <section class="mid" aria-label={nameOf(t)} onContextMenuCapture={() => { state.focus = "middle"; }} onContextMenu={menuOn(middleMenu)}>
       <Tabs />
       {t.kind === "start" && <StartTab />}
       {t.kind === "table" && <TableTab t={t} />}
@@ -171,7 +172,7 @@ function Toast() {
   const t = state.told;
   if (!t) return null;
   return (
-    <div class={`toast${t.bad ? " bad" : ""}`} role="status" onMouseEnter={() => { t.until = Infinity; }} onMouseLeave={() => { t.until = Date.now() + 2500; setTimeout(() => { if (state.told === t) { state.told = null; draw(); } }, 2500); }}>
+    <div class={`toast${t.bad ? " bad" : ""}`} role="status" onContextMenu={menuOn(() => [t.action && { name: t.action.name, strong: true, run: () => { state.told = null; t.action!.run(); } }, { name: "Copy this message", icon: "copy", run: () => void copyText(t.text, "The message") }, "-", { name: "Close", icon: "close", run: () => { state.told = null; draw(); } }])} onMouseEnter={() => { t.until = Infinity; }} onMouseLeave={() => { t.until = Date.now() + 2500; setTimeout(() => { if (state.told === t) { state.told = null; draw(); } }, 2500); }}>
       <span class="wrap">{t.text}</span>{t.action && <button class="btn" onClick={() => { state.told = null; t.action!.run(); draw(); }}>{t.action.name}</button>}<button class="only" aria-label="Close this message" onClick={() => { state.told = null; draw(); }}><Icon name="close" /></button>
     </div>
   );
@@ -270,17 +271,17 @@ function App() {
   const hints = (t.kind === "table" ? mayChange(t.db) ? ["Change This Cell", "Whole Row", "Add a Row", "Filter Rows", "Menu of What Is Marked"] : ["Whole Row", "Filter Rows", "Structure of This Table", "Menu of What Is Marked"] : t.kind === "changes" ? ["Next Change", "Mark as Reviewed", "One or Two Columns", "Roll Back This Row"] : t.kind === "question" ? ["Run the Question"] : ["Changes", "New Question", "Find Anything"]).map((n) => actions.find((a) => a.name === n)!);
   document.title = [t.kind === "start" ? "" : nameOf(t), now?.name, state.start?.project].filter(Boolean).join(" · ") || "Rowcomb";
   return (
-    <div class={`app${now?.treated_as_production ? " live" : ""}`}>
+    <div class={`app${now?.treated_as_production ? " live" : ""}`} onContextMenu={menuOn(pageMenu)}>
       <header class="top">
-        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={(e) => openMenuAt(e.currentTarget, mainMenu())}><Icon name="menu" /></button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb">{crumb}</span>
-        <button class="seek" title="Find a table, a question or an action" onClick={() => openPalette("find")}><Icon name="search" /><span>Find a table or an action</span><kbd>{keyOfAction("Find Anything")}</kbd></button><span class="right">{now && <Label d={now} />}<Tool icon={look.theme === "light" ? "sun" : look.theme === "dark" ? "moon" : "screen"} name="Light or dark" run={(e) => openMenuAt(e.currentTarget as Element, themeEntries())} /></span>
+        <button class="link" title="Menu (F10)" aria-label="Menu" onClick={(e) => openMenuAt(e.currentTarget, mainMenu())}><Icon name="menu" /></button><svg class="brand" viewBox="0 0 64 64" role="img" aria-label="Rowcomb"><path d="M4 14L14 8L24 14L24 26L14 32L4 26ZM28 14L38 8L48 14L48 26L38 32L28 26ZM16 38L26 32L36 38L36 50L26 56L16 50ZM40 38L50 32L60 38L60 50L50 56L40 50ZM50 36.66L44 40.26L44 47.74L50 51.34L56 47.74L56 40.26Z" /></svg><b>{state.start?.project ?? "Rowcomb"}</b><span class="crumb" onContextMenu={menuOn(() => ("table" in t ? tableEntries(t.db, t.table) : now ? databaseMenu(now.name) : []))}>{crumb}</span>
+        <button class="seek" title="Find a table, a question or an action" onClick={() => openPalette("find")}><Icon name="search" /><span>Find a table or an action</span><kbd>{keyOfAction("Find Anything")}</kbd></button><span class="right">{now && <span onContextMenu={menuOn(() => databaseMenu(now.name))}><Label d={now} /></span>}<Tool icon={look.theme === "light" ? "sun" : look.theme === "dark" ? "moon" : "screen"} name="Light or dark" menu={themeEntries} /></span>
       </header>
       <div class={`main${state.shown ? " shown" : ""}`}>
-        <nav class="strip" aria-label="Windows">{strip.map(([w, sign, n, dot], i) => <>{i === 2 && <span class="gap" />}<button key={w} class={state.shown && state.left === w ? "on" : ""} title={`${w[0]!.toUpperCase()}${w.slice(1)} (Alt+${n})`} aria-label={w} onClick={() => show(w)}><Icon name={sign} /><small>{n}</small>{dot && <span class="dot" title="Something waits here" />}</button></>)}</nav>
+        <nav class="strip" aria-label="Windows" onContextMenu={menuOn(stripMenu)}>{strip.map(([w, sign, n, dot], i) => <>{i === 2 && <span class="gap" />}<button key={w} class={state.shown && state.left === w ? "on" : ""} title={`${w[0]!.toUpperCase()}${w.slice(1)} (Alt+${n})`} aria-label={w} onClick={() => show(w)}><Icon name={sign} /><small>{n}</small>{dot && <span class="dot" title="Something waits here" />}</button></>)}</nav>
         {state.shown && <Left />}
         {state.why ? <section class="mid"><p class="pad gone">{state.why}</p></section> : state.start ? <Middle /> : <section class="mid"><p class="pad quiet">Looking at the project…</p></section>}
       </div>
-      <div class="status"><span class="hints">{hints.map((a) => <button key={a.name} class="hint" onClick={() => a.run()}><kbd>{keyOfAction(a.name)}</kbd> {a.name.toLowerCase()}</button>)}</span><span class="standing" role="status"><Standing /></span></div>
+      <div class="status"><span class="hints">{hints.map((a) => <button key={a.name} class="hint" onClick={() => a.run()}><kbd>{keyOfAction(a.name)}</kbd> {a.name.toLowerCase()}</button>)}</span><span class="standing" role="status" onContextMenu={menuOn(standingMenu)}><Standing /></span></div>
       <Toast />
       <Overlay />
       <Menus />

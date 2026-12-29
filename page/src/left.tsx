@@ -4,12 +4,28 @@ import { Icon, kindOfColumn, kindOfTable } from "./icons";
 import { tableOf } from "./edit";
 import { dragEdge } from "./grid";
 import { look } from "./look";
-import { openMenu } from "./menu";
+import type { Entry } from "./menu";
 import { checkpointMenu, databaseMenu, tableEntries } from "./menus";
+import { columnEntries, eventMenu, leftMenu, menuOn } from "./places";
+import { copyText } from "./select";
 import { Nothing } from "./small";
 import { askRollBack, changesOf, draw, keepTabs, leftItems, loadChanges, loadTables, openTab, openTable, state, tab, takeCheckpoint, time, type Item, type Tab } from "./state";
 
-export function openItem(i: Item | undefined) {
+/** Shows a database in the window at the left, with its tables. */
+export function showDatabase(name: string) {
+  state.left = "databases"; state.shown = true; state.focus = "left"; state.treeFind = "";
+  if (!state.open.has(name)) openItem({ kind: "db", db: name });
+  state.cursor.databases = Math.max(0, leftItems().findIndex((i) => i.kind === "db" && i.db === name));
+  draw();
+}
+/** What can be done with a line of the window at the left. */
+export function itemMenu(i: Item | undefined): Entry[] {
+  if (i?.kind === "entry") { const e = state.record[i.index!]; return e ? eventMenu(e) : []; }
+  if (!i?.db) return [];
+  return i.kind === "point" ? checkpointMenu(i.db, i.id!) : i.kind === "column" ? columnEntries(i.db, i.table!, i.text!) : i.table ? tableEntries(i.db, i.table) : databaseMenu(i.db);
+}
+const again = (name: string) => { delete state.tables[name]; draw(); void loadTables(name); };
+export function openItem(i: Item | undefined): Promise<void> | void {
   if (!i) return;
   if (i.kind === "db" && i.db) {
     if (state.open.has(i.db)) state.open.delete(i.db);
@@ -19,7 +35,7 @@ export function openItem(i: Item | undefined) {
   if (i.kind === "table") return void openTable(i.db!, i.table!);
   if (i.kind === "column") {
     const { db, table, text } = i;
-    return void openTable(db!, table!).then(() => { const t = tab(); if (t.kind === "table" && t.db === db && t.table === table) { const at = t.grid.columns.indexOf(text!); if (at >= 0) { t.grid.column = at; draw(); } } });
+    return openTable(db!, table!).then(() => { const t = tab(); if (t.kind === "table" && t.db === db && t.table === table) { const at = t.grid.columns.indexOf(text!); if (at >= 0) { t.grid.column = at; draw(); } } });
   }
   if (i.kind === "change") return openTab({ kind: "changes", db: i.db!, table: i.table!, row: 0, wide: null });
   if (i.kind === "point") { state.since[i.db!] = i.id!; void loadChanges(i.db!); }
@@ -55,14 +71,14 @@ export function Left() {
   const props = (i: Item) => {
     const n = items.indexOf(i);
     return { role: "treeitem" as const, id: `item-${n}`, "aria-selected": n === at, "data-n": n, onClick: () => { state.cursor[state.left] = n; state.focus = "left"; openItem(i); },
-      onContextMenu: (e: MouseEvent) => { e.preventDefault(); state.cursor[state.left] = n; state.focus = "left"; if (i.db) openMenu(e.clientX, e.clientY, i.kind === "point" ? checkpointMenu(i.db, i.id!) : i.table ? tableEntries(i.db, i.table) : databaseMenu(i.db)); } };
+      onContextMenu: menuOn(() => { state.cursor[state.left] = n; return itemMenu(i); }) };
   };
   const cls = (i: Item, level: string) => `${level}${items.indexOf(i) === at ? (state.focus === "left" ? " sel" : " sel dim") : ""}`;
   const dbs = state.start?.databases ?? [];
   const now = tab();
   const title = { databases: "Databases", changes: "Changes", record: "Record" }[state.left];
   return (
-    <aside class="tool" aria-label={title} style={{ width: state.narrow ? undefined : `${look.left ?? 290}px` }}>
+    <aside class="tool" aria-label={title} style={{ width: state.narrow ? undefined : `${look.left ?? 290}px` }} onContextMenuCapture={() => { state.focus = "left"; }} onContextMenu={menuOn(leftMenu)}>
       {!state.narrow && <span class="handle" title="Drag to resize" onPointerDown={(e) => dragEdge(e, look.left ?? 290, 1, (n) => { look.left = Math.max(180, Math.min(innerWidth - 420, n)); })} />}
       <div class="head"><span>{title}</span><kbd>{{ databases: "Alt+1", changes: "Alt+0", record: "Alt+9" }[state.left]}</kbd></div>
       {state.left === "databases" && dbs.length > 0 && (
@@ -80,7 +96,7 @@ export function Left() {
       <div class="body tree" role="tree" aria-label={title} aria-activedescendant={`item-${at}`}>
         {state.left === "databases" && (dbs.length === 0 ? <p class="pad quiet">This project's settings lead to no database. Rowcomb reads .env and compose files, and the settings of common frameworks.</p> : !dbs[0]!.added && <div class="grp">Found in this project</div>)}
         {state.left === "databases" && items.map((i) => {
-          if (i.kind === "note") return <div class="l2 quiet wrap" key={`${i.db} ${i.text}`}>{i.text}{i.db && <> <button class="link" onClick={() => { delete state.tables[i.db!]; draw(); void loadTables(i.db!); }}>Try again</button></>}</div>;
+          if (i.kind === "note") return <div class="l2 quiet wrap" key={`${i.db} ${i.text}`} onContextMenu={menuOn(() => (i.db ? [{ name: "Try again", icon: "refresh", strong: true, run: () => again(i.db!) }, { name: "Copy this message", icon: "copy", run: () => void copyText(i.text!, "The message") }, "-", ...databaseMenu(i.db)] : []))}>{i.text}{i.db && <> <button class="link" onClick={() => again(i.db!)}>Try again</button></>}</div>;
           if (i.kind === "db") {
             const d = dbs.find((d) => d.name === i.db)!;
             const first = d.added && !dbs[dbs.indexOf(d) - 1]?.added;
@@ -98,7 +114,7 @@ export function Left() {
         {state.left === "changes" && dbs.filter((d) => d.remembers).map((d) => {
           const c = state.changes[d.name];
           return (
-            <div class="part" key={d.name}>
+            <div class="part" key={d.name} onContextMenu={menuOn(() => databaseMenu(d.name))}>
               <div class="grp two"><span class="cut">{d.name}{typeof c === "object" ? ` since ${time(c.since.taken)}` : ""}</span>
                 <button class="only" title={`Remember ${d.name} as it is now`} aria-label={`Remember ${d.name} as it is now`} onClick={() => void takeCheckpoint(d.name)}><Icon name="clock" /></button>
                 {typeof c === "object" && (c.tables.length > 0 || c.others.length > 0) && <button class="only" title={`Roll back everything in ${d.name}…`} aria-label={`Roll back everything in ${d.name}`} onClick={() => askRollBack("everything", { db: d.name })}><Icon name="undo" /></button>}
