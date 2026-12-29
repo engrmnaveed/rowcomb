@@ -1,11 +1,12 @@
 // Every action with its key. This is data, so another place can bring other keys, and each action can be found without one.
 import {
   apply, askRollBack, changesOf, closeTab, current, currentChange, db, draw, isComparing, keyOf, leftItems, loadChanges, meant, newQuestion, openTab, openTable,
-  activate, refreshStart, reload, review, reviewTable, runQuestion, setTheme, sortBy, state, stricter, tab, takeCheckpoint, tell, tick, load, rowName, shownChanges, meantChanges, type Window3,
+  activate, refreshStart, reload, review, reviewTable, runQuestion, setTheme, showPlan, sortBy, state, stricter, tab, takeCheckpoint, tell, tick, load, rowName, shownChanges, meantChanges, type Window3,
 } from "./state";
 import { moveColumn, setWidth, widthOf } from "./grid";
 import { keep, look } from "./look";
 import { openPalette } from "./palette";
+import { openConnect } from "./connect";
 import { openMenuAt, type Item } from "./menu";
 import { cellMenu, changeMenu, headerMenu, mainMenu, tabMenu } from "./menus";
 import { itemMenu } from "./left";
@@ -199,11 +200,13 @@ export const actions: Action[] = [
   { name: "Remember This State", key: "Ctrl+Alt+S", letter: "M", menu: "Changes", when: remembers, run: () => void takeCheckpoint() },
 
   { name: "Earlier Questions", key: "Ctrl+Alt+E", menu: "Question", when: () => !!current(), run: () => openPalette("asked") },
-  { name: "Keep This Question", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim(); }, run: () => { const t = tab(); if (t.kind === "question") { state.overlay = "name"; state.overlayText = t.name ?? ""; draw(); } } },
+  { name: "Keep This Question", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim(); }, run: () => { const t = tab(); if (t.kind === "question") { state.naming = null; state.overlay = "name"; state.overlayText = t.name ?? ""; draw(); } } },
   { name: "New Question", key: "Ctrl+Alt+Q", letter: "Q", menu: "Question", run: () => newQuestion() },
   { name: "Run the Question", key: "Ctrl+Enter", also: ["Cmd+Enter"], letter: "I", menu: "Question", when: inQuestion, run: () => void runQuestion() },
+  { name: "Show How It Runs", key: "Ctrl+Alt+P", menu: "Question", when: () => { const t = tab(); return t.kind === "question" && !!t.text.trim() && db(t.db)?.kind !== "redis"; }, run: () => void showPlan() },
   { name: "Run It as a Change", key: "Ctrl+Shift+Enter", also: ["Cmd+Shift+Enter"], menu: "Question", when: () => { const t = tab(); return t.kind === "question" && mayChange(t.db); }, run: () => void runChange() },
 
+  { name: "Add a Database", key: "A", menu: "Database", when: () => !!state.start?.person && (tab().kind === "start" || state.focus === "left"), run: openConnect },
   { name: "Call It Production", key: "P", menu: "Database", when: () => state.focus === "left" && state.left === "databases" && leftItems()[state.cursor.databases]?.kind === "db", run: () => { const i = leftItems()[state.cursor.databases]; if (i?.db) void stricter(i.db); } },
 
   { name: "Menu of What Is Marked", key: "Shift+F10", also: ["ContextMenu"], menu: "Page", run: menuHere },

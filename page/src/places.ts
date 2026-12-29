@@ -2,6 +2,7 @@
 // it answers, and at last the page itself. So no place is silent, and a new part of the page has a menu before anybody has thought of one.
 import type { Change, Entry as Happened } from "./api";
 import { canAdd, hasPending, mayChange, settle } from "./edit";
+import { openConnect } from "./connect";
 import { back, grid, show } from "./keys";
 import { openItem, showDatabase } from "./left";
 import { languageOf } from "./lang";
@@ -71,7 +72,8 @@ const windows = (): Item[] => ([["databases", "Databases", "database"], ["change
   const on = state.shown && state.left === w;
   return { name, key: keyOfAction(name), icon, checked: on, run: () => { if (on) { state.shown = false; state.focus = "middle"; draw(); } else show(w); } };
 });
-const howToAdd = (): Item => ({ name: "Copy the command that adds a database", run: () => void copyText("rowcomb connect <name> <address>", "The command for your own terminal") });
+/** Only a person may add a database. For everybody else there is the command that a person can run. */
+const howToAdd = (): Item => state.start?.person ? { name: "Add a database…", key: keyOfAction("Add a Database"), icon: "plus", run: openConnect } : ({ name: "Copy the command that adds a database", run: () => void copyText("rowcomb connect <name> <address>", "The command for your own terminal") });
 const refresh = () => act("Refresh", { icon: "refresh" });
 
 /** Below, between and beside what stands in the window at the left. */
@@ -197,7 +199,7 @@ export function middleMenu(): Entry[] {
   const t = tab();
   if (t.kind === "table") return spaceMenu(t, t.grid, { db: t.db, table: t.table });
   if (t.kind === "structure") return [...tableEntries(t.db, t.table), refresh(), ...rest()];
-  if (t.kind === "overview") return [...databaseMenu(t.db), ...rest()];
+  if (t.kind === "overview" || t.kind === "about") return [...databaseMenu(t.db), ...rest()];
   if (t.kind === "event") return [...eventMenu(t.entry), ...rest()];
   if (t.kind === "changes") {
     const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table)?.key.length;
@@ -219,6 +221,7 @@ export function middleMenu(): Entry[] {
 }
 export const questionMenu = (t: Extract<Tab, { kind: "question" }>): Entry[] => [
   !!t.text.trim() && act("Run the Question", { name: "Run", icon: "run", strong: true }),
+  act("Show How It Runs", { name: "How it runs", icon: "structure" }),
   !!t.text.trim() && act("Run It as a Change", { name: "Look at what it changes…" }),
   "-",
   act("Keep This Question", { name: "Keep it under a name…", icon: "mark" }),

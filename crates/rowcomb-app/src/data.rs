@@ -7,7 +7,7 @@ use crate::{
     vault,
 };
 use rowcomb_drivers::{
-    Driver, Refused, Rows, Table, Way, Window,
+    Driver, Object, Refused, Rows, Table, Way, Window,
     mongo::{Candidate, Failure, Mongo},
     mysql::Mysql,
     names,
@@ -22,6 +22,9 @@ use rowcomb_reach::{
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+
+/// The servers that Rowcomb can talk to.
+pub(crate) const OPENED: [Kind; 4] = [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo];
 
 /// Who asks. A person at a terminal may look at production, and everybody else needs the user's word for that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,6 +73,15 @@ fn plainly(why: &str, at: &At) -> String {
     };
     let own = said.unwrap_or_else(|| why.rsplit(": ").next().unwrap_or(why)).trim_end_matches('.');
     format!("{what} ({own})")
+}
+
+/// A login that can change production is more than anybody needs to look at it.
+pub(crate) fn too_much(d: &Database) -> String {
+    format!("{} is treated as production, and this login can change it. A login that can only read is safer here, whoever uses it", d.name)
+}
+
+fn part(o: &Object) -> Value {
+    json!({"kind": o.kind, "name": o.short(), "sql": o.sql})
 }
 
 impl App {
@@ -127,12 +139,13 @@ impl App {
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
-        if ![Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&d.address.kind) {
+        if !OPENED.contains(&d.address.kind) {
             return Err(format!("Rowcomb can't open {} yet", d.address.kind.word()));
         }
         // A password that the address holds counts more, and then the keychain isn't asked at all.
         if d.added && d.address.login().1.is_none() {
-            way.password = vault::get(&self.places, &App::account(d));
+            let account = App::account(d);
+            way.password = vault::get(&self.places, &account).or_else(|| self.typed.lock().ok()?.get(&account).cloned());
         }
         let servers = names::each(&d.address, &self.names)?;
         let one = match &servers[..] {
@@ -253,18 +266,53 @@ impl App {
         })
     }
 
+    /// What this database is, what the login may do in it, and what there is that belongs to no table: functions, types, sequences and so on.
+    pub fn about(&self, name: &str) -> Result<Answer> {
+        let d = self.database(name)?;
+        let mut db = self.open(&d)?;
+        let (server, tables) = (db.server()?, db.tables()?);
+        let rights = db.rights(&tables)?;
+        let mut others = db.objects()?;
+        drop(db);
+        let own = ["table", "view", "materialized view", "schema", "owner", "rights", "comment", "sequence owner"];
+        others.retain(|o| o.of.is_none() && !own.contains(&o.kind.as_str()));
+        let what = if d.address.kind == Kind::Mongo { "collections" } else { "tables" };
+        let may = rights.as_ref().filter(|_| d.address.kind != Kind::Redis).map(|r| r.told(what));
+        let careful = rights.as_ref().filter(|r| r.changes > 0 || r.all).and_then(|_| d.is_production().then(|| too_much(&d)));
+        let mut text = columns(&[
+            vec!["Server".into(), server.clone()],
+            vec!["Address".into(), d.address.shown()],
+            vec!["Label".into(), d.label.map_or("none, so it is treated as production", Label::word).into()],
+        ]);
+        text += &may.iter().chain(&careful).map(|t| format!("\n{t}")).collect::<String>();
+        text += &others.iter().map(|o| format!("\n\n{} {}\n{}", o.kind, o.short(), o.sql.trim())).collect::<String>();
+        let json = json!({"version": VERSION, "database": describe(&d), "server": server, "rights": rights, "may": may, "careful": careful, "others": others.iter().map(part).collect::<Vec<_>>()});
+        Ok(Answer { json, text })
+    }
+
     pub fn structure(&self, name: &str, table: Option<&str>) -> Result<Answer> {
         let d = self.database(name)?;
         let mut db = self.open(&d)?;
         let all = db.tables()?;
+        // What points to a table stands at the others.
+        let here = table.map(|t| self.find_table(&all, t)).transpose()?.map_or(vec![], |t| {
+            all.iter().flat_map(|o| o.links.iter().filter(|l| l.to == t.shown()).map(|l| (o.shown(), l.clone()))).collect::<Vec<_>>()
+        });
         let mut all = match table {
             Some(t) => vec![self.find_table(&all, t)?],
             None => all,
         };
         db.describe(&mut all)?;
+        let mut parts = if table.is_some() { db.parts(&all[0])? } else { vec![] };
+        parts.retain(|o| !["owner", "sequence owner"].contains(&o.kind.as_str()));
         drop(db);
         let one = |t: &Table| json!({"name": t.shown(), "schema": t.schema, "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
-        let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
+        let mut json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
+        if table.is_some() {
+            json["tables"][0]["parts"] = parts.iter().map(part).collect();
+            json["tables"][0]["pointed_at"] =
+                here.iter().map(|(from, l)| json!({"from": from, "columns": l.columns, "to_columns": l.to_columns})).collect();
+        }
         let text = if table.is_some() {
             let t = &all[0];
             let mark = |c: &str| if t.key.iter().any(|k| k == c) { "key" } else { "" };
@@ -278,7 +326,10 @@ impl App {
                 ]
             });
             let links = t.links.iter().map(|l| format!("\n{} points to {} ({})", l.columns.join(", "), l.to, l.to_columns.join(", ")));
-            columns(&rows.collect::<Vec<_>>()) + &links.collect::<String>()
+            let here = here.iter().map(|(from, l)| format!("\n{from} ({}) points here", l.columns.join(", ")));
+            // How the table itself is made says the same as its columns above, but the text of a view stands nowhere else.
+            let parts = parts.iter().filter(|o| o.kind != "table").map(|o| format!("\n\n{} {}\n{}", o.kind, o.short(), o.sql.trim()));
+            columns(&rows.collect::<Vec<_>>()) + &links.chain(here).chain(parts).collect::<String>()
         } else {
             let about = |t: &Table| t.rows.map_or(String::new(), |r| format!("about {r} rows"));
             columns(
@@ -314,6 +365,15 @@ impl App {
         let mut db = self.open(&d)?;
         let t = self.find_table(&db.tables()?, table)?;
         db.matching(&t, w)
+    }
+
+    /// How the database would answer a question, or how it did with `run`. It can say much about the rows, so the same holds as for asking.
+    pub fn plan(&self, name: &str, question: &str, run: bool, who: Who) -> Result<Answer> {
+        let d = self.database(name)?;
+        self.may_see(&d, who)?;
+        let p = self.open(&d)?.plan(question, run)?;
+        let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "plan": p});
+        Ok(Answer { text: p.told(), json })
     }
 
     pub fn ask(&self, name: &str, question: &str, limit: usize, who: Who) -> Result<Answer> {

@@ -19,6 +19,9 @@ pub struct Checkpoint {
     pub taken: u64,
     /// Why it was taken, for people.
     pub why: String,
+    /// What the user calls it. It stands in a file of its own, so that the rest never has to be written again.
+    #[serde(skip)]
+    pub name: Option<String>,
     pub kind: Kind,
     /// The checkpoint that this one was taken for, before rolling back to it.
     pub beside: Option<String>,
@@ -87,6 +90,9 @@ pub const LARGE: i64 = 1 << 30;
 /// So many checkpoints of each kind are kept for each database.
 const MOST: [(Kind, usize); 3] = [(Kind::Start, 5), (Kind::Command, 4), (Kind::Back, 2)];
 
+/// So many can have a name. They are never cleaned away, so there has to be an end.
+const NAMED: usize = 20;
+
 fn failed(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
@@ -125,8 +131,36 @@ impl Store {
             fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names.reverse();
-        let read = |n: &String| serde_json::from_slice::<Checkpoint>(&fs::read(self.dir.join(n).join("about.json")).ok()?).ok();
+        let read = |n: &String| {
+            let c: Checkpoint = serde_json::from_slice(&fs::read(self.dir.join(n).join("about.json")).ok()?).ok()?;
+            Some(Checkpoint { name: fs::read_to_string(self.dir.join(n).join("name.txt")).ok(), ..c })
+        };
         names.iter().filter_map(read).filter(|c| c.version == 1).collect()
+    }
+
+    /// The one with this id or this name.
+    pub fn find(&self, which: &str) -> Option<Checkpoint> {
+        self.all().into_iter().find(|c| c.id == which || c.name.as_deref() == Some(which))
+    }
+
+    /// Gives a checkpoint a name, or another one. From then on it stays until the user deletes it.
+    pub fn call(&self, id: &str, name: &str) -> Result<()> {
+        let (all, name) = (self.all(), name.trim());
+        let c = all.iter().find(|c| c.id == id).ok_or("This checkpoint is gone")?;
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("A name has up to 60 letters, on one line".into());
+        }
+        if name.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            return Err("A name needs a letter, or it would look like the number of a checkpoint".into());
+        }
+        if all.iter().any(|o| o.id != id && o.name.as_deref() == Some(name)) {
+            return Err(format!("Another checkpoint is called {name} already"));
+        }
+        if c.name.is_none() && all.iter().filter(|c| c.name.is_some()).count() >= NAMED {
+            return Err(format!("{NAMED} checkpoints have a name, and more would fill the disk. Delete one first, in your own terminal"));
+        }
+        let (dir, open) = (self.dir.join(id), self.dir.join(id).join(".name"));
+        fs::write(&open, name).and_then(|_| fs::rename(&open, dir.join("name.txt"))).map_err(failed("The name can't be saved"))
     }
 
     /// The space that all of them take, in bytes. What several share is counted once for each.
@@ -234,6 +268,7 @@ impl Store {
             id: String::new(),
             taken: 0,
             why: String::new(),
+            name: None,
             kind: Kind::Start,
             beside: None,
             identity,
@@ -272,7 +307,7 @@ impl Store {
         // The last roll back must stay possible, in both directions, so what it went back to stays as well.
         let needed = all.iter().find(|c| c.kind == Kind::Back).and_then(|b| b.beside.clone());
         for (kind, most) in MOST {
-            for old in all.iter().filter(|c| c.kind == kind).skip(most).filter(|c| Some(&c.id) != needed.as_ref()) {
+            for old in all.iter().filter(|c| c.kind == kind && c.name.is_none()).skip(most).filter(|c| Some(&c.id) != needed.as_ref()) {
                 let _ = fs::remove_dir_all(self.dir.join(&old.id));
             }
         }

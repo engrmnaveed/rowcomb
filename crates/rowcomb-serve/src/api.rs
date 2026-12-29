@@ -50,7 +50,8 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
         "record" => Ok(json!({"record": app.record(300)?})),
         "look" => Ok(app.look()),
         "keep" => app.keep_look(&v["look"]).map(|()| json!({})),
-        "structure" => app.structure(text(v, "database")?, None).map(|a| a.json),
+        "structure" => app.structure(text(v, "database")?, v["table"].as_str()).map(|a| a.json),
+        "about" => app.about(text(v, "database")?).map(|a| a.json),
         "rows" => app.rows(text(v, "database")?, text(v, "table")?, &window(v), who).map(|a| a.json),
         "count" => Ok(json!({"rows": app.count(text(v, "database")?, text(v, "table")?, &window(v), who)?})),
         "ask" => {
@@ -59,6 +60,7 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             a["milliseconds"] = json!(start.elapsed().as_millis() as u64);
             Ok(a)
         }
+        "plan" => app.plan(text(v, "database")?, text(v, "question")?, v["run"] == true, who).map(|a| a.json),
         "changes" => app.changes_for_page(text(v, "database")?, v["table"].as_str(), since, v["most"].as_u64().unwrap_or(500) as usize),
         "review" => app.review(text(v, "database")?, &texts(&v["ids"]), v["on"] == true),
         "checkpoint" => {
@@ -66,6 +68,7 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             let c = app.take(&d, Kind::Start, "By hand", v["large"] == true, &mut |_, _, _| {})?;
             Ok(json!({"checkpoint": rowcomb_app::memory::about(&c)}))
         }
+        "name" => app.keep(text(v, "database")?, text(v, "checkpoint")?, text(v, "name")?).map(|a| a.json),
         "rollback" => {
             let d = app.fresh(text(v, "database")?)?;
             let id = text(v, "since")?;
@@ -91,6 +94,11 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
                 .flatten()
                 .map(|k| k.as_array().into_iter().flatten().map(|p| p.as_str().map(String::from)).collect());
             app.take_back(text(v, "database")?, text(v, "table")?, text(v, "since")?, keys.collect(), &v["written"])
+        }
+        "connect" => {
+            let some = |n: &str| v[n].as_str().unwrap_or("");
+            let ssh = Some(some("ssh")).filter(|s| !s.is_empty());
+            app.connect_on_page(some("name"), some("address"), ssh, some("password"), v["anyway"] == true, who)
         }
         // Nobody is there to confirm, so this can only make a label stricter.
         "label" => app.label(text(v, "database")?, text(v, "label")?, &mut Nobody).map(|a| a.json),

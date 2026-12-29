@@ -1,4 +1,5 @@
 //! Databases that the user has added by hand, and servers whose certificate they have accepted.
+use crate::data::Who;
 use crate::{
     Answer, App, Result, VERSION,
     labels::{Person, confirm},
@@ -12,7 +13,7 @@ use rowcomb_reach::{
     address::{Address, At, Kind, is_this_computer},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -105,10 +106,32 @@ impl App {
     }
 
     pub fn connect(&self, name: &str, address: &str, ssh: Option<&str>, person: &mut dyn Person) -> Result<Answer> {
-        let command = format!("rowcomb connect {name} <address>");
         if !person.is_there() {
-            return Err(only_a_person(&command));
+            return Err(only_a_person(&format!("rowcomb connect {name} <address>")));
         }
+        let (d, text, _) = self.add(name, address, ssh, &mut |q| person.secret(q), false)?;
+        Ok(Answer { json: json!({"version": VERSION, "database": describe(&d)}), text })
+    }
+
+    /// The same from the page, and only from one that a person has opened. If the database can't be opened, it isn't added, unless that is
+    /// wanted anyway.
+    pub fn connect_on_page(&self, name: &str, address: &str, ssh: Option<&str>, password: &str, anyway: bool, who: Who) -> Result<Value> {
+        if who != Who::Person {
+            return Err(only_a_person(&format!("rowcomb connect {name} <address>")));
+        }
+        let (d, text, opened) = self.add(name, address, ssh, &mut |_| Some(password.to_string()), !anyway)?;
+        Ok(json!({"version": VERSION, "database": describe(&d), "added": opened || anyway, "text": text}))
+    }
+
+    /// Adds a database, and says whether it could be opened. `must_open` takes it out again if it couldn't.
+    fn add(
+        &self,
+        name: &str,
+        address: &str,
+        ssh: Option<&str>,
+        secret: &mut dyn FnMut(&str) -> Option<String>,
+        must_open: bool,
+    ) -> Result<(Database, String, bool)> {
         if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c)) || name.starts_with('-') {
             return Err("A name can have letters, digits, and - _ .".into());
         }
@@ -129,7 +152,8 @@ impl App {
             return Err(format!("\"{s}\" is no name of a server for ssh"));
         }
         let plain = a.without_password().ok_or("Put the password in front of the host, or leave it out, and Rowcomb asks for it")?;
-        let mut all = self.connections()?;
+        let before = self.connections()?;
+        let mut all = before.clone();
         if self.reach()?.databases.iter().any(|d| d.name == name) {
             return Err(format!(
                 "{name} is the name of another database here. Take another one, or remove it first: rowcomb disconnect {name}"
@@ -143,19 +167,24 @@ impl App {
             None if a.kind == Kind::Sqlite => None,
             None => {
                 let who = a.user.clone().map_or(String::new(), |u| format!(" of {u}"));
-                person
-                    .secret(&format!("Password{who} for {} (Enter if there is none): ", a.shown()))
+                secret(&format!("Password{who} for {} (Enter if there is none): ", a.shown()))
                     .filter(|p| !p.is_empty())
                     .map(rowcomb_reach::address::Secret::new)
             }
         };
         self.write_connections(&all)?;
         let d = self.fresh(name)?;
-        let kept = match &password {
-            Some(p) => vault::set(&self.places, &Self::account(&d), p).err(),
-            None => None,
+        // Only a password that has opened something goes into the keychain, or one that the user wants to keep all the same.
+        let remember = |p: Option<rowcomb_reach::address::Secret>| {
+            if let Ok(mut typed) = self.typed.lock() {
+                match p {
+                    Some(p) => typed.insert(Self::account(&d), p),
+                    None => typed.remove(&Self::account(&d)),
+                };
+            }
         };
-        self.note("connected", Some(name), None, &d.address.shown());
+        remember(password.clone());
+        let mut opened = true;
         let mut text = format!(
             "{name} is added. {}",
             if d.label.is_none() {
@@ -167,16 +196,40 @@ impl App {
                 format!("It is {}", d.label.map_or("", |l| l.word()))
             }
         );
-        if let Some(why) = &kept {
-            text += &format!("\n{why}");
-        } else if [Kind::Postgres, Kind::MySql, Kind::Redis, Kind::Mongo].contains(&a.kind) {
+        if a.kind == Kind::Sqlite || crate::data::OPENED.contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
-                Ok(db) => text += &db.lack().map_or("\nIt can be opened.".to_string(), |l| format!("\n{l}")),
+                Ok(mut db) => {
+                    text += &db.lack().map_or("\nIt can be opened.".to_string(), |l| format!("\n{l}"));
+                    // What the login may do is worth knowing at once, but not worth failing for.
+                    if let Some(r) = db.tables().and_then(|t| db.rights(&t)).ok().flatten() {
+                        if a.kind != Kind::Redis {
+                            text += &format!(" {}.", r.told(if a.kind == Kind::Mongo { "collections" } else { "tables" }));
+                        }
+                        if d.is_production() && (r.all || r.changes > 0) {
+                            text += &format!("\n{}.", crate::data::too_much(&d));
+                        }
+                    }
+                }
+                Err(why) if must_open => {
+                    remember(None);
+                    self.write_connections(&before)?;
+                    return Ok((d, why, false));
+                }
+                Err(why) => {
+                    opened = false;
+                    text += &format!("\n{why}");
+                }
+            }
+        }
+        if let Some(p) = &password {
+            match vault::set(&self.places, &Self::account(&d), p) {
+                Ok(()) => remember(None),
                 Err(why) => text += &format!("\n{why}"),
             }
         }
-        Ok(Answer { json: json!({"version": VERSION, "database": describe(&d)}), text })
+        self.note("connected", Some(name), None, &d.address.shown());
+        Ok((d, text, opened))
     }
 
     pub fn disconnect(&self, name: &str, person: &mut dyn Person) -> Result<Answer> {

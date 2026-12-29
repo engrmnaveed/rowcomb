@@ -27,6 +27,7 @@ if command -v npm >/dev/null; then
     echo "The built page differs from its source. Commit what was just built" >&2
     exit 1
   }
+  (cd page && node test/names.mjs)
 elif [ -n "${NEEDS_DOCKER:-}" ]; then
   echo "Node.js isn't here, and here it has to be" >&2
   exit 1
@@ -51,8 +52,9 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
       node test/several.mjs & several=$!
       node test/documents.mjs & documents=$!
       node test/menus.mjs & menus=$!
+      node test/adding.mjs & adding=$!
       failed=0
-      for test in $mouse $hands $asking $changing $several $documents $menus; do wait "$test" || failed=1; done
+      for test in $mouse $hands $asking $changing $several $documents $menus $adding; do wait "$test" || failed=1; done
       exit $failed
     })
   fi

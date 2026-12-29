@@ -6,7 +6,8 @@
 mod reply;
 
 use crate::{
-    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Result, Rows, Run, Scope, Table, Take, Way, Window, edit, lines,
+    Back, Column, Counter, Do, Driver, Edit, Feed, How, Keep, Object, Result, Rights, Rows, Run, Scope, Table, Take, Way, Window, edit,
+    lines,
     wire::{Need, Wire},
 };
 use reply::{Reply, words};
@@ -535,6 +536,22 @@ fn like(pattern: &[u8], name: &[u8]) -> bool {
 }
 
 impl Driver for Redis {
+    fn server(&mut self) -> Result<String> {
+        let about = self.info("server")?;
+        let of = |n: &str| about.iter().find(|a| a.0 == n).map(|a| a.1.clone());
+        Ok(of("valkey_version").map_or_else(|| format!("Redis {}", of("redis_version").unwrap_or_default()), |v| format!("Valkey {v}")))
+    }
+    fn rights(&mut self, _: &[Table]) -> Result<Option<Rights>> {
+        let Ok(me) = self.ask_one(&[b"ACL", b"WHOAMI"]).map(|r| r.bytes()) else { return Ok(None) };
+        // The server tells whether a command would be allowed, without running it. Most logins may not ask that.
+        let mut may = |c: &[&[u8]]| {
+            let said = self.ask_one(&[&[&b"ACL"[..], b"DRYRUN", &me], c].concat()).ok()?.bytes();
+            Some(said.eq_ignore_ascii_case(b"OK"))
+        };
+        let (Some(reads), Some(changes)) = (may(&[b"GET", b"rowcomb"]), may(&[b"SET", b"rowcomb", b"1"])) else { return Ok(None) };
+        let login = Some(String::from_utf8_lossy(&me).into_owned());
+        Ok(Some(Rights { login, all: false, tables: 1, reads: reads as usize, changes: changes as usize }))
+    }
     fn matching(&mut self, _: &Table, w: &Window) -> Result<u64> {
         Ok(self.wanted(w)?.len() as u64)
     }

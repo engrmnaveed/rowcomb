@@ -5,7 +5,7 @@
 mod memory;
 mod protocol;
 
-use crate::{Column, Driver, Edit, Link, Object, Result, Rows, Run, Table, Way, Window, edit};
+use crate::{Column, Driver, Edit, Link, Object, Plan, Result, Rights, Rows, Run, Table, Way, Window, edit, plan};
 use protocol::{Cell, Line, Told};
 use rowcomb_reach::address::Address;
 use std::time::Duration;
@@ -21,6 +21,8 @@ pub struct Mysql {
     counters: Vec<crate::Counter>,
     /// How long a question may take.
     pub patience: Duration,
+    /// What stands in front of a question if its plan is wanted and not its answer.
+    why: Option<&'static str>,
 }
 
 pub(crate) fn name(n: &str) -> String {
@@ -41,6 +43,32 @@ pub(crate) fn text(t: &[u8]) -> Vec<u8> {
 }
 fn quoted(t: &str) -> String {
     String::from_utf8_lossy(&text(t.as_bytes())).into_owned()
+}
+/// Whatever holds statements was made under rules that say how to read them.
+fn with_mode(mode: &Option<String>, sql: &Option<String>) -> String {
+    format!("/* {} */ {}", mode.as_deref().unwrap_or(""), sql.as_deref().unwrap_or(""))
+}
+/// The indexes, rules and links of a table. MySQL makes them together with it, and writes each on a line of its own.
+fn made_with(table: &str, sql: &str) -> Vec<Object> {
+    let own = |line: &str| -> Option<Object> {
+        let line = line.strip_prefix("  ")?;
+        let line = line.strip_suffix(',').unwrap_or(line);
+        let (words, rest) = line.split_once('`')?;
+        // The name ends with a single quote. Two of them are one that belongs to it.
+        let mut end = rest.find('`')?;
+        while rest[end + 1..].starts_with('`') {
+            end = end + 2 + rest[end + 2..].find('`')?;
+        }
+        let kind = match words.trim() {
+            "KEY" | "UNIQUE KEY" | "FULLTEXT KEY" | "SPATIAL KEY" => "index",
+            "CONSTRAINT" if rest[end + 1..].starts_with(" FOREIGN KEY ") => "link",
+            "CONSTRAINT" => "constraint",
+            _ => return None,
+        };
+        let sql = format!("alter table {} add {line}", name(table));
+        Some(Object { kind: kind.into(), name: format!("`{}`", &rest[..end]), of: Some(name(table)), sql })
+    };
+    sql.lines().skip(1).take_while(|l| !l.starts_with(')')).filter_map(own).collect()
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -80,7 +108,15 @@ impl Mysql {
         }
         let line = Line::connect(address, way, &user, &password, &address.database)?;
         let maria = line.version.contains("MariaDB");
-        let mut db = Mysql { line, db: address.database.clone(), maria, half: false, counters: vec![], patience: Duration::from_secs(30) };
+        let mut db = Mysql {
+            line,
+            db: address.database.clone(),
+            maria,
+            half: false,
+            counters: vec![],
+            patience: Duration::from_secs(30),
+            why: None,
+        };
         db.settle()?;
         Ok(db)
     }
@@ -176,6 +212,18 @@ impl Mysql {
     }
 
     /// Everything that can be made again. Indexes, checks and links are a part of their table here.
+    /// Triggers, for which something more can hold.
+    fn triggers(&mut self, more: &str) -> Result<Vec<Object>> {
+        let mut all = vec![];
+        for r in self.texts(&format!("select trigger_name, event_object_table from information_schema.triggers where trigger_schema = {}{more} order by event_object_table, action_timing, event_manipulation, action_order", quoted(&self.db)))? {
+            let (Some(n), Some(t)) = (&r[0], &r[1]) else { continue };
+            let found = self.texts(&format!("show create trigger {}", self.full(n)))?;
+            let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
+            all.push(Object { kind: "trigger".into(), name: name(n), of: Some(name(t)), sql });
+        }
+        Ok(all)
+    }
+
     pub fn objects(&mut self) -> Result<Vec<Object>> {
         let db = quoted(&self.db);
         let mut all = vec![];
@@ -197,10 +245,6 @@ impl Mysql {
             }
             all.push(Object { kind: if is_table { "table" } else { "view" }.into(), name: name(n), of: None, sql });
         }
-        // Whatever holds statements was made under rules that say how to read them.
-        let with_mode = |mode: &Option<String>, sql: &Option<String>| {
-            format!("/* {} */ {}", mode.as_deref().unwrap_or(""), sql.as_deref().unwrap_or(""))
-        };
         for r in self.texts(&format!(
             "select routine_type, routine_name from information_schema.routines where routine_schema = {db} order by 1, 2"
         ))? {
@@ -209,12 +253,7 @@ impl Mysql {
             let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
             all.push(Object { kind: kind.to_lowercase(), name: name(n), of: None, sql });
         }
-        for r in self.texts(&format!("select trigger_name, event_object_table from information_schema.triggers where trigger_schema = {db} order by event_object_table, action_timing, event_manipulation, action_order"))? {
-            let (Some(n), Some(t)) = (&r[0], &r[1]) else { continue };
-            let found = self.texts(&format!("show create trigger {}", self.full(n)))?;
-            let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
-            all.push(Object { kind: "trigger".into(), name: name(n), of: Some(name(t)), sql });
-        }
+        all.extend(self.triggers("")?);
         for r in self.texts(&format!("select event_name from information_schema.events where event_schema = {db} order by 1"))? {
             let Some(n) = &r[0] else { continue };
             let found = self.texts(&format!("show create event {}", self.full(n)))?;
@@ -428,14 +467,16 @@ impl Mysql {
         let first = question.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
         // These can't be a part of a question, and all of them only read.
         let tells = ["show", "explain", "describe", "desc"].contains(&first.as_str());
-        if !tells {
+        if !tells || self.why.is_some() {
             self.only_reads(question)?;
         }
         self.limited(|m| {
             m.run(&format!("set session time_zone = @@global.time_zone, sql_select_limit = {}", limit + 1))?;
             m.run("start transaction read only")?;
             let mut rows = vec![];
-            let told: Vec<Told> = m.line.ask(question, &mut |told, row| {
+            // It has been read by now, so whatever stands in front of it can't make another question of it.
+            let question = m.why.map_or(question.to_string(), |how| format!("{how} {question}"));
+            let told: Vec<Told> = m.line.ask(&question, &mut |told, row| {
                 if rows.len() <= limit {
                     rows.push(row.iter().zip(told).map(|(v, t)| shown(*v, t.binary)).collect());
                 }
@@ -455,6 +496,35 @@ impl Mysql {
 }
 
 impl Driver for Mysql {
+    fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
+        let how = match (self.maria, run) {
+            (true, true) => "analyze format=json",
+            (true, false) => "explain format=json",
+            (false, true) => "explain analyze",
+            (false, false) => "explain format=tree",
+        };
+        self.why = Some(how);
+        let done = self.ask(question, 10_000);
+        self.why = None;
+        let text = done?.rows.iter().filter_map(|r| r[0].clone()).collect::<Vec<_>>().join("\n");
+        if self.maria { plan::mariadb(&text, run) } else { Ok(plan::mysql(&text, run)) }
+    }
+    fn server(&mut self) -> Result<String> {
+        let version = self.line.version.trim_start_matches("5.5.5-").split('-').next().unwrap_or("").to_string();
+        Ok(format!("{} {version}", if self.maria { "MariaDB" } else { "MySQL" }))
+    }
+    fn rights(&mut self, tables: &[Table]) -> Result<Option<Rights>> {
+        let one = |r: Vec<Vec<Option<String>>>| r.into_iter().next().and_then(|r| r.into_iter().next().flatten());
+        let login = one(self.texts("select current_user()")?);
+        // MySQL only counts what comes from roles if they are named.
+        let roles = if self.maria { None } else { one(self.texts("select current_role()")?).filter(|r| r != "NONE") };
+        let sql = roles.map_or("show grants".to_string(), |r| format!("show grants for current_user() using {r}"));
+        let lines: Vec<String> = self.texts(&sql)?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect();
+        let own: Vec<String> = tables.iter().filter(|t| t.kind != "view").map(|t| t.name.clone()).collect();
+        let all = lines.iter().any(|l| l.starts_with("GRANT ALL PRIVILEGES ON *.* ") || l.contains("SUPER") && l.contains(" ON *.* "));
+        let (reads, changes) = crate::rights::from_grants(&lines, &self.db, &own);
+        Ok(Some(Rights { login, all, tables: own.len(), reads, changes }))
+    }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Mysql::rows(self, t, w)
     }
@@ -534,6 +604,15 @@ impl Driver for Mysql {
         let open = open.or_else(|_| self.texts("show global status like 'Com_commit'"))?;
         all.extend(open.iter().filter_map(|r| r.last().cloned().flatten()));
         Ok(all.join(" "))
+    }
+    fn parts(&mut self, t: &Table) -> Result<Vec<Object>> {
+        let kind = if t.kind == "view" { "view" } else { "table" };
+        let sql = self.texts(&format!("show create {kind} {}", self.full(&t.name)))?;
+        let sql = sql.first().and_then(|r| r.get(1).cloned().flatten()).unwrap_or_default();
+        let mut all = made_with(&t.name, &sql);
+        all.insert(0, Object { kind: kind.into(), name: name(&t.name), of: None, sql });
+        all.extend(self.triggers(&format!(" and event_object_table = {}", quoted(&t.name)))?);
+        Ok(all)
     }
     fn is_closed(&self) -> bool {
         self.line.is_broken()

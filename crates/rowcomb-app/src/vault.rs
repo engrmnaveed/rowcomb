@@ -9,7 +9,7 @@ const SERVICE: &str = "rowcomb";
 fn usable(places: &Places) -> bool {
     !places.trial
 }
-pub const NOWHERE: &str = "This computer has no keychain that Rowcomb can use, so the password isn't kept. Set PGPASSWORD when you need it";
+pub const NOWHERE: &str = "This computer has no keychain that Rowcomb can use, so the password is only known until this ends. Rowcomb also takes it from the settings of the database's own programs, such as PGPASSWORD, MYSQL_PWD or REDISCLI_AUTH";
 
 pub fn get(places: &Places, account: &str) -> Option<Secret> {
     if !usable(places) { None } else { system::get(account).filter(|p| !p.is_empty()).map(Secret::new) }

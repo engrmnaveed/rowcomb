@@ -28,12 +28,18 @@ Without a command, it opens its page in your browser. In the same way:
   stop                            Ends the servers of all pages, once nothing is in work any more
 
   list                            The databases that this project's settings lead to
-  structure <database> [table]    Its tables and columns
+  about <database>                Its server, what your login may do, and its functions, types and the like
+  structure <database> [table]    Its tables, or the columns, indexes, links and triggers of one
   rows <database> <table>         Some rows. --limit <n>, --after <key>, --sort <column>, --down, --find <text>,
                                   --where <condition>, such as 'kilos > 5' or, for MongoDB, '{kind: \"Apple\"}'
   ask <database> <question>       Asks in SQL, as in mongosh, or as in redis-cli. It can only read. --limit <n>
 
+  plan <database> <question>      How the database would answer it, step by step. --run really does it, and measures
+
   checkpoint <database>           Remembers what it holds now. --large copies tables above 1 GB as well
+  checkpoints <database>          Those that are there, with their names
+  keep <database> <checkpoint> <name>
+                                  Gives one a name, so that it isn't cleaned away
   changes [database] [table]      What changed since the checkpoint. --since <checkpoint>
   status                          What waits for you
   guard <command>                 Whether a command may run, or would destroy data in the wrong place
@@ -47,7 +53,7 @@ Only for you, in your own terminal:
   change <database> [statement]   Change data, after a look at how many rows it is about
   allow-rows <database> [no]      Let agents see rows of a production database
   rollback <database> [table]     Put back what changed. --since <checkpoint>
-  forget <database>               Delete its checkpoints
+  forget <database> [checkpoint]  Delete its checkpoints, or a single one
 
 For coding agents:
 
@@ -198,6 +204,10 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
         },
         "list" if rest.is_empty() => app().and_then(|a| a.list()),
         "status" if rest.is_empty() => app().and_then(|a| a.status()),
+        "about" => match rest {
+            [d] => app().and_then(|a| a.about(d)),
+            _ => return Err("Say which database: rowcomb about <database>".into()),
+        },
         "structure" => {
             let w = read(&[], &[])?;
             match as_text(&w.words).as_slice() {
@@ -232,6 +242,13 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             };
             let limit = w.number("--limit", 200)?;
             app().and_then(|a| a.ask(d, q, limit, who))
+        }
+        "plan" => {
+            let w = read(&[], &["--run"])?;
+            let [d, q] = w.words.as_slice() else {
+                return Err("Give the question as one text: rowcomb plan <database> \"select …\"".into());
+            };
+            app().and_then(|a| a.plan(d, q, w.has("--run"), who))
         }
         "checkpoint" => {
             let w = read(&[], &["--large", "--all"])?;
@@ -310,8 +327,17 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             _ => return Err("Say which database: rowcomb allow-rows <database> [no]".into()),
         },
         "forget" => match rest {
-            [d] => app().and_then(|a| a.forget(d, &mut Terminal)),
-            _ => return Err("Say which database: rowcomb forget <database>".into()),
+            [d] => app().and_then(|a| a.forget(d, None, &mut Terminal)),
+            [d, which] => app().and_then(|a| a.forget(d, Some(which), &mut Terminal)),
+            _ => return Err("Say which database: rowcomb forget <database> [checkpoint]".into()),
+        },
+        "checkpoints" => match rest {
+            [d] => app().and_then(|a| a.checkpoints(d)),
+            _ => return Err("Say which database: rowcomb checkpoints <database>".into()),
+        },
+        "keep" => match rest {
+            [d, which, called] => app().and_then(|a| a.keep(d, which, called)),
+            _ => return Err("Say which one, and how to call it: rowcomb keep <database> <checkpoint> <name>".into()),
         },
         _ => return Err(format!("Rowcomb doesn't know \"{name}\", or what comes after it. Try rowcomb --help")),
     })

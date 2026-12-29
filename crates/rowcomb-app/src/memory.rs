@@ -122,7 +122,7 @@ impl App {
     fn pick(&self, d: &Database, since: Option<&str>) -> Result<Checkpoint> {
         let store = self.store(d);
         match since {
-            Some(id) => store.all().into_iter().find(|c| c.id == id).ok_or(format!("There is no checkpoint {id} of {}", d.name)),
+            Some(id) => store.find(id).ok_or(format!("There is no checkpoint {id} of {}. See them with: rowcomb checkpoints {0}", d.name)),
             None => store.start().ok_or(format!("There is no checkpoint of {0} yet. Take one with: rowcomb checkpoint {0}", d.name)),
         }
     }
@@ -254,24 +254,76 @@ impl App {
         )
     }
 
-    pub fn forget(&self, name: &str, person: &mut dyn Person) -> Result<Answer> {
+    /// The checkpoints of a database, the newest first.
+    pub fn checkpoints(&self, name: &str) -> Result<Answer> {
         let d = self.database(name)?;
         let store = self.store(&d);
         let all = store.all();
+        let rows = all.iter().map(|c| vec![c.id.clone(), ago(c.taken), c.name.clone().unwrap_or_default(), c.why.clone(), summary(c)]);
+        let text = if all.is_empty() {
+            format!("There is no checkpoint of {}", d.name)
+        } else {
+            format!("{}\nTogether they take {}", columns(&rows.collect::<Vec<_>>()), size(store.space() as i64))
+        };
+        let json = json!({"version": VERSION, "database": d.name, "checkpoints": all.iter().map(about).collect::<Vec<_>>(), "bytes": store.space()});
+        Ok(Answer { json, text })
+    }
+
+    /// Gives a checkpoint a name, so that it isn't cleaned away. Taking the name away isn't offered, because then an agent could do it.
+    pub fn keep(&self, name: &str, which: &str, called: &str) -> Result<Answer> {
+        let d = self.database(name)?;
+        let store = self.store(&d);
+        let c = self.pick(&d, Some(which))?;
+        store.call(&c.id, called)?;
+        let c = self.pick(&d, Some(&c.id))?;
+        Ok(Answer {
+            json: json!({"version": VERSION, "database": d.name, "checkpoint": about(&c)}),
+            text: format!("It is called {} now, and stays until you delete it: rowcomb forget {} \"{0}\"", called.trim(), d.name),
+        })
+    }
+
+    pub fn forget(&self, name: &str, which: Option<&str>, person: &mut dyn Person) -> Result<Answer> {
+        let d = self.database(name)?;
+        let store = self.store(&d);
+        let all = match which {
+            Some(w) => vec![self.pick(&d, Some(w))?],
+            None => store.all(),
+        };
         if all.is_empty() {
             return Err(format!("There is no checkpoint of {}", d.name));
         }
-        confirm(
-            person,
-            &format!("Delete all {} checkpoints of {}, {}. That can't be undone.", all.len(), d.name, size(store.space() as i64)),
-            &d,
-            &format!("rowcomb forget {}", d.name),
-        )?;
+        let (what, command) = match (which, &all[0]) {
+            (Some(w), c) => {
+                let called = c.name.as_ref().map_or(String::new(), |n| format!(" \"{n}\""));
+                (
+                    format!("Delete the checkpoint{called} of {}, taken {}: {}", d.name, ago(c.taken), summary(c)),
+                    format!("rowcomb forget {} \"{w}\"", d.name),
+                )
+            }
+            _ => {
+                let named = all.iter().filter(|c| c.name.is_some()).count();
+                let also = if named > 0 { format!(", also the {named} with a name") } else { String::new() };
+                (
+                    format!("Delete all {} checkpoints of {}{also}, {}", all.len(), d.name, size(store.space() as i64)),
+                    format!("rowcomb forget {}", d.name),
+                )
+            }
+        };
+        confirm(person, &format!("{what}. That can't be undone."), &d, &command)?;
         all.iter().try_for_each(|c| store.forget(&c.id))?;
-        self.note("forgot", Some(&d.name), None, "all checkpoints");
+        let told = if which.is_some() {
+            format!("the checkpoint {}", all[0].name.as_ref().unwrap_or(&all[0].id))
+        } else {
+            "all checkpoints".into()
+        };
+        self.note("forgot", Some(&d.name), None, &told);
         Ok(Answer {
             json: json!({"version": VERSION, "database": d.name, "deleted": all.len()}),
-            text: format!("Deleted {} checkpoints of {}", all.len(), d.name),
+            text: if which.is_some() {
+                format!("Deleted {told} of {}", d.name)
+            } else {
+                format!("Deleted {} checkpoints of {}", all.len(), d.name)
+            },
         })
     }
 
@@ -325,7 +377,7 @@ fn summary(c: &Checkpoint) -> String {
 
 /// A checkpoint for programs, without everything that is in it.
 pub fn about(c: &Checkpoint) -> Value {
-    json!({"id": c.id, "taken": c.taken, "why": c.why, "kind": c.kind, "tables": c.tables.len(), "rows": c.tables.iter().map(|t| t.rows).sum::<u64>(), "too_large": c.left_out()})
+    json!({"id": c.id, "taken": c.taken, "name": c.name, "why": c.why, "kind": c.kind, "tables": c.tables.len(), "rows": c.tables.iter().map(|t| t.rows).sum::<u64>(), "too_large": c.left_out()})
 }
 
 /// The same changes with a column for each field, for documents that are kept as one text.

@@ -8,7 +8,7 @@ import { openItem, showDatabase } from "./left";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
-import { apply, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
+import { apply, askForName, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -147,6 +147,7 @@ export function databaseMenu(name: string): Entry[] {
   return [
     { name: open ? "Fold it up" : "Show its tables", icon: "table", run: () => (open ? openItem({ kind: "db", db: name }) : showDatabase(name)) },
     { name: "New question", icon: "question", key: keyOfAction("New Question"), run: () => newQuestion("", name) },
+    { name: "About it", icon: "database", run: () => openTab({ kind: "about", db: name }) },
     { name: "Refresh", icon: "refresh", run: () => void loadTables(name) },
     d?.remembers && "-",
     d?.remembers && { name: "What changed", icon: "changes", key: keyOfAction("What Changed in This Database"), run: () => openTab({ kind: "overview", db: name }) },
@@ -155,6 +156,7 @@ export function databaseMenu(name: string): Entry[] {
     "-",
     { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
     { name: "Copy its address, without the password", run: () => void copyText(d?.address ?? "", "The address") },
+    d?.added && { name: "Copy the command that removes it", run: () => void copyText(`rowcomb disconnect ${name}`, "The command for your own terminal") },
     d && !d.label && { name: "Copy the command that gives it a label", run: () => void copyText(`rowcomb label ${name} staging`, "The command for your own terminal") },
   ];
 }
@@ -175,11 +177,15 @@ export function changeMenu(t: Extract<Tab, { kind: "changes" }>, r: Change, colu
   ];
 }
 export function checkpointMenu(name: string, id: string): Entry[] {
-  const c = state.changes[name], on = typeof c === "object" && c.since.id === id;
+  const c = state.changes[name], on = typeof c === "object" && c.since.id === id, p = db(name)?.checkpoints.find((x) => x.id === id);
   return [
     { name: "Compare with it", icon: "changes", checked: on, run: () => { compareSince(name, id); openTab({ kind: "overview", db: name }); } },
     // The question comes after the comparison, so that it says what will happen.
     { name: "Roll back everything to it…", icon: "undo", run: () => void rollBackTo(name, id) },
+    "-",
+    { name: p?.name ? "Give it another name…" : "Keep it under a name…", icon: "mark", run: () => askForName(name, id) },
+    // An agent can press what is on this page, and it must never take away the way back.
+    { name: "Copy the command that deletes it", run: () => void copyText(`rowcomb forget ${name} ${id}`, "The command for your own terminal") },
   ];
 }
 export const goneEntry = (): Item => ({ name: "Show rows that are gone", checked: !look.noGone, key: keyOfAction("Hide or Show Gone Rows"), run: () => { look.noGone = !look.noGone; keep(); draw(); } });

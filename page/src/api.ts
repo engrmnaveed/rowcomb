@@ -1,7 +1,7 @@
 // Talks to the program that serves this page, and to nothing else.
 
 export type Value = string | null;
-export interface Point { id: string; taken: number; why: string; kind: "start" | "command" | "back"; tables: number; rows: number }
+export interface Point { id: string; taken: number; name: string | null; why: string; kind: "start" | "command" | "back"; tables: number; rows: number }
 export interface Db {
   name: string; kind: string; address: string; label: string | null; treated_as_production: boolean; why: string; hint: string | null;
   found: { file: string; name: string }[]; added: boolean; remembers: boolean; checkpoints: Point[]; space: number;
@@ -10,6 +10,13 @@ export interface Column { name: string; kind: string; nullable: boolean; default
 export interface Table {
   name: string; /** Empty where there are none. */ schema: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number; too_large: boolean;
 }
+/** An index, a rule, a trigger and so on, with the statement that makes it. */
+export interface Part { kind: string; name: string; sql: string }
+/** One step of how a database answers a question, with the steps that it needs first. */
+export interface Step { what: string; on: string | null; more: [string, string][]; guess: number | null; rows: number | null; cost: number | null; time: number | null; share: number | null; whole: boolean; steps: Step[] }
+export interface Plan { steps: Step[]; measured: boolean; time: number | null; text: string }
+export interface About { server: string; /** What the login may do, as a sentence. */ may: string | null; careful: string | null; others: Part[] }
+export interface PointedAt { from: string; columns: string[]; to_columns: string[] }
 export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; /** Of a very long value, only the beginning is here. */ cut?: boolean; key?: string[]; milliseconds?: number }
 export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
 export interface TableChanges {

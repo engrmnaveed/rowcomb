@@ -98,6 +98,8 @@ pub struct App {
     found: Mutex<Option<Found>>,
     /// Connections that nobody uses right now, by the identity of their database.
     idle: Mutex<BTreeMap<String, Vec<(Instant, Line)>>>,
+    /// Passwords that were typed in and that no keychain keeps, for as long as this runs.
+    typed: Mutex<BTreeMap<String, rowcomb_reach::address::Secret>>,
     /// Who works on the whole of a database now, by its identity.
     at_work: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
@@ -182,6 +184,7 @@ impl App {
             large_from: rowcomb_memory::LARGE,
             found: Mutex::default(),
             idle: Mutex::default(),
+            typed: Mutex::default(),
             at_work: Mutex::default(),
         }
     }

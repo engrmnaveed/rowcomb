@@ -4,7 +4,7 @@ import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab 
 import type { MenuState } from "./menu";
 import { settle } from "./edit";
 import { meantText, remember } from "./question";
-import { ask, listen, type Change, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
+import { ask, listen, type About, type Change, type Changes, type Db, type Entry, type Part, type Plan, type PointedAt, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
   rows: Value[][]; columns: string[]; kinds: string[]; key: string[];
@@ -35,11 +35,12 @@ export interface GridState {
 export type Tab =
   | { kind: "start" }
   | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; /** Which field is being typed in. */ finding: false | "where" | "find" }
-  | { kind: "structure"; db: string; table: string }
+  | { kind: "structure"; db: string; table: string; parts?: Part[]; pointed?: PointedAt[]; why?: string }
+  | { kind: "about"; db: string; about?: About; why?: string }
   | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean;
       /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: string }
   | { kind: "overview"; db: string }
-  | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; milliseconds: number; more: boolean; why: string; busy: boolean }
+  | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; /** How it runs, if that is what is shown. */ plan?: Plan | null; milliseconds: number; more: boolean; why: string; busy: boolean }
   | { kind: "event"; entry: Entry };
 export type Window3 = "databases" | "changes" | "record";
 /** What will be written to one row, for the look before it. */
@@ -65,9 +66,13 @@ export const state = {
   heardUpTo: 0,
   tabs: [{ kind: "start" }] as Tab[],
   tab: 0,
-  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production",
+  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production" | "connect",
   overlayCursor: 0,
   overlayText: "",
+  /** A database that is being added by hand. */
+  adding: null as import("./connect").Adding | null,
+  /** The checkpoint that gets a name, if it isn't a question. */
+  naming: null as { db: string; id: string } | null,
   confirm: null as Confirm | null,
   /** A new row that is being typed. */
   form: null as { db: string; table: string; values: Record<string, string> } | null,
@@ -168,7 +173,7 @@ export function tell(text: string, more: { action?: Told["action"]; bad?: boolea
   const end = () => { if (state.told !== told) return; const left = told.until - Date.now(); if (left > 0) setTimeout(end, left); else { state.told = null; draw(); } };
   end();
 }
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function begin() {
   try {
@@ -210,6 +215,7 @@ function restore() {
     if (k.kind === "question") { questions++; state.tabs.push({ kind: "question", db: k.db, number: questions, name: k.name, text: k.text ?? "", cursor: [0, 0], asked: "", answer: null, milliseconds: 0, more: false, why: "", busy: false }); }
     else if (k.table && k.kind === "table") state.tabs.push({ kind: "table", db: k.db, table: k.table, details: false, finding: false, grid: { ...emptyGrid(), filter: k.filter ?? "", where: k.filter ?? "", find: k.find ?? "", typed: k.find ?? "", sort: k.sort ?? null, down: !!k.down } });
     else if (k.table && k.kind === "structure") state.tabs.push({ kind: "structure", db: k.db, table: k.table });
+    else if (k.kind === "about") state.tabs.push({ kind: "about", db: k.db });
     else if (k.kind === "overview") state.tabs.push({ kind: "overview", db: k.db });
     else if (k.table && k.kind === "changes") state.tabs.push({ kind: "changes", db: k.db, table: k.table, row: 0, wide: null });
   }
@@ -218,11 +224,11 @@ function restore() {
 /** Remembers what is open, for the next time that the page is loaded. */
 export function keepTabs() {
   look.open = [...state.open];
-  const kept = (t: Tab) => ["table", "structure", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
+  const kept = (t: Tab) => ["table", "structure", "about", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
   look.tabs = state.tabs.filter(kept).flatMap((t): KeptTab[] => {
     if (t.kind === "table") return [{ kind: t.kind, db: t.db, table: t.table, filter: t.grid.filter, find: t.grid.find, sort: t.grid.sort, down: t.grid.down }];
     if (t.kind === "structure" || t.kind === "changes") return [{ kind: t.kind, db: t.db, table: t.table }];
-    if (t.kind === "overview") return [{ kind: t.kind, db: t.db }];
+    if (t.kind === "overview" || t.kind === "about") return [{ kind: t.kind, db: t.db }];
     return t.kind === "question" ? [{ kind: t.kind, db: t.db, text: t.text, name: t.name }] : [];
   });
   look.tab = state.tabs.slice(0, state.tab + 1).filter(kept).length;
@@ -575,7 +581,7 @@ export async function runQuestion() {
   const question = meantText(t);
   t.busy = true;
   draw();
-  try { const r = await ask<Rows>("ask", { database: t.db, question }); t.answer = gridOf(r); t.milliseconds = r.milliseconds ?? 0; t.more = r.more; t.why = ""; } catch (e) { t.why = why(e); t.answer = null; }
+  try { const r = await ask<Rows>("ask", { database: t.db, question }); t.answer = gridOf(r); t.plan = null; t.milliseconds = r.milliseconds ?? 0; t.more = r.more; t.why = ""; } catch (e) { t.why = why(e); t.answer = null; t.plan = null; }
   t.asked = question;
   t.busy = false;
   remember(t.db, question);
@@ -583,6 +589,18 @@ export async function runQuestion() {
   draw();
 }
 
+/** Shows how the database would answer the question. With `run` it really does, and measures each step. */
+export async function showPlan(run = false) {
+  const t = tab();
+  if (t.kind !== "question" || t.busy || !t.text.trim()) return;
+  // Measured is what was shown, also if the cursor stands somewhere else by now.
+  const question = run && t.plan ? t.asked : meantText(t);
+  t.busy = true;
+  draw();
+  try { t.plan = (await ask<{ plan: Plan }>("plan", { database: t.db, question, run })).plan; t.why = ""; } catch (e) { t.why = why(e); t.plan = null; }
+  t.asked = question; t.answer = null; t.busy = false;
+  draw();
+}
 export async function takeCheckpoint(name = current()) {
   if (!name || !db(name)?.remembers) return tell("Checkpoints are for local and development databases");
   tell(`Taking a checkpoint of ${name}…`);
@@ -624,6 +642,17 @@ export function meantChanges(): Change[] {
 }
 /** What names a changed row, also after its values have changed again. Without a key, only all of them do. */
 export const rowName = (r?: Change) => r && JSON.stringify(r.key.length ? r.key : r.now ?? r.before);
+/** Asks for the name of a checkpoint. */
+export function askForName(name: string, id: string) {
+  state.naming = { db: name, id }; state.overlay = "name"; state.overlayText = db(name)?.checkpoints.find((p) => p.id === id)?.name ?? "";
+  draw();
+}
+export async function nameCheckpoint(name: string, id: string, called: string) {
+  try { await ask("name", { database: name, checkpoint: id, name: called }); } catch (e) { return tell(why(e), { bad: true }); }
+  state.overlay = null; state.naming = null;
+  await refreshStart();
+  tell(`It is called ${called} now, and stays`);
+}
 export function compareSince(name: string, id: string) {
   state.since[name] = id;
   void loadChanges(name);

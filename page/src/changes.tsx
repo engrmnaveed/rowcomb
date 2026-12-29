@@ -56,7 +56,7 @@ export function OverviewTab({ t }: { t: Extract<Tab, { kind: "overview" }> }) {
           <p class="quiet">Choose one to compare with it.</p>
           {d.checkpoints.map((p) => (
             <button key={p.id} class={`point${p.id === c.since.id ? " on" : ""}`} aria-pressed={p.id === c.since.id} onClick={() => compareSince(t.db, p.id)} onContextMenu={menuOn(() => checkpointMenu(t.db, p.id))}>
-              <span class="dot" /><b>{time(p.taken)}</b><span class="quiet cut" title={p.why}>{p.why.toLowerCase()}</span>
+              <span class="dot" /><b class="cut">{p.name ?? time(p.taken)}</b><span class="quiet cut" title={p.why}>{p.name && `${time(p.taken)}, `}{p.why.toLowerCase()}</span>
             </button>
           ))}
           {d.space > 0 && <p class="faint">{plural(d.checkpoints.length, "checkpoint")}, {d.space < 1e6 ? `${Math.ceil(d.space / 1e3)} KB` : `${(d.space / 1e6).toFixed(1)} MB`} on disk</p>}

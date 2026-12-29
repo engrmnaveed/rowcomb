@@ -3,7 +3,7 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Driver, Edit, Object, Refused, Result, Rows, Run, Table, Way, Window, counted_window, edit};
+use crate::{Driver, Edit, Object, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit, plan};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -31,6 +31,8 @@ pub struct Postgres {
 type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
 
 static READER: AtomicU32 = AtomicU32::new(0);
+/// More lines than any plan has.
+const MOST_LINES: usize = 1_000_000;
 const ONLY_READING: &str = "Only questions that read are answered here";
 
 /// A name in SQL, whatever it holds.
@@ -434,6 +436,26 @@ impl Postgres {
 }
 
 impl Driver for Postgres {
+    fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
+        let question = question.trim().trim_end_matches(';');
+        let r = self.ask(&format!("explain (format json{}) {question}", if run { ", analyze" } else { "" }), MOST_LINES)?;
+        plan::postgres(&r.rows.iter().filter_map(|r| r[0].clone()).collect::<Vec<_>>().join("\n"))
+    }
+    fn server(&mut self) -> Result<String> {
+        // Others that speak this language say here who they are.
+        let (_, rows) = self.texts("select version()")?;
+        let all = rows.first().and_then(|r| r[0].clone()).unwrap_or_default();
+        Ok(all.split([',', '(']).next().unwrap_or("").split(" on ").next().unwrap_or("").trim().to_string())
+    }
+    fn rights(&mut self, _: &[Table]) -> Result<Option<Rights>> {
+        let sql = "select current_user, count(*), count(*) filter (where use and has_table_privilege(oid, 'select')),
+                count(*) filter (where use and has_table_privilege(oid, 'insert, update, delete, truncate'))
+            from (select c.oid, has_schema_privilege(n.oid, 'usage') use from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                where c.relkind in ('r', 'p', 'f') and not c.relispartition and n.nspname !~ '^pg_' and n.nspname <> 'information_schema') t";
+        let (_, rows) = self.texts(sql)?;
+        let n = |i: usize| rows[0][i].as_ref().and_then(|v| v.parse().ok()).unwrap_or(0);
+        Ok(Some(Rights { login: rows[0][0].clone(), all: self.all_rights, tables: n(1), reads: n(2), changes: n(3) }))
+    }
     fn rows(&mut self, t: &Table, w: &Window) -> Result<Rows> {
         Postgres::rows(self, t, w)
     }

@@ -2,10 +2,10 @@
 import { ask } from "./api";
 
 export interface ColumnsLook { order?: string[]; hidden?: string[]; widths?: Record<string, number>; pinned?: string[] }
-export interface KeptTab { kind: "table" | "structure" | "changes" | "question" | "overview"; db: string; table?: string; text?: string; name?: string; filter?: string; find?: string; sort?: string | null; down?: boolean }
+export interface KeptTab { kind: "table" | "structure" | "about" | "changes" | "question" | "overview"; db: string; table?: string; text?: string; name?: string; filter?: string; find?: string; sort?: string | null; down?: boolean }
 export interface Asked { text: string; time: number; name?: string }
 export interface Look {
-  theme?: "light" | "dark"; left?: number; side?: number; editor?: number; /** Whether rows that are gone aren't shown among the others. */ noGone?: boolean; /** Whether a comparison leaves out columns that are the same everywhere. */ onlyDifferent?: boolean;
+  theme?: "light" | "dark"; left?: number; side?: number; editor?: number; /** Whether rows that are gone aren't shown among the others. */ noGone?: boolean; /** Whether a comparison leaves out columns that are the same everywhere. */ onlyDifferent?: boolean; /** Plans as the database says them. */ planAsText?: boolean;
   columns?: Record<string, ColumnsLook>; tabs?: KeptTab[]; tab?: number; open?: string[]; filters?: Record<string, string[]>; asked?: Record<string, Asked[]>;
 }
 export let look: Look = {};

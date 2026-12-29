@@ -132,7 +132,7 @@ export function Left() {
               {items.filter((i) => i.kind === "point" && i.db === d.name).map((i) => {
                 const p = d.checkpoints.find((p) => p.id === i.id)!;
                 const on = typeof c === "object" && c.since.id === p.id;
-                return <div {...props(i)} class={cls(i, "l1")} key={p.id} title={p.why}><span class={on ? "honey" : "faint"}>{on ? "●" : "○"}</span><span>{time(p.taken)}</span><span class="end quiet cut">{p.why.toLowerCase()}</span></div>;
+                return <div {...props(i)} class={cls(i, "l1")} key={p.id} title={p.why}><span class={on ? "honey" : "faint"}>{on ? "●" : "○"}</span>{p.name && <b class="cut">{p.name}</b>}<span>{time(p.taken)}</span>{!p.name && <span class="end quiet cut">{p.why.toLowerCase()}</span>}</div>;
               })}
               {d.space > 0 && <div class="l1 faint">{d.checkpoints.length} kept, {d.space < 1e6 ? `${Math.ceil(d.space / 1e3)} KB` : `${(d.space / 1e6).toFixed(1)} MB`} on disk</div>}
             </div>

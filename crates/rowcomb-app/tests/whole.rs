@@ -127,7 +127,7 @@ fn with_docker_what_an_agent_destroys_comes_back() {
     assert_eq!(o.c.psql("orchard_dev", "select count(*), sum(kilos) from harvests"), "100|5050");
 
     let app = o.app();
-    app.forget("orchard_dev", &mut Types("orchard_dev", String::new())).unwrap();
+    app.forget("orchard_dev", None, &mut Types("orchard_dev", String::new())).unwrap();
     assert!(app.changes(Some("orchard_dev"), None, None).unwrap_err().contains("no checkpoint"));
 }
 

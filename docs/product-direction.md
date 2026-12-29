@@ -57,11 +57,11 @@ Each step must prove something before the next one is built on it. If it doesn't
 | **4. Remote servers** | Connections added by hand, encryption, tunnels, passwords in the keychain. Agents look safely | Every published way past "read-only" fails against it | One gets through |
 | **5. MySQL, SQLite and Redis** | The other built-in families | The core isn't shaped by PostgreSQL, and a key fits beside a table | A family needs a core of its own |
 | **6. Changing by hand** | Cells, rows and questions that change data, each after a checkpoint | Every change by hand can be rolled back | |
-| **7. Questions grown up** | Names offered while typing, plans, saved questions | | |
-| **8. More families** | MongoDB, which is built. SQL Server, DuckDB, ClickHouse | A document fits beside a table without becoming one | |
-| **9. Moving and comparing** | Import and export, comparing two databases, changing structure | | |
+| **7. Questions grown up** | Names offered while typing, plans, saved questions | A plan never changes anything, and the right name is offered first | People keep a second client open to read plans |
+| **8. More families** | MongoDB, which is built. SQL Server, DuckDB, ClickHouse | A document fits beside a table without becoming one, and each database itself keeps a question from writing | A family needs a core of its own, or its server can't enforce reading |
+| **9. Moving and comparing** | Import and export, comparing two databases, changing structure | What goes out and comes back is the same, every change can be rolled back, and random differences are found exactly | |
 
-Steps 1 to 4 are the first version. What steps 7 and 9 must prove gets written down before they start.
+Steps 1 to 4 are the first version. [Steps 7 to 9 no longer wait](decisions.md#17-steps-7-to-9-come-before-ten-people-have-used-it) for the ten developers of step 3.
 
 **Is the guard alone a fair test of demand? Half.** It shows whether we can tell where a command lands, and whether people keep a guard. It can't show whether they want to look at their data in Rowcomb. Step 3 is the real test.
 
