@@ -34,6 +34,14 @@ fn with_docker_postgresql_tells_what_a_table_is_made_of() {
         create type fruit as enum ('apple', 'pear');"#,
     );
     let mut db = Postgres::connect(&address("postgres://postgres:s3cret", &c, "orchard"), &Way::default()).unwrap();
+    // The values of an enum stand apart from the table, in the order that they were given.
+    c.psql("orchard", "create domain sweet as fruit; create table \"Bas ket\" (id int primary key, \"w hat\" fruit, two sweet, name text)");
+    let basket = db.tables().unwrap().into_iter().find(|t| t.name == "Bas ket").unwrap();
+    let all = vec!["apple".to_string(), "pear".to_string()];
+    let mut choices = db.choices(&basket).unwrap();
+    choices.sort();
+    assert_eq!(choices, [("two".to_string(), all.clone()), ("w hat".to_string(), all)]);
+    c.psql("orchard", "drop table \"Bas ket\"; drop domain sweet");
     let trees = table(&mut db, "Trees");
     let was = db.parts(&trees).unwrap();
     let mut own = told(&was);

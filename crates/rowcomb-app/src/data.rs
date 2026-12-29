@@ -307,11 +307,13 @@ impl App {
         db.describe(&mut all)?;
         let mut parts = if table.is_some() { db.parts(&all[0])? } else { vec![] };
         parts.retain(|o| !["owner", "sequence owner"].contains(&o.kind.as_str()));
+        let choices = if table.is_some() { db.choices(&all[0])? } else { vec![] };
         drop(db);
         let one = |t: &Table| json!({"name": t.shown(), "schema": t.schema, "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
         let mut json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
         if table.is_some() {
             json["tables"][0]["parts"] = parts.iter().map(part).collect();
+            json["tables"][0]["choices"] = choices.into_iter().map(|(c, all)| (c, json!(all))).collect::<serde_json::Map<_, _>>().into();
             json["tables"][0]["pointed_at"] =
                 here.iter().map(|(from, l)| json!({"from": from, "columns": l.columns, "to_columns": l.to_columns})).collect();
         }

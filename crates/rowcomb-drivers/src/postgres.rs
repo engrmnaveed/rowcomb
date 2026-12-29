@@ -70,6 +70,10 @@ pub fn text(t: &str) -> String {
 /// What the server said, without the question, because that can hold anything.
 pub fn said(e: &::postgres::Error) -> String {
     match e.as_db_error() {
+        // A statement with a name is gone, or somebody else's. That only happens where one connection belongs to several programs.
+        Some(d) if ["26000", "42P05"].contains(&d.code().code()) => {
+            "This address leads to a pooler that mixes up what its programs have prepared. Use the address of the server itself, or a newer pooler".into()
+        }
         Some(d) => {
             let more = d.detail().map(|t| format!(" {t}")).unwrap_or_default();
             let hint = d.hint().map(|t| format!(" {t}")).unwrap_or_default();
@@ -153,7 +157,7 @@ impl Postgres {
         }
         let mut client = if encrypted {
             let roots = address.setting("sslrootcert").filter(|r| r != "system").map(|r| way.folder.join(r));
-            let config = crate::tls::config(way, roots.as_deref())?;
+            let config = crate::tls::config(address, way, roots.as_deref())?;
             c.connect(secure::Secure(config.into())).map_err(|e| {
                 let mut refused = way.refused.lock().unwrap();
                 if refused.is_none() && std::error::Error::source(&e).is_some_and(|s| s.to_string().contains("does not support TLS")) {
@@ -585,6 +589,14 @@ impl Driver for Postgres {
         });
         self.end(if done.is_ok() { "commit" } else { "rollback" })?;
         done
+    }
+    fn choices(&mut self, t: &Table) -> Result<Vec<(String, Vec<String>)>> {
+        let sql = "select a.attname::text, array_agg(e.enumlabel::text order by e.enumsortorder) from pg_attribute a join pg_type t on t.oid = a.atttypid
+            join pg_enum e on e.enumtypid = case t.typtype when 'd' then t.typbasetype else t.oid end
+            where a.attrelid = to_regclass($1) and a.attnum > 0 and not a.attisdropped group by 1";
+        let full = format!("{}.{}", name(&t.schema), name(&t.name));
+        let all = self.client.query_typed(sql, &[(&full, Type::TEXT)]).map_err(|e| said(&e))?;
+        Ok(all.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
         let question = question.trim().trim_end_matches(';');

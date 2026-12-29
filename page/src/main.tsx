@@ -232,7 +232,7 @@ function NewRow() {
     <div class="shade"><div class="box wait dialog" role="dialog" aria-label={`A new row for ${f.table}`}><form ref={box} onSubmit={(e) => { e.preventDefault(); writeForm(); }}>
       <h2>A new row for {f.table}</h2>
       {(table?.columns ?? []).filter((c) => !c.generated).map((c) => {
-        const list = choices(c.kind), otherwise = c.default ? `otherwise ${c.default}` : c.nullable ? "may be empty" : "", hint = [c.kind, otherwise].filter(Boolean).join(", "), v = f.values[c.name] ?? "", day = /^date$/i.test(c.kind);
+        const list = f.choices?.[c.name] ?? choices(c.kind), otherwise = c.default ? `otherwise ${c.default}` : c.nullable ? "may be empty" : "", hint = [c.kind, otherwise].filter(Boolean).join(", "), v = f.values[c.name] ?? "", day = /^date$/i.test(c.kind);
         return (
           <label class="line" key={c.name}><span>{c.name}{table!.key.includes(c.name) && <small class="honey"> key</small>}</span>
             {list ? <select class="field" value={v} onChange={(e) => set(c.name, e.currentTarget.value)}><option value="">{hint}</option>{list.map((x) => <option key={x} value={x}>{x}</option>)}</select>

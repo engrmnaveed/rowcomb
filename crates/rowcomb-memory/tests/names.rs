@@ -50,3 +50,32 @@ fn one_with_a_name_is_never_cleaned_away() {
     let id = take("one too many");
     assert!(store.call(&id, "name 20").unwrap_err().contains("20 checkpoints"));
 }
+
+/// However few checkpoints there are, together they only take so much of the disk.
+#[test]
+fn checkpoints_of_a_large_database_make_room_earlier() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("orchard.db");
+    let c = Connection::open(&file).unwrap();
+    c.execute_batch("create table trees (id integer primary key, noise blob)").unwrap();
+    let mut store = Store::new(&dir.path().join("state"), "orchard");
+    store.most_space = 350_000;
+    let take = |store: &Store, kind: Kind| {
+        // Nothing that could be written shorter, and another one each time.
+        c.execute_batch("delete from trees; insert into trees (noise) values (randomblob(50000))").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store.take(&mut Sqlite::connect(&file, false).unwrap(), kind, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap().id
+    };
+    let first = take(&store, Kind::Start);
+    store.call(&first, "before the harvest").unwrap();
+    let command = take(&store, Kind::Command);
+    let all: Vec<String> = (0..5).map(|_| take(&store, Kind::Start)).collect();
+    let left: Vec<String> = store.all().into_iter().map(|c| c.id).collect();
+    assert!(store.space() <= 350_000, "{}", store.space());
+    assert!(left.len() < 7 && left.contains(&first) && left.contains(&command) && left.contains(&all[4]), "{left:?}");
+    // The last one of each kind stays, whatever it takes.
+    store.most_space = 1;
+    let last = take(&store, Kind::Start);
+    let left: Vec<String> = store.all().into_iter().map(|c| c.id).collect();
+    assert_eq!(left, [last, command, first]);
+}

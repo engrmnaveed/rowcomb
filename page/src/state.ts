@@ -81,7 +81,7 @@ export const state = {
   naming: null as { db: string; id: string } | null,
   confirm: null as Confirm | null,
   /** A new row that is being typed. */
-  form: null as { db: string; table: string; values: Record<string, string> } | null,
+  form: null as { db: string; table: string; values: Record<string, string>; /** What some columns can only hold. */ choices?: Record<string, string[]> } | null,
   /** What was written last, so that it can be taken back. */
   last: null as { db: string; table: string; since: string; keys: Value[][]; written: object } | null,
   told: null as Told | null,

@@ -175,7 +175,10 @@ impl Line {
             if can as u32 & SECURE != 0 {
                 flags |= SECURE;
                 l.write(&head(flags))?;
-                let roots = address.setting("ssl-ca").or(address.setting("sslrootcert")).or(address.setting("sslcert"));
+                let roots = address.setting("ssl-ca").or(address.setting("sslrootcert")).or(address.setting("sslcert").filter(|_| {
+                    // With a key beside it, it is the user's own.
+                    address.setting("sslkey").is_none()
+                }));
                 l.wire.get_mut().secure(address, way, roots.as_deref())?;
             } else if need == Need::Yes {
                 return Err(Wire::is_open(way));

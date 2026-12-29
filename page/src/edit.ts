@@ -109,8 +109,11 @@ export function write() {
 export function openForm() {
   const h = here();
   if (!h) return;
-  state.form = { db: h.t.db, table: h.t.table, values: {} };
+  const f: NonNullable<typeof state.form> = { db: h.t.db, table: h.t.table, values: {} };
+  state.form = f;
   draw();
+  // PostgreSQL keeps the values of an enum apart from the table. The form doesn't wait for them.
+  if (db(f.db)?.kind === "postgresql") void ask<{ tables: { choices?: Record<string, string[]> }[] }>("structure", { database: f.db, table: f.table }).then((r) => { f.choices = r.tables[0]?.choices; draw(); }, () => {});
 }
 export function writeForm() {
   const f = state.form;

@@ -4,6 +4,7 @@ use rowcomb_drivers::{Counter, Keep, Object, Table};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
+    collections::HashSet,
     fs,
     io::{BufRead as _, BufReader, BufWriter, Write as _},
     path::{Path, PathBuf},
@@ -108,6 +109,8 @@ pub struct Store {
     dir: PathBuf,
     /// Tables that take more bytes are only copied if the user has said yes.
     pub large_from: i64,
+    /// So much of the disk all checkpoints of this database may take, except for the last one of each kind and those with a name.
+    pub most_space: u64,
 }
 
 /// What counts as a large table, if nobody says something else.
@@ -142,6 +145,7 @@ impl Store {
         Store {
             dir: state.join("checkpoints").join(format!("{plain}-{}", &blake3::hash(name.as_bytes()).to_hex()[..16])),
             large_from: LARGE,
+            most_space: 2 << 30,
         }
     }
 
@@ -188,11 +192,12 @@ impl Store {
         fs::write(&open, name).and_then(|_| fs::rename(&open, dir.join("name.txt"))).map_err(failed("The name can't be saved"))
     }
 
-    /// The space that all of them take, in bytes. What several share is counted once for each.
+    /// The space that all of them take, in bytes. What several share is only there once.
     pub fn space(&self) -> u64 {
-        let size =
-            |d: PathBuf| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>();
-        fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| size(e.path())).sum()
+        let mut seen = HashSet::new();
+        let all =
+            fs::read_dir(&self.dir).into_iter().flatten().flatten().flat_map(|e| fs::read_dir(e.path()).into_iter().flatten().flatten());
+        all.filter_map(|e| e.metadata().ok()).filter(|m| is_another(m, &mut seen)).map(|m| m.len()).sum()
     }
 
     /// Takes a checkpoint. `large` allows tables above 1 GB. `news` hears about every table before it is copied.
@@ -337,6 +342,13 @@ impl Store {
                 let _ = fs::remove_dir_all(self.dir.join(&old.id));
             }
         }
+        // A few of a large database can take more of the disk than many of a small one.
+        let mut left = self.all();
+        while self.space() > self.most_space {
+            let last_of = |c: &Checkpoint| left.iter().find(|o| o.kind == c.kind).is_some_and(|o| o.id == c.id);
+            let Some(i) = left.iter().rposition(|c| c.name.is_none() && Some(&c.id) != needed.as_ref() && !last_of(c)) else { break };
+            let _ = fs::remove_dir_all(self.dir.join(&left.remove(i).id));
+        }
         // What was left behind by a program that ended in the middle of a checkpoint, a day ago or more.
         for e in fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')) {
             let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400);
@@ -345,6 +357,18 @@ impl Store {
             }
         }
     }
+}
+
+/// Whether this file wasn't counted yet under another name.
+#[cfg(unix)]
+fn is_another(m: &fs::Metadata, seen: &mut HashSet<(u64, u64)>) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    seen.insert((m.dev(), m.ino()))
+}
+/// There a file doesn't say which one it is, so what several share is counted for each.
+#[cfg(not(unix))]
+fn is_another(_: &fs::Metadata, _: &mut HashSet<(u64, u64)>) -> bool {
+    true
 }
 
 /// Whether the history went on from `then` to `now`. If it didn't, it is another history, and a mark in it means nothing.

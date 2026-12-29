@@ -115,6 +115,61 @@ fn with_docker_only_a_server_that_proves_its_name_is_talked_to() {
     assert!(done.is_err_and(|e| e.contains("isn't the one that you accepted")));
 }
 
+/// Some servers let nobody in who has no certificate, and take that in the place of a password.
+#[test]
+#[ignore = "needs Docker"]
+fn with_docker_the_user_has_a_certificate_too() {
+    let c = Container::postgres("orchard", &[]);
+    let files = tempfile::tempdir().unwrap();
+    let ours = authority();
+    let put = |name: &str, text: &str| fs::write(files.path().join(name), text).unwrap();
+    let signed = |name: &str| {
+        let mut p = CertificateParams::new(vec![name.to_string()]).unwrap();
+        p.distinguished_name = rcgen::DistinguishedName::new();
+        p.distinguished_name.push(rcgen::DnType::CommonName, name);
+        let key = KeyPair::generate().unwrap();
+        (p.signed_by(&key, &ours).unwrap().pem(), key.serialize_pem())
+    };
+    put("ca.pem", &ours.pem());
+    let (server, key) = signed(FAR);
+    for who in ["ann", "bo"] {
+        let (certificate, key) = signed(who);
+        put(&format!("{who}.crt"), &certificate);
+        put(&format!("{who}.key"), &key);
+    }
+    put("locked.key", "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n");
+    let rules = "local all all trust\nhost all all 127.0.0.1/32 trust\nhostssl all all all cert\n";
+    let set = format!(
+        "cd /var/lib/postgresql/data && printf '%s' '{server}' > server.crt && printf '%s' '{key}' > server.key && printf '%s' '{}' > root.crt && printf '%b' '{rules}' > pg_hba.conf && chown postgres server.* root.crt && chmod 600 server.key",
+        ours.pem()
+    );
+    c.run(&["sh", "-c", &set]);
+    c.psql("orchard", "create role ann login");
+    c.psql("orchard", "alter system set ssl = on");
+    c.psql("orchard", "alter system set ssl_ca_file = 'root.crt'");
+    c.psql("orchard", "select pg_reload_conf()");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let open = |more: &str| {
+        let a = Address::read(&format!("postgres://ann@{FAR}/orchard?sslrootcert=ca.pem{more}")).unwrap();
+        let shell = [("HOME".to_string(), files.path().to_string_lossy().into_owned())].into();
+        Postgres::connect(&a, &Way { at: Some(([127, 0, 0, 1], c.port).into()), folder: files.path().into(), shell, ..Way::default() })
+            .map(drop)
+    };
+    open("&sslcert=ann.crt&sslkey=ann.key").unwrap();
+    open("&sslcert=~/ann.crt&sslkey=~/ann.key").unwrap();
+    for (more, why) in [
+        ("", "certificate"),
+        ("&sslcert=bo.crt&sslkey=bo.key", "ann"),
+        ("&sslcert=ann.crt&sslkey=bo.key", "can't be used"),
+        ("&sslkey=ann.key", "no certificate"),
+        ("&sslcert=ann.crt&sslkey=locked.key", "password of its own"),
+        ("&sslcert=none.crt&sslkey=ann.key", "can't be read"),
+    ] {
+        let said = open(more).expect_err(more);
+        assert!(said.contains(why), "{more}: {said}");
+    }
+}
+
 /// MongoDB speaks with encryption or without, and never says which. So there is nothing to ask for first.
 #[test]
 #[ignore = "needs Docker"]

@@ -371,6 +371,10 @@ pub trait Driver: Keep + Send {
         let itself = |o: &Object| ["table", "view", "materialized view"].contains(&o.kind.as_str()) && t.is_called(&o.name);
         Ok(self.objects()?.into_iter().filter(|o| o.of.as_ref().map_or_else(|| itself(o), |of| t.is_called(of))).collect())
     }
+    /// The values that a column can only have, where its type doesn't say them by itself.
+    fn choices(&mut self, _t: &Table) -> Result<Vec<(String, Vec<String>)>> {
+        Ok(vec![])
+    }
     /// Which server this is, with its version, for people.
     fn server(&mut self) -> Result<String>;
     /// What this login may do with these tables. `None` if the server doesn't say it.

@@ -24,6 +24,9 @@ And this is new:
 - **Compare two databases** of the same kind, in how they are made and row by row, and make one like the other: a row, a table, or everything. In the menu of a database, or with `rowcomb compare` and `rowcomb make-like`. Of production, only the structure is compared, and it is never changed
 - **MySQL and MariaDB: a view that pointed to a missing table** comes back when you roll back. Before, the roll back stopped half way
 - **Rowcomb finds more databases by itself:** WordPress, Supabase on your own computer, Cloudflare's D1, settings in TOML, INI, YAML and JSON, and addresses that stand in the code which sets up the database
+- **Servers that want a certificate from you:** `sslcert` and `sslkey` in an address of PostgreSQL, `ssl-cert` and `ssl-key` for MySQL, `tlsCertificateKeyFile` for MongoDB
+- **Checkpoints take at most 2 GB of the disk** for each database, besides the last one of each kind and those with a name. Until now, only their number had a limit
+- In the form for a new row, a column with an enum of PostgreSQL has a list to choose from
 - A checkpoint that has a name only gets another one in your own terminal. An agent could have put another state under its name
 - **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
 - In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own

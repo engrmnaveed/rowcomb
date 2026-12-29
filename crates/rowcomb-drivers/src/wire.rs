@@ -118,7 +118,7 @@ impl Wire {
     pub fn secure(&mut self, address: &Address, way: &Way, roots: Option<&str>) -> Result<()> {
         let (At::Host(host, _) | At::Behind { host, .. }) = &address.at else { return Ok(()) };
         let Wire::Tcp(mut tcp) = std::mem::replace(self, Wire::Gone) else { return Ok(()) };
-        let config = tls::config(way, roots.map(|r| way.folder.join(r)).as_deref())?;
+        let config = tls::config(address, way, roots.map(|r| way.folder.join(r)).as_deref())?;
         let name = ServerName::try_from(host.clone()).map_err(|_| format!("{host} is no name that a certificate can be made for"))?;
         let mut c = ClientConnection::new(config.into(), name).map_err(|e| e.to_string())?;
         while c.is_handshaking() {
