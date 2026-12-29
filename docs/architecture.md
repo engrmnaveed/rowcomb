@@ -252,6 +252,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 **Nothing is sent before the server has proved its name.** Its certificate must be valid, made for this name, and signed by somebody whom this computer trusts, or whom the address names with `sslrootcert`. Settings that ask for less, such as `sslmode=require` or `sslmode=disable`, change nothing about that.
 
 - **A server that can't prove it is refused,** with the reason. `rowcomb trust <database>` shows the certificate's fingerprint, and from then on exactly this certificate is accepted for this server. The next one is refused again
+- **A server that wants a certificate from the user** gets the one that the address names, such as `sslcert` and `sslkey`. It is read at that moment and never copied
 - **A server without encryption is refused as well,** until the user has said with the same command that they know
 - **Through `ssh`:** `rowcomb connect <name> <address> --ssh <server>` uses the user's own `ssh`, with its keys, names and known servers. `ssh -W` hands over a single connection, so no port stays open, and it ends when Rowcomb does. Behind the tunnel, encryption is used if the server offers it, and no certificate is asked for, because `ssh` has proved where the way leads
 - **A group of MongoDB servers:** all that the address names are asked at once, and the one that is written to is taken. If none is, another one can be looked at, but nothing is remembered, compared or rolled back there, because it can be behind. A server that belongs to another group than the address names isn't taken, and beside others none that runs alone. A server also says where the others of its group are, and Rowcomb doesn't follow that: only the address decides where a password goes. When the group chooses another server, the next connection goes there
@@ -260,7 +261,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **No project can start `ssh`.** Only a database that the user has added by hand has a tunnel
 - **Only a person can add a database, remove it, or accept a certificate**
 
-[One test](../crates/rowcomb-drivers/tests/servers.rs) shows a real server's refused and accepted certificates, and [another](../crates/rowcomb-app/tests/servers.rs) goes through a real SSH server. What isn't there yet: certificates that a client shows, and an `ssh` that has to ask for something.
+[One test](../crates/rowcomb-drivers/tests/servers.rs) shows a real server's refused and accepted certificates, and [another](../crates/rowcomb-app/tests/servers.rs) goes through a real SSH server. What isn't there yet: an `ssh` that has to ask for something, and a key of your own that has a password.
 
 ## Where things live
 
