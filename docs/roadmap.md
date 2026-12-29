@@ -21,7 +21,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **A page that is one** | What a page can do and a terminal can't: the mouse, menus, columns as you like them | Done |
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
 | **The basics, finished** | What people miss in the first minutes | Done |
-| **Step 7** | See how a question runs, and names that know the structure | Next |
+| **Step 7** | See how a question runs, and names that know the structure | Done |
 | **Step 8** | ClickHouse, DuckDB and SQL Server | Next |
 | **Step 9** | Bring data in, change structure by forms, compare two databases | Next |
 | **0.3.0** | All of this goes out together | After step 9 |
@@ -125,8 +125,8 @@ Found by holding the product against its own plan on December 29, 2026.
 
 | Piece | Proof |
 |---|---|
-| **7.1** How a question runs: the database's own plan, as a tree with its costly parts marked | Each family's plan for the same question, on a table with an index and on one without. Asking for a plan never changes anything |
-| **7.2** Names offered while typing that know the structure: columns of the tables in this question, also behind a short name, and links between tables | A list of half-written questions, and what has to be offered first |
+| **7.1** (done) How a question runs: the database's own plan, as a tree with its costly parts marked | Each family's plan for the same question, on a table with an index and on one without. Asking for a plan never changes anything |
+| **7.2** (done) Names offered while typing that know the structure: columns of the tables in this question, also behind a short name, and links between tables | A list of half-written questions, and what has to be offered first |
 | **7.3** (done) Questions with a name, and the last hundred without one | [A test](../page/test/asking.mjs) |
 
 ## Step 8: more families

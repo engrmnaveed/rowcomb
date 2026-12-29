@@ -15,6 +15,7 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb structure <database> [table]` | Tables and about how many rows, or the columns, keys, indexes, rules, links and triggers of one | The same |
 | `rowcomb rows <database> <table>` | Up to 50 rows, or as many as asked, at most 1,000. `--where` takes a condition in the database's language | Refused, unless the user allowed rows |
 | `rowcomb ask <database> "<question>"` | One question that only reads, in SQL, as in `mongosh` or as a command of Redis, at most 1,000 rows and 30 seconds | Refused, unless the user allowed rows |
+| `rowcomb plan <database> "<question>"` | How the database would answer it, step by step. `--run` really does it, and measures | Refused, unless the user allowed rows |
 | `rowcomb changes [database]` | What changed since the checkpoint | Nothing: there are no checkpoints |
 | `rowcomb checkpoint <database>` | Takes a checkpoint now | Refused |
 | `rowcomb checkpoints <database>` | Those that are there, with their names | Nothing: there are none |
@@ -93,6 +94,8 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 - **The tree at the left** shows how many rows a table has about, and unfolds its columns. **/** searches in it. A server that doesn't answer says why in plain words, with a button to try again
 - **The menu** at the top left holds every action that makes sense now, in groups, with its key
 - **Light or dark,** or as your system has it
+- **How it runs,** beside the button that runs it, shows the plan of the database as steps, each with the rows that it expects and its part of the whole. A step that reads a table from beginning to end says so. Nothing is run for that, unless somebody asks to measure. The words of the database itself are one click away
+- **While you type, names are offered that fit the place:** tables after `from`, with those first that are linked to the ones already there, the columns of what `t` stands for behind `t.`, and after `on` the whole condition that links two tables. [A list of half-written questions](../page/test/names.mjs) says what has to come first
 - **A question has colours and line numbers.** With several statements in it, the one with the cursor runs, and a line marks which one that is. If something is selected, only that runs. Where nobody can say for certain where a statement ends, as in a trigger or a block with statements in it, the whole text is one
 - **What you asked is kept** for each database, the last hundred questions. One with a name stays, and is found by the search. After a reload, a question is there again and never runs by itself
 - **A change shows exactly the statement that will run,** before it does

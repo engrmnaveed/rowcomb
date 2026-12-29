@@ -367,6 +367,15 @@ impl App {
         db.matching(&t, w)
     }
 
+    /// How the database would answer a question, or how it did with `run`. It can say much about the rows, so the same holds as for asking.
+    pub fn plan(&self, name: &str, question: &str, run: bool, who: Who) -> Result<Answer> {
+        let d = self.database(name)?;
+        self.may_see(&d, who)?;
+        let p = self.open(&d)?.plan(question, run)?;
+        let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "plan": p});
+        Ok(Answer { text: p.told(), json })
+    }
+
     pub fn ask(&self, name: &str, question: &str, limit: usize, who: Who) -> Result<Answer> {
         let d = self.database(name)?;
         self.may_see(&d, who)?;

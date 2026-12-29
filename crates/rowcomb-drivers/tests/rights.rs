@@ -92,6 +92,9 @@ fn with_docker_mongodb_and_redis_logins_are_told_apart() {
         s.spawn(|| {
             let c = Container::mongo("mongo:8.0", false, &["-e", "MONGO_INITDB_ROOT_USERNAME=root", "-e", "MONGO_INITDB_ROOT_PASSWORD=s3cret"], &[]);
             let ask = |script: &str| c.run(&["mongosh", "-u", "root", "-p", "s3cret", "--authenticationDatabase", "admin", "--quiet", "orchard", "--eval", script]);
+            // While it sets itself up, it starts twice.
+            let root = Address::read(&format!("mongodb://root:s3cret@127.0.0.1:{}/orchard?authSource=admin", c.port)).unwrap();
+            rowcomb_testing::wait_for("the login", || Mongo::connect(&root, &Way::default()).is_ok());
             ask("db.trees.insertOne({}); db.harvests.insertOne({}); \
                  db.createUser({user: 'reader', pwd: 's3cret', roles: ['read']}); db.createUser({user: 'writer', pwd: 's3cret', roles: ['readWrite']}); \
                  db.createRole({role: 'picks', privileges: [{resource: {db: 'orchard', collection: 'harvests'}, actions: ['insert', 'find']}, {resource: {db: 'orchard', collection: ''}, actions: ['listCollections']}], roles: []}); \

@@ -5,7 +5,7 @@
 mod memory;
 mod protocol;
 
-use crate::{Column, Driver, Edit, Link, Object, Result, Rights, Rows, Run, Table, Way, Window, edit};
+use crate::{Column, Driver, Edit, Link, Object, Plan, Result, Rights, Rows, Run, Table, Way, Window, edit, plan};
 use protocol::{Cell, Line, Told};
 use rowcomb_reach::address::Address;
 use std::time::Duration;
@@ -21,6 +21,8 @@ pub struct Mysql {
     counters: Vec<crate::Counter>,
     /// How long a question may take.
     pub patience: Duration,
+    /// What stands in front of a question if its plan is wanted and not its answer.
+    why: Option<&'static str>,
 }
 
 pub(crate) fn name(n: &str) -> String {
@@ -106,7 +108,15 @@ impl Mysql {
         }
         let line = Line::connect(address, way, &user, &password, &address.database)?;
         let maria = line.version.contains("MariaDB");
-        let mut db = Mysql { line, db: address.database.clone(), maria, half: false, counters: vec![], patience: Duration::from_secs(30) };
+        let mut db = Mysql {
+            line,
+            db: address.database.clone(),
+            maria,
+            half: false,
+            counters: vec![],
+            patience: Duration::from_secs(30),
+            why: None,
+        };
         db.settle()?;
         Ok(db)
     }
@@ -457,14 +467,16 @@ impl Mysql {
         let first = question.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
         // These can't be a part of a question, and all of them only read.
         let tells = ["show", "explain", "describe", "desc"].contains(&first.as_str());
-        if !tells {
+        if !tells || self.why.is_some() {
             self.only_reads(question)?;
         }
         self.limited(|m| {
             m.run(&format!("set session time_zone = @@global.time_zone, sql_select_limit = {}", limit + 1))?;
             m.run("start transaction read only")?;
             let mut rows = vec![];
-            let told: Vec<Told> = m.line.ask(question, &mut |told, row| {
+            // It has been read by now, so whatever stands in front of it can't make another question of it.
+            let question = m.why.map_or(question.to_string(), |how| format!("{how} {question}"));
+            let told: Vec<Told> = m.line.ask(&question, &mut |told, row| {
                 if rows.len() <= limit {
                     rows.push(row.iter().zip(told).map(|(v, t)| shown(*v, t.binary)).collect());
                 }
@@ -484,6 +496,19 @@ impl Mysql {
 }
 
 impl Driver for Mysql {
+    fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
+        let how = match (self.maria, run) {
+            (true, true) => "analyze format=json",
+            (true, false) => "explain format=json",
+            (false, true) => "explain analyze",
+            (false, false) => "explain format=tree",
+        };
+        self.why = Some(how);
+        let done = self.ask(question, 10_000);
+        self.why = None;
+        let text = done?.rows.iter().filter_map(|r| r[0].clone()).collect::<Vec<_>>().join("\n");
+        if self.maria { plan::mariadb(&text, run) } else { Ok(plan::mysql(&text, run)) }
+    }
     fn server(&mut self) -> Result<String> {
         let version = self.line.version.trim_start_matches("5.5.5-").split('-').next().unwrap_or("").to_string();
         Ok(format!("{} {version}", if self.maria { "MariaDB" } else { "MySQL" }))

@@ -303,6 +303,26 @@ async function use(browser, width) {
   await only("an answer", page.locator(".lines [data-r='0'] [data-c='0']"), "Copy", "Copy as", "Save as CSV");
   const a = await page.locator(".grid").boundingBox();
   assert.ok(!(await only("the room below an answer", [a.x + a.width / 2, a.y + 160], "Columns", "Save as CSV")).includes("Add a row…"), "an answer gets no rows");
+  // How it runs: with its index, and without one it says so.
+  await question.fill("select * from trees where field = 'North'");
+  await right("a question", question, "How it runs"); await choose("How it runs");
+  await until("its steps", () => page.locator(".plan tbody tr").count());
+  assert.match(await page.locator(".plan tbody tr").first().innerText(), /Scan trees.*reads all of it/s);
+  await see("Nothing was run");
+  await everywhere("how a question runs");
+  await only("a plan", page.locator(".plan tbody tr").first(), "Copy the plan as the database says it");
+  await page.getByRole("button", { name: "In its own words" }).click(); await see("SCAN trees");
+  await page.getByRole("button", { name: "In its own words" }).click();
+  await question.fill("select id from trees where kind = 'Pear' and id > 0"); await press("Control+Alt+p");
+  await until("its index", async () => /Search trees/.test(await page.locator(".plan tbody").innerText()) && !(await page.locator(".plan tbody").innerText()).includes("reads all"));
+  // Names that know what stands where: a link after on, and the columns behind a short name.
+  await question.fill(""); await question.pressSequentially("select * from harvests h join tre");
+  await until("the table", async () => (await page.locator(".offer b").allInnerTexts())[0] === "trees"); await press("Tab");
+  await page.keyboard.type(" t on h");
+  await until("the link", async () => (await page.locator(".offer b").allInnerTexts())[0] === "h.tree = t.id"); await press("Enter");
+  await page.keyboard.type(" where t.ki");
+  await until("the column", async () => (await page.locator(".offer b").allInnerTexts()).join() === "kind"); await press("Tab");
+  assert.equal(await question.inputValue(), "select * from harvests h join trees t on h.tree = t.id where t.kind");
   await question.fill("select nothing from nowhere"); await press("ControlOrMeta+Enter");
   await until("why not", () => page.locator("p.gone[role=alert]").count());
   await everywhere("a question that failed");

@@ -221,6 +221,7 @@ export function middleMenu(): Entry[] {
 }
 export const questionMenu = (t: Extract<Tab, { kind: "question" }>): Entry[] => [
   !!t.text.trim() && act("Run the Question", { name: "Run", icon: "run", strong: true }),
+  act("Show How It Runs", { name: "How it runs", icon: "structure" }),
   !!t.text.trim() && act("Run It as a Change", { name: "Look at what it changes…" }),
   "-",
   act("Keep This Question", { name: "Keep it under a name…", icon: "mark" }),

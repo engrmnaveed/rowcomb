@@ -34,6 +34,8 @@ Without a command, it opens its page in your browser. In the same way:
                                   --where <condition>, such as 'kilos > 5' or, for MongoDB, '{kind: \"Apple\"}'
   ask <database> <question>       Asks in SQL, as in mongosh, or as in redis-cli. It can only read. --limit <n>
 
+  plan <database> <question>      How the database would answer it, step by step. --run really does it, and measures
+
   checkpoint <database>           Remembers what it holds now. --large copies tables above 1 GB as well
   checkpoints <database>          Those that are there, with their names
   keep <database> <checkpoint> <name>
@@ -240,6 +242,13 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             };
             let limit = w.number("--limit", 200)?;
             app().and_then(|a| a.ask(d, q, limit, who))
+        }
+        "plan" => {
+            let w = read(&[], &["--run"])?;
+            let [d, q] = w.words.as_slice() else {
+                return Err("Give the question as one text: rowcomb plan <database> \"select …\"".into());
+            };
+            app().and_then(|a| a.plan(d, q, w.has("--run"), who))
         }
         "checkpoint" => {
             let w = read(&[], &["--large", "--all"])?;

@@ -7,6 +7,7 @@ pub mod lines;
 pub mod mongo;
 pub mod mysql;
 pub mod names;
+pub mod plan;
 pub mod postgres;
 pub mod redis;
 pub mod rights;
@@ -15,6 +16,7 @@ pub mod tls;
 mod wire;
 
 pub use edit::{Do, Edit, Run};
+pub use plan::{Plan, Step};
 pub use rights::Rights;
 use serde::{Deserialize, Serialize};
 
@@ -298,6 +300,10 @@ pub trait Driver: Keep + Send {
     fn matching(&mut self, t: &Table, w: &Window) -> Result<u64>;
     /// One question by somebody else. The database itself has to keep it from writing.
     fn ask(&mut self, question: &str, limit: usize) -> Result<Rows>;
+    /// How the database would answer a question, or how it did if `run` is wanted. The question goes through the same protection as in `ask`.
+    fn plan(&mut self, _question: &str, _run: bool) -> Result<Plan> {
+        Err("This database has no plan that it could show".into())
+    }
     /// Writes what a person has changed by hand, all of it or nothing. Links and triggers work as they do for everybody.
     fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()>;
     /// Runs one statement that may change something, and says how many rows it changed. `None` if that can't be said, or can't be tried

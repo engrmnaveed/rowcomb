@@ -27,6 +27,7 @@ if command -v npm >/dev/null; then
     echo "The built page differs from its source. Commit what was just built" >&2
     exit 1
   }
+  (cd page && node test/names.mjs)
 elif [ -n "${NEEDS_DOCKER:-}" ]; then
   echo "Node.js isn't here, and here it has to be" >&2
   exit 1

@@ -4,7 +4,7 @@ import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab 
 import type { MenuState } from "./menu";
 import { settle } from "./edit";
 import { meantText, remember } from "./question";
-import { ask, listen, type About, type Change, type Changes, type Db, type Entry, type Part, type PointedAt, type Rows, type Start, type Table, type Value } from "./api";
+import { ask, listen, type About, type Change, type Changes, type Db, type Entry, type Part, type Plan, type PointedAt, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
   rows: Value[][]; columns: string[]; kinds: string[]; key: string[];
@@ -40,7 +40,7 @@ export type Tab =
   | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean;
       /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: string }
   | { kind: "overview"; db: string }
-  | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; milliseconds: number; more: boolean; why: string; busy: boolean }
+  | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; /** How it runs, if that is what is shown. */ plan?: Plan | null; milliseconds: number; more: boolean; why: string; busy: boolean }
   | { kind: "event"; entry: Entry };
 export type Window3 = "databases" | "changes" | "record";
 /** What will be written to one row, for the look before it. */
@@ -581,7 +581,7 @@ export async function runQuestion() {
   const question = meantText(t);
   t.busy = true;
   draw();
-  try { const r = await ask<Rows>("ask", { database: t.db, question }); t.answer = gridOf(r); t.milliseconds = r.milliseconds ?? 0; t.more = r.more; t.why = ""; } catch (e) { t.why = why(e); t.answer = null; }
+  try { const r = await ask<Rows>("ask", { database: t.db, question }); t.answer = gridOf(r); t.plan = null; t.milliseconds = r.milliseconds ?? 0; t.more = r.more; t.why = ""; } catch (e) { t.why = why(e); t.answer = null; t.plan = null; }
   t.asked = question;
   t.busy = false;
   remember(t.db, question);
@@ -589,6 +589,18 @@ export async function runQuestion() {
   draw();
 }
 
+/** Shows how the database would answer the question. With `run` it really does, and measures each step. */
+export async function showPlan(run = false) {
+  const t = tab();
+  if (t.kind !== "question" || t.busy || !t.text.trim()) return;
+  // Measured is what was shown, also if the cursor stands somewhere else by now.
+  const question = run && t.plan ? t.asked : meantText(t);
+  t.busy = true;
+  draw();
+  try { t.plan = (await ask<{ plan: Plan }>("plan", { database: t.db, question, run })).plan; t.why = ""; } catch (e) { t.why = why(e); t.plan = null; }
+  t.asked = question; t.answer = null; t.busy = false;
+  draw();
+}
 export async function takeCheckpoint(name = current()) {
   if (!name || !db(name)?.remembers) return tell("Checkpoints are for local and development databases");
   tell(`Taking a checkpoint of ${name}…`);

@@ -12,6 +12,9 @@ export interface Table {
 }
 /** An index, a rule, a trigger and so on, with the statement that makes it. */
 export interface Part { kind: string; name: string; sql: string }
+/** One step of how a database answers a question, with the steps that it needs first. */
+export interface Step { what: string; on: string | null; more: [string, string][]; guess: number | null; rows: number | null; cost: number | null; time: number | null; share: number | null; whole: boolean; steps: Step[] }
+export interface Plan { steps: Step[]; measured: boolean; time: number | null; text: string }
 export interface About { server: string; /** What the login may do, as a sentence. */ may: string | null; careful: string | null; others: Part[] }
 export interface PointedAt { from: string; columns: string[]; to_columns: string[] }
 export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; /** Of a very long value, only the beginning is here. */ cut?: boolean; key?: string[]; milliseconds?: number }

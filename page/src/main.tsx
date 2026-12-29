@@ -10,6 +10,7 @@ import { Count, eventName, Label, Left, openItem, showDatabase, unfold } from ".
 import { addressOf, Connect, openConnect, taken } from "./connect";
 import { keepNow, look } from "./look";
 import { menuKey, Menus, openMenuAt } from "./menu";
+import { namesFor } from "./names";
 import { parts, statements } from "./parts";
 import { found, openPalette, Palette } from "./palette";
 import { keepQuestion, QuestionTab } from "./question";
@@ -413,4 +414,4 @@ measure();
 draw();
 void begin();
 // For tests, which can't see what is in a module.
-Object.assign(window, { rowcomb: { state, actions, draw, statements, parts, taken, addressOf } });
+Object.assign(window, { rowcomb: { state, actions, draw, statements, parts, taken, addressOf, namesFor } });

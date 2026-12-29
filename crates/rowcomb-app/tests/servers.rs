@@ -121,7 +121,9 @@ fn with_docker_a_server_behind_ssh() {
 
     // Through the gate, and as production, until somebody says what it is.
     let window = Window { limit: 5, ..Window::default() };
-    let why = locked.structure("far", None).unwrap_err();
+    // Without a keychain, only the program in which the password was typed knows it, and no other one afterwards.
+    assert_eq!(locked.structure("far", None).unwrap().json["tables"][0]["name"], "people");
+    let why = gate.app(None).structure("far", None).unwrap_err();
     assert!(why.contains("password") && !why.contains("Welcome"), "a greeting is no reason: {why}");
     assert_eq!(open.structure("far", None).unwrap().json["tables"][0]["name"], "people");
     assert!(open.rows("far", "people", &window, Who::Somebody).unwrap_err().contains("treated as production"));

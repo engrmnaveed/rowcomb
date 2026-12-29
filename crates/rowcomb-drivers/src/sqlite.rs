@@ -5,7 +5,7 @@
 mod memory;
 mod values;
 
-use crate::{Column, Driver, Edit, Link, Object, Result, Rights, Rows, Run, Table, Window, counted_window, edit};
+use crate::{Column, Driver, Edit, Link, Object, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit, plan};
 use rusqlite::{
     Connection, OpenFlags,
     config::DbConfig,
@@ -442,6 +442,12 @@ fn only_reading(a: AuthContext<'_>) -> Authorization {
 }
 
 impl Driver for Sqlite {
+    fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
+        if run {
+            return Err("SQLite says how it would answer, and doesn't measure it".into());
+        }
+        Ok(plan::sqlite(&self.ask(&format!("explain query plan {question}"), 10_000)?.rows))
+    }
     fn server(&mut self) -> Result<String> {
         Ok(format!("SQLite {}", rusqlite::version()))
     }

@@ -60,6 +60,7 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             a["milliseconds"] = json!(start.elapsed().as_millis() as u64);
             Ok(a)
         }
+        "plan" => app.plan(text(v, "database")?, text(v, "question")?, v["run"] == true, who).map(|a| a.json),
         "changes" => app.changes_for_page(text(v, "database")?, v["table"].as_str(), since, v["most"].as_u64().unwrap_or(500) as usize),
         "review" => app.review(text(v, "database")?, &texts(&v["ids"]), v["on"] == true),
         "checkpoint" => {

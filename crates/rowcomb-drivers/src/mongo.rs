@@ -10,7 +10,9 @@ mod login;
 mod memory;
 mod text;
 
-use crate::{Do, Driver, Edit, Keep as _, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, wire::Need, wire::Wire};
+use crate::{
+    Do, Driver, Edit, Keep as _, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, edit, plan, wire::Need, wire::Wire,
+};
 use bson::{Bson, Doc, at};
 use rowcomb_reach::address::{Address, place};
 use std::{
@@ -997,6 +999,18 @@ fn holds(d: &Bson, find: &str) -> bool {
 }
 
 impl Driver for Mongo {
+    fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
+        let question = question.trim().trim_end_matches(';').trim_end();
+        let r = self.ask(&format!("{question}.explain(\"{}\")", if run { "executionStats" } else { "queryPlanner" }), 100);
+        let r = r.map_err(|e| if question.contains(".explain(") { "This question asks for a plan already".into() } else { e })?;
+        if r.columns != ["part", "value"] {
+            return Err("MongoDB only has a plan for find and aggregate".into());
+        }
+        let parts = r.rows.iter().filter_map(|r| Some((r[0].clone()?, serde_json::from_str(r[1].as_deref()?).ok()?)));
+        let said = serde_json::Value::Object(parts.collect());
+        let text = serde_json::to_string_pretty(&said).unwrap_or_default();
+        Ok(plan::mongodb(&said, run, text))
+    }
     fn server(&mut self) -> Result<String> {
         let about = self.run(fields!("buildInfo" => 1)).map_err(told)?;
         Ok(format!("MongoDB {}", at(&about, "version").and_then(Bson::str).unwrap_or("")))

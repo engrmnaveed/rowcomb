@@ -3,7 +3,7 @@ mod memory;
 mod secure;
 mod structure;
 
-use crate::{Driver, Edit, Object, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit};
+use crate::{Driver, Edit, Object, Plan, Refused, Result, Rights, Rows, Run, Table, Way, Window, counted_window, edit, plan};
 use ::postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode};
 use rowcomb_reach::{
     address::{Address, At, is_this_computer},
@@ -31,6 +31,8 @@ pub struct Postgres {
 type Texts = (Vec<String>, Vec<Vec<Option<String>>>);
 
 static READER: AtomicU32 = AtomicU32::new(0);
+/// More lines than any plan has.
+const MOST_LINES: usize = 1_000_000;
 const ONLY_READING: &str = "Only questions that read are answered here";
 
 /// A name in SQL, whatever it holds.
@@ -434,6 +436,11 @@ impl Postgres {
 }
 
 impl Driver for Postgres {
+    fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
+        let question = question.trim().trim_end_matches(';');
+        let r = self.ask(&format!("explain (format json{}) {question}", if run { ", analyze" } else { "" }), MOST_LINES)?;
+        plan::postgres(&r.rows.iter().filter_map(|r| r[0].clone()).collect::<Vec<_>>().join("\n"))
+    }
     fn server(&mut self) -> Result<String> {
         // Others that speak this language say here who they are.
         let (_, rows) = self.texts("select version()")?;
