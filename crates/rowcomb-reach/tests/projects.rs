@@ -269,7 +269,23 @@ fn settings_of_no_tool_in_particular() {
             "/// Such as `postgresql:///x`\npub struct Settings {\n  #[default(\"postgres://ann:s3cret@localhost:5432/orchard\")]\n  connection: String,\n}\n",
             local,
         ),
+        (
+            "sentry/sentry.conf.py",
+            "DATABASES = {\n    'default': {\n        'ENGINE': 'sentry.db.postgres',\n        'NAME': 'orchard',\n        'HOST': 'localhost',\n        'PORT': '',\n    }\n}\n",
+            local,
+        ),
+        (
+            "config/database.sqlite.yml",
+            "default: &default\n  adapter: sqlite3\ndevelopment:\n  primary:\n    <<: *default\n    database: storage/orchard.sqlite3\n",
+            &[("orchard.sqlite3", "storage/orchard.sqlite3", "local")],
+        ),
+        (
+            "docker-compose.yml",
+            "x-all: &all\n  image: $OWN\n  environment:\n    CLICKHOUSE_HOST: clickhouse\nservices:\n  api:\n    <<: *all\n",
+            &[("clickhouse", "clickhouse://clickhouse:8123", "none")],
+        ),
         // None of these is where a database is.
+        ("internal/config/options_test.go", "url := \"postgres://localhost/orchard\"\n", &[]),
         ("docker/etc/templates/app.ini", "[database]\nDB_TYPE = $DB_TYPE\nHOST = $DB_HOST\nNAME = $DB_NAME\nUSER = $DB_USER\n", &[]),
         ("src/lib/cache/deep/redis.php", "$url = 'redis://localhost:6379';\n", &[]),
         ("src/config.php", "/**\n * Such as 'redis://localhost:6379'\n */\nreturn [];\n", &[]),

@@ -329,7 +329,7 @@ impl Project {
                 .find(|a| a.join("manage.py").exists())
                 .unwrap_or(&here)
                 .to_path_buf();
-        } else if file.ends_with("config/database.yml") {
+        } else if file.rsplit_once('/').is_some_and(|(d, n)| (d == "config" || d.ends_with("/config")) && n.starts_with("database.")) {
             here = here.parent().unwrap_or(&here).to_path_buf();
         }
         let places = [here.clone(), here.parent().unwrap_or(&here).to_path_buf(), self.top.clone(), here.join("prisma"), here.join("db")];
@@ -389,7 +389,7 @@ impl Project {
             wanted(self, Self::prisma)
         } else if name.starts_with("drizzle") && name.contains("config") && ends(&[".ts", ".js", ".mjs", ".cjs", ".mts", ".json"]) {
             wanted(self, Self::drizzle)
-        } else if name == "database.yml" {
+        } else if name.starts_with("database.") && name.ends_with(".yml") && (name == "database.yml" || file.contains("config/")) {
             wanted(self, Self::rails)
         } else if (name.starts_with("application") || file.contains("src/main/resources/")) && (is_yaml || name.ends_with(".properties")) {
             wanted(self, Self::spring)
@@ -397,7 +397,10 @@ impl Project {
             wanted(self, Self::dotnet)
         } else if name == "alembic.ini" {
             wanted(self, Self::alembic)
-        } else if name.ends_with(".py") && !name.starts_with("test_") && (name.contains("settings") || file.contains("settings/")) {
+        } else if name.ends_with(".py")
+            && !name.starts_with("test_")
+            && (name.contains("settings") || name.ends_with("conf.py") || file.contains("settings/"))
+        {
             wanted(self, Self::django)
         } else if name.starts_with("knexfile.") {
             wanted(self, Self::knex)

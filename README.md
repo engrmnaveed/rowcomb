@@ -136,7 +136,7 @@ rowcomb rollback orchard_dev harvests
 - **Checkpoints are copies.** 1 GB took about 3 seconds to copy and 10 to put back, [on a fast Mac](docs/measurements.md#checkpoints-by-copying). A table above 1 GB is only copied if you ask for it
 - **On another computer,** a database is reached through encryption with a certificate that is checked, or through your own `ssh`. Passwords stay in the system's keychain
 - **The packages aren't signed yet.** The install command works. macOS refuses a package that you download with a browser
-- **It doesn't find every database.** Among public projects it found the right ones in about 8 of 10. You can add one with `rowcomb connect`
+- **It doesn't find every database.** Among 69 public projects it found the right ones in [about two of three](docs/measurements.md#finding-a-projects-databases) at its first try, and learned from the others. You can add one on the page, or with `rowcomb connect`
 
 ## Read more
 

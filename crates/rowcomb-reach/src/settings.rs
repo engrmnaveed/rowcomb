@@ -56,7 +56,12 @@ fn is_aside(file: &str) -> bool {
     let aside = ["test", "tests", "__tests__", "spec", "specs", "e2e", "example", "examples", "docs", "doc", "samples", "locales", "i18n"];
     let (folders, name) = file.rsplit_once('/').unwrap_or(("", file));
     let part = |w: &str| name.to_lowercase().split('.').any(|p| p == w);
-    folders.split('/').any(|d| aside.contains(&d.to_lowercase().as_str()))
+    // `config_test.go`, `test_config.py`, `config-spec.rb`
+    let own = name.to_lowercase();
+    let stem = own.split('.').next().unwrap_or("");
+    let is_test = ["_test", "-test", "_spec", "-spec"].iter().any(|e| stem.ends_with(e)) || stem.starts_with("test_");
+    is_test
+        || folders.split('/').any(|d| aside.contains(&d.to_lowercase().as_str()))
         || ["example", "sample", "template", "dist", "test", "spec", "d", "stories", "schema", "defaults"].iter().any(|w| part(w))
 }
 

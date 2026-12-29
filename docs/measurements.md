@@ -39,11 +39,11 @@ After everything was put back, the server's own fingerprint of every table was t
 
 ## Finding a project's databases
 
-*December 26, 2026. Rowcomb at the commit that adds this text, on macOS 27.2.*
+*December 26 and 30, 2026, on macOS 27.2.*
 
-**The question:** does `rowcomb list` name the right databases in 9 of 10 projects? **Not proven.** It is closer to 8 of 10.
+**The question:** does `rowcomb list` name the right databases in 9 of 10 projects? **No, not at its first try.** Over all sets it was 44 of 69, about two of three.
 
-Five sets of public projects were picked before looking at any result. Each was set up as its own guide says, mostly by copying its example settings. The truth was written down first, from reading the settings by hand. After each set the causes of its misses were fixed, so only the first try on a new set counts.
+Seven sets of public projects were picked before looking at any result. Each was set up as its own guide says, mostly by copying its example settings. The truth was written down first, from reading the settings by hand. After each set the causes of its misses were fixed, so only the first try on a new set counts.
 
 | Set | Right at the first try | What was missed |
 |---|---|---|
@@ -52,15 +52,21 @@ Five sets of public projects were picked before looking at any result. Each was 
 | 3 | 8 of 10 | A variable inside of a path, a Spring file with a name of its own |
 | 4 | 5 of 10 | Defaults that only stand in program code, Microsoft's image, several databases in one Django file |
 | 5 | 8 of 9 | Settings that Django takes from a second file of the project. One clone was empty and doesn't count |
+| 6 | 5 of 10 | Settings files of a project's own, Hjson, names such as `EXAMPLES_DB`. And three times something was listed that is no database of the project |
+| 7 | 3 of 10 | Tests read as settings, Sentry's settings, Rails with a file for each adapter, and databases that no file names |
 
-**In none of the 49 projects was a database on another computer called local.** What goes wrong is that a database isn't found, not that it is judged too kindly.
+**In none of the 69 projects was a database on another computer called local.** What goes wrong is that a database isn't found, not that it is judged too kindly.
+
+**Sets 6 and 7 are harder.** They are large products and servers for running oneself, and for them somebody else wrote the truth: a fresh agent, who neither saw Rowcomb's code nor its answers. Five of those 20 name no database in any setting, because they make a SQLite file when they start for the first time. Four of these are found as soon as the file is there. The fifth lies in the user's own folder, and Rowcomb never looks there.
+
+After the causes were fixed, 18 of the 20 show the databases that they need, once they have been started. That number proves little, because the readers know these projects by now.
 
 **What this doesn't show**
 
 - Projects with a real production address, because public ones don't have any. The same readers handle `.env.production` and its relatives
 - What a missed database means for the guard: a command whose target can't be told is only refused if production is known to be in reach
 
-The sets were: saas-starter, documenso, umami, spring-petclinic, mastodon, BookStack, bakerydemo, full-stack-fastapi-template, CleanArchitecture and outline. Then forem, saleor, kutt, hoppscotch, jhipster-sample-app, chatwoot, monica, node-express-realworld-example-app, dub and formbricks. Then cal.diy, firefly-iii, pixelfed, lobsters, thingsboard-edge, healthchecks, zammad, directus, trigger.dev and linkwarden. Then maybe, wger, twenty, akaunting, paperless-ngx, once-campfire, Bitwarden's server, nango, fineract and memos. Last redmine, snipe-it, keycloak-quickstarts, langfuse, openfoodnetwork, netbox, eShopOnWeb, koel and Payload's website.
+The sets were: saas-starter, documenso, umami, spring-petclinic, mastodon, BookStack, bakerydemo, full-stack-fastapi-template, CleanArchitecture and outline. Then forem, saleor, kutt, hoppscotch, jhipster-sample-app, chatwoot, monica, node-express-realworld-example-app, dub and formbricks. Then cal.diy, firefly-iii, pixelfed, lobsters, thingsboard-edge, healthchecks, zammad, directus, trigger.dev and linkwarden. Then maybe, wger, twenty, akaunting, paperless-ngx, once-campfire, Bitwarden's server, nango, fineract and memos. Then redmine, snipe-it, keycloak-quickstarts, langfuse, openfoodnetwork, netbox, eShopOnWeb, koel and Payload's website. Then gitea, listmonk, Plausible's analytics, Ghost, wordpress-develop, discourse, superset, lemmy, medusa-starter-default and typebot.io. Last n8n, mattermost, immich, nocodb, miniflux, vaultwarden, Sentry's self-hosted, appsmith, dify and fizzy.
 
 ## A large table on the page
 
