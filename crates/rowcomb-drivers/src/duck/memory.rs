@@ -25,6 +25,9 @@ fn kinds<'a>(t: &'a Table, columns: &[&str]) -> Vec<&'a str> {
 fn called(t: &Table) -> String {
     full(&t.schema, &t.name)
 }
+/// Names inside of one statement that no column has, because DuckDB would take `s.c1` for a field of a column `s`.
+const SHELF: &str = "\"rowcomb's shelf\"";
+const PARENT: &str = "\"rowcomb's parent\"";
 /// Tables that others point to come first. If they point in a circle, that can't be, and DuckDB has no way to make such.
 fn parents_first(all: &[Table]) -> Vec<Table> {
     let (mut left, mut done): (Vec<Table>, Vec<Table>) = (all.to_vec(), vec![]);
@@ -98,14 +101,14 @@ impl Duck {
         if own.is_empty() {
             return Ok(());
         }
-        let on_shelf = |c: &String| columns.iter().position(|x| x == c).map_or("null".into(), |i| format!("s.{}", ours[i]));
+        let on_shelf = |c: &String| columns.iter().position(|x| x == c).map_or("null".into(), |i| format!("{SHELF}.{}", ours[i]));
         let fits: Vec<String> = own
             .iter()
             .map(|l| {
                 let empty = l.columns.iter().map(|c| format!("{} is null", on_shelf(c))).collect::<Vec<_>>().join(" or ");
                 let same: Vec<String> =
-                    l.to_columns.iter().zip(&l.columns).map(|(p, c)| format!("p.{} = {}", name(p), on_shelf(c))).collect();
-                format!("({empty} or exists (select 1 from {} p where {}))", called(t), same.join(" and "))
+                    l.to_columns.iter().zip(&l.columns).map(|(p, c)| format!("{PARENT}.{} = {}", name(p), on_shelf(c))).collect();
+                format!("({empty} or exists (select 1 from {} as {PARENT} where {}))", called(t), same.join(" and "))
             })
             .collect();
         let count = |c: &mut super::Line| -> Result<i64> {
@@ -115,7 +118,7 @@ impl Duck {
         let mut left = count(c)?;
         while left > 0 {
             c.run(&format!(
-                "create or replace temp table rowcomb_next as select s.rowid as place, s.* from temp.rowcomb_shelf s where {}",
+                "create or replace temp table rowcomb_next as select {SHELF}.rowid as place, {SHELF}.* from temp.rowcomb_shelf as {SHELF} where {}",
                 fits.join(" and ")
             ))?;
             c.run(&format!("insert into {} ({names}) select {} from temp.rowcomb_next", called(t), ours.join(", ")))?;

@@ -280,6 +280,7 @@ fn with_duckdb_changes_are_all_or_nothing() {
     assert!(everything_in(o.0.path()) == before, "a trial leaves nothing behind");
     assert_eq!(db.run_one("update trees set kind = 'x' returning *", Run::Try).unwrap(), Some(500));
     assert_eq!(db.run_one("insert into notes values ('a',\n.5, 1)", Run::Try).unwrap(), Some(1));
+    assert_eq!(db.run_one("select 'returning' from trees", Run::Try).unwrap(), None);
     assert_eq!(db.ask("show notes", 5).unwrap().rows.len(), 3);
 
     // A column can be called as anything that Rowcomb needs a name for.

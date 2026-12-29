@@ -132,19 +132,20 @@ fn one(s: &Statement, deep: usize) -> Option<String> {
     let w: Vec<&str> = s.words.iter().map(String::as_str).collect();
     let first = *w.first()?;
     // Text that is put together and then run as a statement of its own.
-    // DuckDB sends the texts of the last four on to another server as they are.
-    let runs =
-        ["EXECUTE", "EXEC", "PREPARE", "GEXEC", "SP_EXECUTESQL", "POSTGRES_EXECUTE", "POSTGRES_QUERY", "MYSQL_EXECUTE", "MYSQL_QUERY"];
-    if first != "CREATE" && deep < 3 && w.iter().any(|x| runs.contains(x)) {
+    let runs = ["EXECUTE", "EXEC", "PREPARE", "GEXEC", "SP_EXECUTESQL"];
+    // DuckDB sends the second text of these on to another server as it is, also in the middle of a question.
+    let sends = ["POSTGRES_EXECUTE", "POSTGRES_QUERY", "MYSQL_EXECUTE", "MYSQL_QUERY"];
+    let sent = w.iter().position(|x| sends.contains(x));
+    if deep < 3 && (sent.is_some() || first != "CREATE" && w.iter().any(|x| runs.contains(x))) {
         let found = s.texts.iter().find_map(|t| destroys_in(t, deep + 1));
         if found.is_some() {
             return found;
         }
-        // `postgres_execute('p', 'drop ' || 'table trees')`: a text that is put together there isn't seen here.
-        let sent = w.iter().position(|x| ["POSTGRES_EXECUTE", "POSTGRES_QUERY", "MYSQL_EXECUTE", "MYSQL_QUERY"].contains(x));
-        if let Some(i) = sent
-            && !matches!(w[i + 1..], ["'…'", "'…'"] | ["'…'", "'…'", "USE_TRANSACTION" | "PARAMS", ..])
-        {
+    }
+    // `postgres_execute('p', 'drop ' || 'table trees')`: a text that is put together there isn't seen here.
+    if let Some(i) = sent {
+        let inside: Vec<&str> = (i + 1..w.len()).take_while(|k| s.deep[*k] > s.deep[i]).map(|k| w[k]).collect();
+        if !matches!(inside[..], ["'…'", "'…'"] | ["'…'", "'…'", "USE_TRANSACTION" | "PARAMS", ..]) {
             return Some("run something that can't be seen here".into());
         }
     }
@@ -257,6 +258,8 @@ fn only_reads(s: &Statement) -> bool {
             }
             "TYPE" if options.next_if(|v| ["POSTGRES", "MYSQL", "SQLITE", "DUCKDB", "'…'"].contains(v)).is_some() => {}
             "SCHEMA" if options.next_if_eq(&"'…'").is_some() => {}
+            // Where the password lies. It says nothing about writing.
+            "SECRET" if options.next_if(|v| *v != "READ_ONLY" && *v != "READ_WRITE").is_some() => {}
             _ => return false,
         }
     }
@@ -282,7 +285,10 @@ pub fn brings_in(text: &str) -> Vec<Brought> {
         let what = w[1..].iter().find(|x| !["OR", "REPLACE", "DATABASE", "IF", "NOT", "EXISTS"].contains(*x));
         Some(match s.texts.first() {
             Some(t) if what == Some(&"'…'") && behind(s, "SECRET").is_none() => {
-                Brought::Named(t.clone(), behind(s, "TYPE").map(String::from))
+                // `TYPE postgres` or `TYPE 'postgres'`
+                let at = s.words.iter().position(|w| w == "TYPE").map_or(0, |i| i + 1);
+                let quoted = || s.texts.get(s.words[..at].iter().filter(|w| *w == "'…'").count()).map(|t| t.to_uppercase());
+                Brought::Named(t.clone(), behind(s, "TYPE").and_then(|k| if k == "'…'" { quoted() } else { Some(k.into()) }))
             }
             _ => Brought::Unseen,
         })
@@ -460,6 +466,8 @@ mod tests {
             "from postgres_query('p', 'truncate harvests')",
             "call postgres_execute('p', 'drop ' || 'table harvests')",
             "call postgres_execute('p', concat('drop ', 'table harvests'))",
+            "create table gone as from postgres_query('p', 'delete from harvests returning *')",
+            "select * from postgres_query('p', x) where a > 1",
         ] {
             assert!(destroys(text).is_some(), "{text}");
         }
@@ -485,6 +493,8 @@ mod tests {
             "create or replace view heavy as select 1",
             "create or replace temp table harvests (id int)",
             "from postgres_query('p', 'select * from harvests')",
+            "select count(*) from postgres_query('p', 'select a from harvests') q where a > 1 and b = 'x' limit 5",
+            "create table copy as from postgres_query('p', 'select * from harvests')",
         ] {
             assert_eq!(destroys(text), None, "{text}");
         }
@@ -523,6 +533,7 @@ mod tests {
         );
         assert_eq!(brings_in("attach 'a.db' as a (read_only false)"), named("a.db", None));
         assert_eq!(brings_in(".open 'b.db'\nselect 1"), named("b.db", None));
+        assert_eq!(brings_in("attach 'b.db' as b (type 'duckdb')"), named("b.db", Some("DUCKDB")));
         assert_eq!(brings_in(".op --new b.db"), named("b.db", None));
         for text in [
             "attach 'a.db' as read_only (type sqlite)",
@@ -543,6 +554,7 @@ mod tests {
             "attach 'postgres://x/y' as p (type postgres, read_only)",
             "attach 'a' (read_only true)",
             "attach 'a' as a (schema 'b', type mysql, read_only)",
+            "attach '' as a (type postgres, read_only, secret live)",
             "select 'attach'",
             "detach a",
         ] {

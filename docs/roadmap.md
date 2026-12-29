@@ -24,7 +24,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **Step 7** | See how a question runs, and names that know the structure | Done |
 | **Step 8** | ClickHouse, DuckDB and SQL Server | Done, except for SQL Server |
 | **Step 9** | Bring data in, change structure by forms, compare two databases | Done |
-| **0.3.0** | All of this goes out together | After step 9 |
+| **0.3.0** | All of this goes out together, except for SQL Server | Released on December 30, 2026 |
 
 ## Step 2: checkpoints, measured
 
@@ -150,6 +150,8 @@ Found by holding the product against its own plan on December 29, 2026.
 | **9.5** (done) Making one like the other, for local and development databases | Afterwards they are equal, and it can be rolled back |
 
 ## 0.3.0, and after it
+
+**SQL Server isn't in 0.3.0.** Its test server comes with licence terms of its own, and whether to accept them isn't decided yet.
 
 All pieces above go out together. Then the whole product is held against the original plan once more, and what is still missing gets its own pieces here.
 

@@ -2,7 +2,9 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
-## Next
+## 0.3.0
+
+Rowcomb is a whole database application now: ask why a question is slow, change structure with forms, bring files in, and compare two databases. DuckDB and ClickHouse are new.
 
 **Three faults are fixed that could cost you data. Please update.**
 

@@ -225,7 +225,7 @@ impl Line {
                     Ok(piece) => piece,
                     Err(RecvTimeoutError::Timeout) => {
                         self.stop();
-                        return Err("It took too long and was stopped".into());
+                        return Err(TOO_LONG.into());
                     }
                     Err(RecvTimeoutError::Disconnected) => return Err(self.why()),
                 };
@@ -352,6 +352,9 @@ fn watch(child: &Child) -> Option<Child> {
 /// What a program ends with that has tried to write a file longer than it may, on Linux as on macOS.
 #[cfg(unix)]
 const SIGXFSZ: i32 = 25;
+const TOO_LONG: &str = "It took too long and was stopped";
+/// How long a trial may keep others from the file.
+const TRIAL: Duration = Duration::from_secs(60);
 const NOT_ALLOWED: &str = "DuckDB has tried to write to the file, and here it may not";
 /// Rows are objects of JSON, one in each line. Between them can stand warnings, and how many rows a statement has changed.
 fn is_row(line: &[u8]) -> bool {
@@ -945,9 +948,10 @@ impl Driver for Duck {
             // If something in it isn't closed after all, nothing more comes that it could wait for.
             c.input = None;
         }
-        c.hear(HOURS, &mut |_| Ok(()))?;
+        let patience = if trial { TRIAL } else { HOURS };
+        c.hear(patience, &mut |_| Ok(()))?;
         let (mut n, mut returned) = (0, 0);
-        let done = c.hear(HOURS, &mut |line| {
+        let done = c.hear(patience, &mut |line| {
             returned += u64::from(is_row(line));
             // `changes: 5   total_changes: 6`
             let line = String::from_utf8_lossy(line);
@@ -957,18 +961,18 @@ impl Driver for Duck {
             Ok(())
         });
         match done {
-            // So many rows would have to go into the file before anything is final. That can't be tried without doing it.
-            Err(why) if why == NOT_ALLOWED => return Ok(None),
+            // So many rows would have to go into the file before anything is final, or it takes so long. That can't be tried without doing it.
+            Err(why) if why == NOT_ALLOWED || trial && why == TOO_LONG => return Ok(None),
             done => done?,
         }
         // With `returning`, DuckDB's program counts nothing itself. Then each row that comes back is one that was changed.
-        if n == 0 && one.to_lowercase().contains("returning") {
+        if n == 0 && edit::is_about_rows(one) && one.to_lowercase().contains("returning") {
             n = returned;
         }
         // If it wasn't one statement after all, it could have made something final. In a trial the system doesn't let it, and otherwise somebody
         // wants it. It still isn't passed over in silence.
         let mut now = vec![];
-        c.hear(HOURS, &mut |l| {
+        c.hear(patience, &mut |l| {
             now.extend(is_row(l).then(|| serde_json::from_slice::<Value>(l).unwrap_or_default()));
             Ok(())
         })?;
@@ -976,7 +980,7 @@ impl Driver for Duck {
             return Err("This statement has ended its own transaction, so something may have been written. Look at what changed".into());
         }
         match how {
-            Run::Try => c.hear(HOURS, &mut |_| Ok(()))?,
+            Run::Try => c.hear(patience, &mut |_| Ok(()))?,
             Run::Write(Some(seen)) if seen != n => return Err(edit::other_number(seen, n)),
             Run::Write(_) => {
                 c.run("commit")?;

@@ -317,6 +317,8 @@ fn with_duckdb_odd_things_come_back() {
         insert into "r" select i, 'x', i from range(50) x(i);
         create table up (place integer primary key, "rowid" integer references up (place), "r" varchar, c1 varchar);
         insert into up values (3, null, 'a', 'b'); insert into up values (2, 3, 'a', 'c'); insert into up values (1, 2, 'a', 'd');
+        create table chain (id integer primary key, p integer references chain (id), s struct(c1 integer, c0 integer));
+        insert into chain values (2, null, {'c1': 1, 'c0': 2}); insert into chain values (1, 2, null);
         create sequence half increment by 5 maxvalue 9;
         select nextval('half');
         select nextval('half');
@@ -325,7 +327,7 @@ lines';"#;
     duck(&o.file, odd).unwrap();
     let before = truth(&o.file);
     o.take();
-    duck(&o.file, "drop view \"A sum\"; drop view \"by name\"; drop view \"Able\"; drop view \"Zed\"; drop table \"trees (old)\"; drop sequence few; drop sequence down; drop sequence half; drop sequence last; drop table up;")
+    duck(&o.file, "drop view \"A sum\"; drop view \"by name\"; drop view \"Able\"; drop view \"Zed\"; drop table \"trees (old)\"; drop sequence few; drop sequence down; drop sequence half; drop sequence last; drop table up; drop table chain;")
         .unwrap();
     o.back(&What::Everything).unwrap();
     assert_eq!(truth(&o.file), before);

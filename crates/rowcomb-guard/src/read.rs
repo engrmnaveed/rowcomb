@@ -1552,10 +1552,12 @@ impl Walk<'_> {
                 Some("this command would remove Rowcomb or its plugin, and with them this guard. Only the user may do that.".into());
         }
         // Reading them is harmless, and `rowcomb list` shows what they say.
-        let looks = c.words.first().is_some_and(|w| {
-            ["ls", "cat", "less", "head", "tail", "stat", "file", "test", "[", "echo", "cd", "wc", "grep", "rg", "du"]
-                .contains(&plain_name(w).as_str())
-        });
+        let program = c.words.first().map_or(String::new(), |w| plain_name(w));
+        let finds = program == "find";
+        let deletes = c.words.iter().any(|w| ["-delete", "-exec", "-execdir", "-ok"].contains(&w.as_str()));
+        let looks = finds && !deletes
+            || ["ls", "cat", "less", "head", "tail", "stat", "file", "test", "[", "echo", "cd", "wc", "grep", "rg", "du", "jq"]
+                .contains(&program.as_str());
         // Asking the disk about every word of a long script would take too long. Most of them are no path.
         let here = plain_text(&around.dir);
         let folders = [&self.own.settings, &self.own.state];
@@ -1568,18 +1570,28 @@ impl Walk<'_> {
             self.kept.iter().any(|f| is_inside_of(&path, f))
                 || path.components().count() > 1
                     && folders.iter().any(|f| f.starts_with(&path))
-                    && c.words.first().is_some_and(|p| ["rm", "mv", "shred"].contains(&plain_name(p).as_str()))
+                    && ["rm", "mv", "shred"].contains(&program.as_str())
         };
         let written = c.output_files.iter().any(|w| near(w));
         // A program can bring the path in its own text, as `python -c` does.
         let [settings, state] = folders.map(|f| plain_text(f));
+        let runs_code = ["python", "node", "deno", "bun", "ruby", "perl", "php", "osascript", "pwsh", "powershell"];
+        let runs_code =
+            runs_code.iter().any(|p| program.strip_prefix(p).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.')));
+        // The name of the folder and not only the beginning of another one. Elsewhere, it is a text about it, as in a message for Git.
+        let holds = |w: &str, n: &str| {
+            w.match_indices(n)
+                .any(|(i, _)| w[i + n.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric() && !['-', '_', '.'].contains(&c)))
+        };
         let names = |w: &str| {
             let w = plain_text(Path::new(w));
-            ["rowcomb/labels.json", "rowcomb/connections.json", "rowcomb/addons", settings.as_str(), state.as_str()]
-                .iter()
-                .any(|n| w.contains(n))
+            ["rowcomb/labels.json", "rowcomb/connections.json", settings.as_str()].iter().any(|n| w.contains(n))
+                || runs_code && [".local/state/rowcomb", state.as_str()].iter().any(|n| holds(&w, n))
         };
-        if written || !looks && c.words.iter().skip(1).any(|w| near(w) || names(w)) {
+        // Copying out of them only reads.
+        let words = &c.words[1.min(c.words.len())..];
+        let words = if program == "cp" { &words[words.len().saturating_sub(1)..] } else { words };
+        if written || !looks && words.iter().any(|w| near(w) || names(w)) {
             self.found.own =
                 Some("this command works on a folder where Rowcomb keeps what the user has said, its checkpoints or its add-ons.".into());
         }
