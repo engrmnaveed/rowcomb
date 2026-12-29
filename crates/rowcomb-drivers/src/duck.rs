@@ -4,6 +4,7 @@
 //! only as long as one piece of work takes. Its own switches keep it in its place: the safe mode from other files, extensions and the shell,
 //! and `-readonly` from writing. What somebody else has asked goes through its function `query`, which takes one question that reads.
 mod memory;
+mod queue;
 
 use crate::{
     Column, Driver, Edit, HOURS, Link, Next, Object, Piece, Pieces, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit,
@@ -102,6 +103,8 @@ struct Line {
     aside: Option<PathBuf>,
     /// Ends it when Rowcomb is gone.
     watch: Option<Child>,
+    /// As long as the program runs, it is its turn.
+    turn: Option<queue::Turn>,
     child: Child,
     input: Option<ChildStdin>,
     /// Its answer, in pieces of whole lines.
@@ -180,7 +183,7 @@ impl Line {
             p.join(format!("aside-{random:x}"))
         });
         let (mark, file) = (format!("rowcomb {random:x}"), file.to_path_buf());
-        let mut line = Line { what, aside, watch, child, input, out, left: vec![], errors: Some(errors), mark, file };
+        let mut line = Line { what, aside, watch, turn: None, child, input, out, left: vec![], errors: Some(errors), mark, file };
         // Behind the safe mode, nothing of this can be changed any more, and it can't be left. So it comes last, and before any other word.
         let folder = line.aside.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let mut first = format!("set temp_directory={};\n", text(&folder));
@@ -283,6 +286,7 @@ impl Line {
         self.input = None;
         self.unwatch();
         let ended = self.child.wait();
+        self.turn = None;
         #[cfg(unix)]
         if ended.is_ok_and(|s| std::os::unix::process::ExitStatusExt::signal(&s) == Some(SIGXFSZ)) {
             return NOT_ALLOWED.into();
@@ -298,6 +302,7 @@ impl Line {
         self.unwatch();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.turn = None;
         self.tidy();
     }
     /// Before anybody waits for the program: afterwards its number can belong to another one.
@@ -533,10 +538,18 @@ impl Duck {
     /// Whoever has the file open mostly has it for a moment, as another look of this very page. So this waits a little before it gives up. Nothing
     /// was asked yet, so nothing can happen twice.
     fn start(&self, what: Use) -> Result<Line> {
+        // First the requests of this program among themselves. This one doesn't begin before it is its turn, so its time doesn't run yet.
+        let mut turn = Some(queue::wait(&self.file, what.writes(), Duration::from_secs(20)).ok_or_else(|| {
+            let file = self.file.file_name().unwrap_or_default().to_string_lossy();
+            format!("Rowcomb is still working on {file}. Try again in a moment")
+        })?);
         let end = Instant::now() + Duration::from_secs(if what.writes() { 8 } else { 3 });
         loop {
             match Line::start(&self.program, &self.file, what) {
-                Ok(line) => return Ok(line),
+                Ok(mut line) => {
+                    line.turn = turn.take();
+                    return Ok(line);
+                }
                 Err(why) if (why.contains(TAKEN) || is_taken(&self.file)) && Instant::now() < end => {
                     std::thread::sleep(Duration::from_millis(40))
                 }
