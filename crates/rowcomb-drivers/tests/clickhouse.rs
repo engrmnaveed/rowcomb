@@ -125,6 +125,11 @@ fn with_docker_clickhouse_is_looked_at_and_nothing_else() {
         "system shutdown",
         "system drop dns cache",
         "kill query where 1",
+        "kill query where query_id = 'x' sync",
+        "kill mutation where 1",
+        "/* x */ kill query where 1",
+        "check table trees",
+        "use system",
         "rename table trees to gone",
         "exchange tables trees and odd",
         "attach table x",
@@ -206,7 +211,8 @@ fn with_docker_clickhouse_is_only_reached_with_encryption_elsewhere() {
     let set_up = "cd /etc/clickhouse-server && openssl req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.crt -days 30 -subj /CN=ch.orchard.example -addext subjectAltName=DNS:ch.orchard.example 2>/dev/null; chmod 644 server.key; \
         printf '<clickhouse><https_port>8443</https_port><openSSL><server><certificateFile>/etc/clickhouse-server/server.crt</certificateFile><privateKeyFile>/etc/clickhouse-server/server.key</privateKeyFile><verificationMode>none</verificationMode></server></openSSL></clickhouse>' > config.d/tls.xml";
     c.run(&["sh", "-c", set_up]);
-    let _ = c.try_clickhouse("system reload config");
+    // It only listens on a new port after a start, and then Docker gives it others on this computer.
+    rowcomb_testing::docker(&["restart", &c.name]);
     let secure: u16 = rowcomb_testing::docker(&["port", &c.name, "8443"]).trim().rsplit(':').next().unwrap().parse().unwrap();
     rowcomb_testing::wait_for("encryption", || far(secure, "?secure=true", Way { safe: true, ..Way::default() }).is_ok());
     let way = Way::default();

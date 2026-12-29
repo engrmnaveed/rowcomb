@@ -199,6 +199,27 @@ impl ClickHouse {
         Ok((columns, kinds, rows))
     }
 
+    /// A request that may only read can still end the queries of others, with `kill query`. So the server first reads a question as a part of
+    /// another one, without running it. Only what reads can stand there.
+    fn only_reads(&self, question: &str) -> Result<()> {
+        let first = question.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
+        // These can't be a part of a question, and all of them only tell something.
+        if ["show", "describe", "desc", "explain", "exists"].contains(&first.as_str()) {
+            return Ok(());
+        }
+        // How a whole answer is written is no part of a question.
+        let bare = question
+            .to_lowercase()
+            .rfind("format")
+            .filter(|i| question[i + 6..].trim().chars().all(char::is_alphanumeric))
+            .map_or(question, |i| &question[..i]);
+        let ask = |q: &str| self.send(&format!("explain ast select * from (\n{q}\n)"), 1_000_000).map(drop);
+        ask(question).or_else(|e| if bare.len() < question.len() { ask(bare) } else { Err(e) }).map_err(|e| {
+            let selects = ["select", "with", "from"].contains(&first.as_str()) || question.starts_with('(');
+            if selects { e } else { "Only questions that read are answered here".into() }
+        })
+    }
+
     fn condition(t: &Table, w: &Window) -> String {
         let mut wanted: Vec<String> = w.condition().map(|c| format!("(\n{c}\n)")).into_iter().collect();
         if let Some(find) = w.find.as_ref().filter(|f| !f.is_empty()) {
@@ -242,6 +263,7 @@ impl Driver for ClickHouse {
         if question.is_empty() {
             return Err("There is no question".into());
         }
+        self.only_reads(question)?;
         let (columns, kinds, mut rows) = self.send(question, limit + 1)?;
         let more = rows.len() > limit;
         rows.truncate(limit);
@@ -252,6 +274,7 @@ impl Driver for ClickHouse {
             return Err("ClickHouse says how it would answer, and doesn't measure each step".into());
         }
         let question = question.trim().trim_end_matches(';').trim_end();
+        self.only_reads(question)?;
         let (_, _, rows) = self.send(&format!("explain json = 1, indexes = 1 {question}"), 1_000_000)?;
         plan::clickhouse(&rows.iter().filter_map(|r| r[0].clone()).collect::<Vec<_>>().join("\n"))
     }
