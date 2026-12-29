@@ -47,7 +47,7 @@ pub fn edits(v: &Value) -> Result<Vec<Edit>> {
 
 impl App {
     /// Whether the page may change this database.
-    fn may_change(&self, d: &Database) -> Result<()> {
+    pub(crate) fn may_change(&self, d: &Database) -> Result<()> {
         if d.is_production() || d.label == Some(rowcomb_reach::labels::Label::Staging) {
             let is = d.label.map_or("has no label and is treated as production".to_string(), |l| format!("is labelled {}", l.word()));
             return Err(format!("{0} {is}. Only you can change it, in your own terminal: rowcomb change {0}", d.name));

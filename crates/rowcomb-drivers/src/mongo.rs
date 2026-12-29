@@ -1080,6 +1080,9 @@ impl Driver for Mongo {
         let text = serde_json::to_string_pretty(&said).unwrap_or_default();
         Ok(plan::mongodb(&said, run, text))
     }
+    fn as_json(&self, v: &str) -> Option<String> {
+        uncell(v).ok().map(|b| text::json(&b))
+    }
     fn server(&mut self) -> Result<String> {
         let about = self.run(fields!("buildInfo" => 1)).map_err(told)?;
         Ok(format!("MongoDB {}", at(&about, "version").and_then(Bson::str).unwrap_or("")))

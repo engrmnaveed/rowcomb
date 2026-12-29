@@ -328,6 +328,10 @@ pub trait Driver: Keep + Send {
         let itself = |o: &Object| ["table", "view", "materialized view"].contains(&o.kind.as_str()) && t.is_called(&o.name);
         Ok(self.objects()?.into_iter().filter(|o| o.of.as_ref().map_or_else(|| itself(o), |of| t.is_called(of))).collect())
     }
+    /// A value as JSON, for databases whose values have more types than JSON.
+    fn as_json(&self, _v: &str) -> Option<String> {
+        None
+    }
     /// Which server this is, with its version, for people.
     fn server(&mut self) -> Result<String>;
     /// What this login may do with these tables. `None` if the server doesn't say it.
