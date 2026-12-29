@@ -1,9 +1,9 @@
 //! Settings that belong to no known tool: files of a project's own in TOML, INI, YAML or JSON, and addresses that stand in its code. They are
 //! only read where their names say that they are settings, because an address in a test or in a text for people leads nowhere.
 use crate::{
-    address::{Address, Kind},
-    project::{Project, Tool, stage_of, without_comments},
-    text::{ASKS, Node, code_value, in_code, yaml},
+    address::{Address, At, Kind},
+    project::{Project, Tool, databases_in, stage_of, without_comments},
+    text::{ASKS, Node, Vars, code_value, fill, in_code, yaml},
 };
 use std::collections::BTreeMap;
 
@@ -82,6 +82,8 @@ pub(crate) fn shape(file: &str) -> Option<Shape> {
         "toml" | "ini" | "cfg" | "conf" => Shape::Sections,
         "yaml" | "yml" => Shape::Yaml,
         "json" => Shape::Json,
+        // Looser kinds of JSON. Only what stands there as a whole address is read.
+        "hjson" | "json5" | "jsonc" => Shape::Code,
         "ts" | "js" | "mjs" | "cjs" | "mts" | "cts" | "py" | "php" | "rb" | "go" | "rs" | "java" | "kt" => Shape::Code,
         _ => return None,
     };
@@ -114,7 +116,12 @@ pub(crate) fn shape(file: &str) -> Option<Shape> {
     let small = folders.matches('/').count() == 0
         && ["app", "server", "index", "main", "__init__"].contains(&first)
         && (folders.is_empty() || ["src", "app", "server", "api", "backend"].contains(&folders));
-    let named = about.iter().any(|w| first.contains(w)) || ["db", "mongo", "mongodb", "redis", "env", "connect"].contains(&first);
+    let deep = folders.matches('/').count();
+    // Deeper down, a file with such a name belongs to a library, or is about databases in general.
+    let near = deep == 0 || deep == 1 && ["lib", "db", "server", "utils", "database"].contains(&folder.as_str());
+    let short = ["db", "mongo", "mongodb", "redis", "env", "connect"].contains(&first) && near;
+    let loose = ["hjson", "json5", "jsonc"].contains(&end) && (in_folder || folder == "docker" || usual.contains(&first));
+    let named = about.iter().any(|w| first.contains(w)) || short || loose || in_folder;
     (named || small).then_some(shape)
 }
 
@@ -153,6 +160,40 @@ fn from_json(v: &serde_json::Value) -> Node {
         Value::Null => Node::Text(String::new()),
         v => Node::Text(v.to_string()),
     }
+}
+
+/// A setting in code whose value stands there: a text, a number, or a variable with or without one behind it. What a schema says about a
+/// setting, as in `database: { type: "string" }`, is no value.
+fn plain_in(code: &str, name: &str) -> Option<String> {
+    code.match_indices(name).find_map(|(i, _)| {
+        if code[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let after = code[i + name.len()..].trim_start_matches(['"', '\'']).trim_start();
+        let value = after.strip_prefix(':').or(after.strip_prefix('='))?.trim_start();
+        let is_one = value.starts_with(['"', '\'', '`'])
+            || value.starts_with(|c: char| c.is_ascii_digit())
+            || ASKS.iter().any(|a| value.starts_with(a));
+        if is_one { in_code(&code[i..], name) } else { None }
+    })
+}
+/// Code without texts for people: comments of several lines, and those of Python.
+fn without_blocks(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((i, end)) =
+        [("/*", "*/"), ("\"\"\"", "\"\"\""), ("\'\'\'", "\'\'\'")].iter().filter_map(|(a, b)| Some((rest.find(a)?, *b))).min()
+    {
+        // `"src/*.ts"` begins nothing.
+        let line = rest[..i].rsplit('\n').next().unwrap_or("");
+        if end == "*/" && ['"', '\'', '`'].iter().any(|q| line.matches(*q).count() % 2 == 1) {
+            out += &rest[..i + 2];
+            rest = &rest[i + 2..];
+            continue;
+        }
+        out += &rest[..i];
+        rest = rest[i + 2..].split_once(end).map_or("", |r| r.1);
+    }
+    out + rest
 }
 
 /// `host=localhost user=ann dbname=orchard`, and `ann:s3cret@tcp(localhost:3306)/orchard`, as programs in Go have them.
@@ -198,6 +239,7 @@ impl Project {
         let stem = file.rsplit('/').next().unwrap_or(file);
         let stage = stem.split('.').rev().skip(1).chain([stem]).find_map(stage_of).map(String::from);
         let tool = Tool { tool: "settings", file: file.into(), stage, ..Tool::default() };
+        let dir = file.rsplit_once('/').map_or("", |f| f.0);
 
         // Whole addresses, whatever they are called.
         let mut whole = vec![];
@@ -205,7 +247,7 @@ impl Project {
             let value = asked(value);
             let is_one = SCHEMES.iter().any(|s| value.contains(s)) || value.starts_with("jdbc:");
             if is_one && !is_for_people(value.split(":-").last().unwrap_or("").trim_end_matches('}')) {
-                self.tool(Tool { url: Some(value), ..tool.clone() }, path);
+                self.clear(Tool { url: Some(value), ..tool.clone() }, path);
                 whole.push(path.rsplit_once('.').map_or("", |p| p.0).to_string());
             } else if ["dsn", "connection", "connectionstring", "datasourcename"].iter().any(|e| plain(path).ends_with(e))
                 && let Some(a) = without_scheme(&value)
@@ -235,7 +277,7 @@ impl Project {
                 let at = of(&["path", "file", "filename", "storage", "dbpath", "database", "dbname", "name"])
                     .filter(|f| !f.contains(":memory:"));
                 if let Some(database) = at.filter(|_| named || path.is_empty()) {
-                    self.tool(Tool { kind, database: Some(database), ..tool.clone() }, path);
+                    self.clear(Tool { kind, database: Some(database), ..tool.clone() }, path);
                 }
                 continue;
             }
@@ -253,14 +295,38 @@ impl Project {
             let kind = kind.or_else(by_port).unwrap_or(Kind::Unknown);
             let user = of(&["user", "username", "dbuser"]);
             let password = of(&["password", "passwd", "pass", "dbpassword"]);
-            self.tool(Tool { kind: Some(kind), host: Some(host), port, database, user, password, ..tool.clone() }, path);
+            self.clear(Tool { kind: Some(kind), host: Some(host), port, database, user, password, ..tool.clone() }, path);
+        }
+        // Names that say all of it, one beside the other: `db_host`, `redis_port`.
+        for path in groups.keys().filter(|p| !whole.contains(p)) {
+            let own = all.iter().filter(|(p, _)| p.rsplit_once('.').map_or("", |p| p.0) == path.as_str());
+            let known = |n: &str| self.variable(dir, n, tool.stage.as_deref());
+            let vars: Vars = own
+                .map(|(p, v)| (upper(p.rsplit('.').next().unwrap_or(p)), fill(&asked(v), &known)))
+                .filter(|(_, v)| !v.contains('$'))
+                .collect();
+            // `host` alone was looked at above, together with its section.
+            let says = |n: &str, a: &Address| !["HOST", "HOSTNAME", "SERVER"].contains(&n) && !matches!(a.at, At::Unclear(_));
+            let found: Vec<_> = databases_in(&vars).into_iter().filter(|(n, a)| says(n, a)).collect();
+            for (name, a) in found {
+                self.add(a, file.into(), &name.to_lowercase(), tool.stage.as_deref().and_then(stage_of));
+            }
+        }
+    }
+    /// The same as `tool`, but only if it leads somewhere. What is filled in by a program of the project's own says nothing.
+    fn clear(&mut self, tool: Tool, name: &str) {
+        let dir = tool.file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+        let leads = tool.address(&|n| self.variable(&dir, n, tool.stage.as_deref()));
+        let open = |a: &Address| matches!(a.at, At::Unclear(_)) || a.shown().contains(['$', '{', '%']);
+        if leads.is_some_and(|a| !open(&a)) {
+            self.tool(tool, name);
         }
     }
 
     /// Addresses in code that sets up a database. A variable that the code asks for first counts more than the address behind it.
     fn own_code(&mut self, file: &str, text: &str) {
-        let marks = if file.ends_with(".py") || file.ends_with(".rb") { "#" } else { "//" };
-        let text = &without_comments(text, marks);
+        let marks = if [".py", ".rb", ".hjson"].iter().any(|e| file.ends_with(e)) { "#" } else { "//" };
+        let text = &without_comments(&without_blocks(text), marks);
         let tool = Tool { tool: "settings", file: file.into(), ..Tool::default() };
         let mut found = false;
         let mut starts: Vec<usize> = SCHEMES.iter().flat_map(|s| text.match_indices(s).map(|(i, _)| i)).collect();
@@ -269,6 +335,10 @@ impl Project {
         for i in starts {
             let Some(quote) = text[..i].chars().next_back().filter(|c| ['"', '\'', '`'].contains(c)) else { continue };
             let Some(literal) = text[i..].split(quote).next().filter(|l| !is_for_people(l)) else { continue };
+            // An address that a program puts together, in Python or in Go.
+            if quote != '`' && literal.contains(['{', '%']) && !literal.contains("%2") && !literal.contains("%4") {
+                continue;
+            }
             let mut from = i.saturating_sub(160);
             while !text.is_char_boundary(from) {
                 from += 1;
@@ -301,7 +371,7 @@ impl Project {
             // What only the running program knows, such as `${host}`.
             let known = |u: &String| u.contains("://") && !u.split("${").skip(1).any(|v| v.starts_with(|c: char| !c.is_ascii_uppercase()));
             if let Some(url) = url.filter(known) {
-                self.tool(Tool { url: Some(url), ..tool.clone() }, "address");
+                self.clear(Tool { url: Some(url), ..tool.clone() }, "address");
                 found = true;
             }
         }
@@ -317,18 +387,18 @@ impl Project {
             }
         }
         // `{ type: "postgres", host: "localhost", database: "orchard" }`
-        let kind = ["type", "dialect", "client", "driver"].iter().find_map(|n| Kind::from_word(&in_code(text, n)?));
+        let kind = ["type", "dialect", "client", "driver"].iter().find_map(|n| Kind::from_word(&plain_in(text, n)?));
         let small =
             file.rsplit('/').next().is_some_and(|n| ["app.", "server.", "index.", "main.", "__init__."].iter().any(|s| n.starts_with(s)));
         if let Some(kind) = kind.filter(|_| !found && !small) {
-            let of = |names: &[&str]| names.iter().find_map(|n| in_code(text, n)).filter(|v| !v.is_empty());
+            let of = |names: &[&str]| names.iter().find_map(|n| plain_in(text, n)).filter(|v| !v.is_empty());
             let given = text.split_once("new Sequelize(").and_then(|(_, t)| code_value(t.split(',').next()?));
             let database = if kind == Kind::Sqlite { of(&["database", "storage", "filename"]) } else { of(&["database"]).or(given) };
             let host = of(&["host"]).filter(|_| kind != Kind::Sqlite);
             if database.as_ref().is_some_and(|d| !d.contains(":memory:")) {
                 let (user, password) = (of(&["username", "user"]), of(&["password"]));
                 let host = host.or((kind != Kind::Sqlite).then(|| "localhost".into()));
-                self.tool(Tool { kind: Some(kind), host, port: of(&["port"]), database, user, password, ..tool }, "database");
+                self.clear(Tool { kind: Some(kind), host, port: of(&["port"]), database, user, password, ..tool }, "database");
             }
         }
     }

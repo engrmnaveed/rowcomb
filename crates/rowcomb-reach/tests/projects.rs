@@ -252,7 +252,33 @@ fn settings_of_no_tool_in_particular() {
             "const url = process.env.MONGO_URL ?? 'mongodb://localhost:27017/orchard';\nmongoose.connect(url);\n",
             &[("orchard", "mongodb://localhost:27017/orchard", "local")],
         ),
+        ("config/global_settings.yml", "db_host: localhost\ndb_name: orchard\ndb_port: 5432\nsmtp_host: mail.example\n", local),
+        ("config/global.yml", "redis_host: localhost\nredis_port: 6379\n", &[("redis", "redis://localhost:6379", "local")]),
+        (
+            ".env",
+            "EXAMPLES_DB=orchard\nEXAMPLES_HOST=localhost\nEXAMPLES_USER=ann\nEXAMPLES_PORT=5432\nMAIL_HOST=mail.example\nMAIL_USER=ann\n",
+            local,
+        ),
+        (
+            "docker/orchard.hjson",
+            "{\n  # its database\n  database: {\n    connection: \"postgres://ann:s3cret@localhost:5432/orchard\"\n  }\n}\n",
+            local,
+        ),
+        (
+            "crates/utils/src/settings/structs.rs",
+            "/// Such as `postgresql:///x`\npub struct Settings {\n  #[default(\"postgres://ann:s3cret@localhost:5432/orchard\")]\n  connection: String,\n}\n",
+            local,
+        ),
         // None of these is where a database is.
+        ("docker/etc/templates/app.ini", "[database]\nDB_TYPE = $DB_TYPE\nHOST = $DB_HOST\nNAME = $DB_NAME\nUSER = $DB_USER\n", &[]),
+        ("src/lib/cache/deep/redis.php", "$url = 'redis://localhost:6379';\n", &[]),
+        ("src/config.php", "/**\n * Such as 'redis://localhost:6379'\n */\nreturn [];\n", &[]),
+        ("src/db.py", "\"\"\"Use 'postgresql://localhost/orchard'\"\"\"\nurl = f\"redis://{HOST}:{PORT}/0\"\n", &[]),
+        (
+            "src/config/schema/database.ts",
+            "export const schema = { client: { type: 'string', enum: ['sqlite3', 'mysql2'] }, connection: { filename: { type: 'string' }, host: { type: 'string' }, database: { type: 'string' } } };\n",
+            &[],
+        ),
         (
             "src/config.ts",
             "throw new Error('Set it to postgres://user:password@host:5432/database');\nconst built = `postgres://${user}@${host}/x`;\n",

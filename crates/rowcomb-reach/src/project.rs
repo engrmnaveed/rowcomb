@@ -910,8 +910,12 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
         let about = front.trim_end_matches('_').to_ascii_uppercase();
         let said = of(&["CONNECTION", "DRIVER", "DIALECT", "ENGINE", "TYPE", "CLIENT", "ADAPTER"]).and_then(Kind::from_word);
         let port = of(&["PORT"]);
-        let is_database =
-            said.is_some() || Kind::from_word(&about).is_some() || about.split('_').any(|w| ["DB", "DATABASE", "SQL", "PG"].contains(&w));
+        // `EXAMPLES_HOST` beside `EXAMPLES_DB` and `EXAMPLES_USER`
+        let around = of(&["DB", "DATABASE", "DBNAME", "DB_NAME"]).is_some() && of(&["USERNAME", "USER"]).is_some();
+        let is_database = around
+            || said.is_some()
+            || Kind::from_word(&about).is_some()
+            || about.split('_').any(|w| ["DB", "DATABASE", "SQL", "PG"].contains(&w));
         // Settings for a server that aren't used, because the same settings choose a file.
         let unused = lite.as_ref().is_some_and(|l| l.starts_with(front));
         // `DB_SSL_VERIFY_SERVER` is no server.
