@@ -1,4 +1,5 @@
 // The window at the left: databases, changes or the record.
+import { openAddons } from "./addon";
 import type { Db } from "./api";
 import { Icon, kindOfColumn, kindOfTable } from "./icons";
 import { tableOf } from "./edit";
@@ -27,6 +28,7 @@ export function itemMenu(i: Item | undefined): Entry[] {
 const again = (name: string) => { delete state.tables[name]; draw(); void loadTables(name); };
 export function openItem(i: Item | undefined): Promise<void> | void {
   if (!i) return;
+  if (i.kind === "db" && i.db && state.start?.databases.some((d) => d.name === i.db && d.addon)) return openAddons(i.db);
   if (i.kind === "db" && i.db) {
     if (state.open.has(i.db)) state.open.delete(i.db);
     else { state.open.add(i.db); if (!Array.isArray(state.tables[i.db])) { delete state.tables[i.db]; void loadTables(i.db); } }
@@ -54,7 +56,7 @@ const short_ = (n: number) => (n < 1000 ? String(n) : n < 1e6 ? `${(n / 1e3).toF
 
 export const Label = ({ d }: { d: Db }) =>
   d.label === "production" ? <span class="lab prod">■ production</span> : d.label === "staging" ? <span class="lab stage">staging</span> : d.label === "development" ? <span class="lab dev">development</span> : d.label ? <span class="lab">local</span> : <span class="lab none">? no label</span>;
-const short: Record<string, string> = { postgresql: "PG", mysql: "MY", sqlite: "SL", redis: "RD", mongodb: "MG", sqlserver: "MS", clickhouse: "CH", unknown: "?" };
+const short: Record<string, string> = { postgresql: "PG", mysql: "MY", sqlite: "SL", redis: "RD", mongodb: "MG", sqlserver: "MS", clickhouse: "CH", duckdb: "DU", unknown: "?" };
 
 export const Count = ({ n, c, g, words }: { n: number; c: number; g: number; words?: true | readonly [string, string, string] }) => {
   const [a, b, d] = words === true ? ["new", "changed", "gone"] : words ?? [];

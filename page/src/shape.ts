@@ -26,6 +26,7 @@ export const types: Record<string, string[]> = {
   mysql: ["varchar(255)", "int", "bigint", "decimal(10,2)", "tinyint(1)", "date", "datetime", "timestamp", "text", "json", "double", "char(36)", "longblob"],
   sqlite: ["text", "integer", "real", "numeric", "blob"],
 };
+const FIXED = "DuckDB can't change this in a table that is there. Make a new table, move the rows with a question, and remove the old one";
 const OLD = "SQLite can't change this in a table that is there. Make a new table, move the rows with a question, and remove the old one";
 
 /** The definition of a column as MySQL has it, because a change there has to say all of it again. */
@@ -71,7 +72,7 @@ export function statement(kind: string, t: Table | null, all: Part[], w: Wish, q
       default: return { why: "Documents have no fixed fields, so there is nothing to change here. Change the documents themselves" };
     }
   }
-  const lite = kind === "sqlite", my = kind === "mysql", column = (c: NewColumn) => `${q(c.name)} ${c.kind.trim()}${c.nullable || c.key ? "" : " not null"}${c.fallback.trim() ? ` default ${c.fallback.trim()}` : ""}`;
+  const lite = kind === "sqlite", my = kind === "mysql", duck = kind === "duckdb", column = (c: NewColumn) => `${q(c.name)} ${c.kind.trim()}${c.nullable || c.key ? "" : " not null"}${c.fallback.trim() ? ` default ${c.fallback.trim()}` : ""}`;
   const own = t?.name.split(".").pop() ?? "", schema = t && t.name.includes(".") ? `${full(t.name).slice(0, -q(own).length)}` : "";
   /** MySQL wants everything about a column again. */
   const again = (name: string, change: (d: string) => string): Said => {
@@ -87,7 +88,7 @@ export function statement(kind: string, t: Table | null, all: Part[], w: Wish, q
     }
     case "rename table": return text(`${alter} rename to ${q(w.to)}`);
     case "remove table": return text(`drop ${t!.kind === "view" || t!.kind === "materialized view" ? t!.kind : "table"} ${on}`);
-    case "new column": return lite && !w.column.nullable && !w.column.fallback.trim() ? { why: "The rows that are there need a value, so a column that is never empty needs a default" } : text(`${alter} add column ${column(w.column)}`);
+    case "new column": return lite && !w.column.nullable && !w.column.fallback.trim() ? { why: "The rows that are there need a value, so a column that is never empty needs a default" } : duck && !w.column.nullable ? { why: "DuckDB adds a column that may be empty first. Add it that way, and change it after that" } : text(`${alter} add column ${column(w.column)}`);
     case "rename column": return text(`${alter} rename column ${q(w.column)} to ${q(w.to)}`);
     case "type": return lite ? { why: OLD } : my ? again(w.column, (d) => {
       const was = typeOf(d), letters = /char|text|enum|set/i, order = / (CHARACTER SET|COLLATE) .*$/i;
@@ -104,9 +105,9 @@ export function statement(kind: string, t: Table | null, all: Part[], w: Wish, q
     case "remove column": return text(`${alter} drop column ${q(w.column)}`);
     case "new index": return text(`create ${w.unique ? "unique " : ""}index ${q(w.name || `${own}_${w.columns.join("_")}_idx`)} on ${on} (${w.columns.map(q).join(", ")})`);
     case "remove index": return text(my ? `${alter} drop index ${q(w.name)}` : `drop index ${schema}${q(w.name)}`);
-    case "new link": return lite ? { why: OLD } : text(`${alter} add foreign key (${q(w.column)}) references ${full(w.to)} (${q(w.toColumn)})${w.gone ? ` on delete ${w.gone}` : ""}`);
-    case "remove link": return lite ? { why: OLD } : text(`${alter} drop ${my ? "foreign key" : "constraint"} ${q(w.name)}`);
-    case "remove rule": return lite ? { why: OLD } : text(`${alter} drop constraint ${q(w.name)}`);
+    case "new link": return lite || duck ? { why: duck ? FIXED : OLD } : text(`${alter} add foreign key (${q(w.column)}) references ${full(w.to)} (${q(w.toColumn)})${w.gone ? ` on delete ${w.gone}` : ""}`);
+    case "remove link": return lite || duck ? { why: duck ? FIXED : OLD } : text(`${alter} drop ${my ? "foreign key" : "constraint"} ${q(w.name)}`);
+    case "remove rule": return lite || duck ? { why: duck ? FIXED : OLD } : text(`${alter} drop constraint ${q(w.name)}`);
     case "remove trigger": return text(`drop trigger ${q(w.name)}${kind === "postgresql" ? ` on ${on}` : ""}`);
   }
 }

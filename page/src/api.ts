@@ -4,7 +4,7 @@ export type Value = string | null;
 export interface Point { id: string; taken: number; name: string | null; why: string; kind: "start" | "command" | "back"; tables: number; rows: number }
 export interface Db {
   name: string; kind: string; address: string; label: string | null; treated_as_production: boolean; why: string; hint: string | null;
-  found: { file: string; name: string }[]; added: boolean; remembers: boolean; checkpoints: Point[]; space: number;
+  found: { file: string; name: string }[]; added: boolean; /** The add-on that it needs and that isn't here. */ addon?: string | null; remembers: boolean; checkpoints: Point[]; space: number;
 }
 export interface Column { name: string; kind: string; nullable: boolean; default: string | null; generated: boolean }
 export interface Table {

@@ -41,7 +41,8 @@ export type Tab =
       /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: string }
   | { kind: "overview"; db: string; other?: string }
   | { kind: "question"; db: string; number: number; name?: string; text: string; /** What is selected in it. */ cursor: [number, number]; /** What the answer below is the answer to. */ asked: string; answer: GridState | null; /** How it runs, if that is what is shown. */ plan?: Plan | null; milliseconds: number; more: boolean; why: string; busy: boolean }
-  | { kind: "event"; entry: Entry };
+  | { kind: "event"; entry: Entry }
+  | { kind: "addon"; /** Which database needs it. Empty if somebody only looks. */ db: string };
 export type Window3 = "databases" | "changes" | "record";
 /** What will be written to one row, for the look before it. */
 export interface Written { row: string; remove?: boolean; /** It is gone, and is put back. */ back?: boolean; cells: { column: string; was?: Value; now: Value }[] }

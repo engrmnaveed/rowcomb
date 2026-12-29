@@ -45,7 +45,7 @@ struct All {
 }
 
 /// Only a person in their own terminal, because the next command goes where this says.
-fn only_a_person(command: &str) -> String {
+pub(crate) fn only_a_person(command: &str) -> String {
     format!("Only a person can do this, in their own terminal: {command}")
 }
 

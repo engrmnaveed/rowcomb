@@ -22,7 +22,7 @@ Step 2 goes before step 1. Everything about the memory rests on numbers that nob
 | **MongoDB,** from step 8 | Documents beside tables | Done, [earlier than planned](decisions.md#14-mongodb-is-built-in-and-comes-before-the-first-release) |
 | **The basics, finished** | What people miss in the first minutes | Done |
 | **Step 7** | See how a question runs, and names that know the structure | Done |
-| **Step 8** | ClickHouse, DuckDB and SQL Server | In work |
+| **Step 8** | ClickHouse, DuckDB and SQL Server | Done, except for SQL Server |
 | **Step 9** | Bring data in, change structure by forms, compare two databases | Done |
 | **0.3.0** | All of this goes out together | After step 9 |
 
@@ -134,7 +134,7 @@ Found by holding the product against its own plan on December 29, 2026.
 | Piece | Proof |
 |---|---|
 | **8.3** (done) ClickHouse: look, ask, save | The server itself refuses to write, and every published way past that fails |
-| **8.4** DuckDB, as a part that is fetched when it is first needed | Its size is shown first, its checksum is part of Rowcomb, and nothing is fetched without a yes. The same tests as for SQLite |
+| **8.4** (done) DuckDB, as an add-on that is fetched when it is first needed | Its size is shown first, its checksum is part of Rowcomb, and nothing is fetched without a yes. The same tests as for SQLite |
 | **8.5** SQL Server | The same tests as for the others. If the server can't keep a question from writing, Rowcomb says so and offers no questions to agents |
 
 **We rethink if** a family needs a core of its own. Then it is only looked at, and Rowcomb says that it remembers nothing there.

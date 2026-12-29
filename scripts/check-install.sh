@@ -58,12 +58,13 @@ for shell in zsh bash fish sh; do
         found=$(env -i HOME="$home" PATH=/usr/bin:/bin TERM=dumb "$(command -v "$shell")" "$start" 'command -v rowcomb' 2>/dev/null || :)
         [ "$found" = "$home/.local/bin/rowcomb" ] || bad "$shell: a new terminal finds it, but got '$found'"
     fi
-    mkdir -p "$home/.local/state/rowcomb/checkpoints" "$home/.config/rowcomb"
+    mkdir -p "$home/.local/state/rowcomb/checkpoints" "$home/.local/state/rowcomb/addons/duckdb-2.0.1" "$home/.config/rowcomb"
     echo x >"$home/.local/state/rowcomb/checkpoints/one"
     echo x >"$home/.config/rowcomb/labels.json"
     echo x >"$home/.config/rowcomb/asked.json"
     out=$(run "/bin/$shell" --uninstall) || bad "$shell: uninstall"
     [ -f "$home/.local/state/rowcomb/checkpoints/one" ] && [ -f "$home/.config/rowcomb/labels.json" ] || bad "$shell: what the user has stays"
+    [ ! -e "$home/.local/state/rowcomb/addons" ] || bad "$shell: add-ons go with it"
     [ ! -e "$home/.config/rowcomb/asked.json" ] || bad "$shell: whoever installs it again is asked again"
     case "$out" in *"copies of your data"*"labels and connections"*) ;; *) bad "$shell: it says what is still there" ;; esac
     [ ! -e "$home/.local/bin/rowcomb" ] && [ ! -L "$home/.local/bin/rwc" ] || bad "$shell: the program is gone"

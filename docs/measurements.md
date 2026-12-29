@@ -95,6 +95,21 @@ The page's server took 7 MB of memory before and 9 MB afterwards. What the brows
 | Seeing that nothing changed | 0.02 s |
 | Finding a few changed rows | 1.0 to 1.4 s |
 
+## DuckDB with a million rows
+
+*December 30, 2026, on the same Mac, with DuckDB 2.0.1. A file of 31 MB with one table of a million rows and six columns. The whole command, three times*
+
+| What | Time |
+|---|---|
+| The first rows, and rows from the middle | 0.08 s |
+| A question over all rows | 0.04 s |
+| A checkpoint | 0.7 s |
+| Seeing that nothing changed | 0.04 s |
+| Finding 15 changed rows | 1.8 to 1.9 s |
+| All rows to a CSV file | 0.9 s |
+
+The very first command after DuckDB was fetched took 0.9 seconds, because macOS looks at a new program once.
+
 ## MongoDB with a million documents
 
 *December 27, 2026, on the same Mac. MongoDB 8.0 alone, in Docker with 1 GB of memory. A collection of a million small documents, 123 MB. The whole command, taken once or twice*

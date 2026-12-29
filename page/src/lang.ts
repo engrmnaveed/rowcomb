@@ -33,7 +33,7 @@ const RESERVED = new Set(`abort absent accessible account action add after all a
   join json_table key keys kill lag last last_value lateral lead leading leave left like limit linear lines load localtime localtimestamp lock long longblob longtext loop low_priority manual master_bind master_demote_to_replica master_demote_to_slave master_heartbeat_period master_ssl_verify_server_cert match materialized maxvalue mediumblob mediumint mediumtext middleint minute_microsecond minute_second mod modifies natural no no_write_to_binlog not nothing notnull nth_value ntile null nulls numeric
   of offset old on only optimize optimizer_costs option optionally or order others out outer outfile over overlaps page_checksum parallel parse_vcol_expr partition percent_rank period placing plan portion position pragma preceding precision primary procedure purge qualify query raise range rank read read_write reads real recursive ref_system_id references regexp reindex release rename repeat replace require resignal restrict return returning revoke right rlike rollback row row_number rows rownum
   savepoint schema schemas second_microsecond select sensitive separator session_user set show signal similar slow smallint some spatial specific sql sql_after_gtids sql_before_gtids sql_big_result sql_calc_found_rows sql_small_result sqlexception sqlstate sqlwarning ssl starting stats_auto_recalc stats_persistent stats_sample_pages stored straight_join symmetric system system_user table tablesample temp temporary terminated then ties tinyblob tinyint tinytext to trailing transaction trigger true
-  unbounded undo union unique unlock unsigned update usage use user using utc_date utc_time utc_timestamp vacuum values varbinary varchar varcharacter variadic varying verbose view virtual when where while window with within without write xor year_month zerofill`.split(/\s+/));
+  unbounded undo union unique unlock unsigned update usage use user using utc_date utc_time utc_timestamp vacuum values varbinary varchar varcharacter variadic varying verbose view virtual when where while window with within without write xor year_month zerofill anti asof at lambda pivot pivot_longer pivot_wider positional semi summarize unpack unpivot`.split(/\s+/));
 const single = (v: string) => `'${v.replace(/'/g, "''")}'`;
 
 function sql(kind: string, l: { quote: string; value: Language["value"]; is?(name: string, v: string, kind: string, value: string): string | undefined }): Language {
@@ -158,7 +158,13 @@ const clickhouse = sql("clickhouse", {
   // What isn't plain, such as a list or a map, is compared as it is shown.
   is: (name, v, kind, value) => (/^(Nullable\()?(Array|Map|Tuple|Nested|JSON|Object|Variant|Dynamic|Point|Ring|Polygon|MultiPolygon|Float)/.test(kind) ? `toString(${name}) = ${/^(Nullable\()?Float/.test(kind) ? `'${v}'` : value}` : undefined),
 });
-export const languages: Record<string, Language> = { postgresql: postgres, sqlite, mysql, mongodb: mongo, redis, clickhouse };
+const duckdb = sql("duckdb", {
+  quote: '"',
+  // A text in quotes becomes whatever the column holds, also a list or a date. Only a number is written as one, and not where the column is less
+  // exact than a number in a question.
+  value: (v, kind) => (/^(U?(TINY|SMALL|BIG|HUGE)?INT|INTEGER|UINTEGER|DECIMAL|DOUBLE)/i.test(kind) && !kind.endsWith("[]") && NUMBER.test(v) ? v : single(v)),
+});
+export const languages: Record<string, Language> = { duckdb, postgresql: postgres, sqlite, mysql, mongodb: mongo, redis, clickhouse };
 export const languageOf = (name: string): Language => languages[db(name)?.kind ?? ""] ?? postgres;
 
 /** A table as it stands in a statement, with its schema if the page shows one. */

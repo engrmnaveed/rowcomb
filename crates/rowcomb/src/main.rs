@@ -16,7 +16,8 @@ use std::{
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
 
-This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey, and looks into ClickHouse.
+This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey,
+with DuckDB through an add-on, and looks into ClickHouse.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
 Usage: rowcomb [command]
@@ -53,6 +54,7 @@ Only for you, in your own terminal:
 
   connect <name> <address>        Add a database by hand. --ssh <server> goes through your own ssh
   disconnect <database>           Remove one that you added
+  addon [add|remove <name>]       DuckDB's own program, for its files. It is only fetched after you said yes
   trust <database>                Accept a certificate that this computer doesn't know, after a look at it
   label <database> <label>        Say what a database is: development, staging, production or none
   change <database> [statement]   Change data, after a look at how many rows it is about
@@ -94,6 +96,12 @@ impl Person for Terminal {
     fn is_there(&self) -> bool {
         std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
     }
+}
+
+/// How much has come of what is being fetched, on a line that is written again and again.
+fn progress(now: u64, of: u64) {
+    let mb = |n: u64| n as f64 / 1e6;
+    eprint!("\r{:.0} of {:.0} MB{}", mb(now), mb(of), if now >= of { "\n" } else { "" });
 }
 
 /// The words of a command, with the options taken out.
@@ -369,6 +377,13 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
             };
             app().and_then(|x| x.connect(n, a, w.get("--ssh"), &mut Terminal))
         }
+        "addon" => match rest {
+            [] => app().map(|a| a.list_addons()),
+            ["add", n] => app().and_then(|a| a.add_addon(n, None, &mut Terminal, &mut progress)),
+            ["add", n, file] => app().and_then(|a| a.add_addon(n, Some(file.as_ref()), &mut Terminal, &mut progress)),
+            ["remove", n] => app().and_then(|a| a.remove_addon(n, &mut Terminal)),
+            _ => return Err("Say what to do with it: rowcomb addon add duckdb, or rowcomb addon remove duckdb".into()),
+        },
         "disconnect" => match rest {
             [d] => app().and_then(|a| a.disconnect(d, &mut Terminal)),
             _ => return Err("Say which database: rowcomb disconnect <database>".into()),

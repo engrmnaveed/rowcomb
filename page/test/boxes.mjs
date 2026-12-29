@@ -1,12 +1,21 @@
 // Servers in containers for the tests of the page, and Rowcomb's own server beside them. Everything goes when a test ends, also if it is stopped.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const docker = (...a) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 export const into = (box, command, input) => execFileSync("docker", ["exec", "-i", box, ...command], { encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+
+/** DuckDB's own program, as scripts/duckdb.sh has fetched it, and a home of Rowcomb in which it is an add-on already. */
+const cache = resolve(import.meta.dirname, "../../target/duckdb");
+export const duck = (file, sql) => execFileSync(join(cache, "duckdb"), ["-no-init", "-batch", "-no-agent", "-bail", "-list", "-noheader", file], { input: sql, encoding: "utf8", env: { ...process.env, TZ: "UTC" } }).trim();
+export function withDuckdb(home) {
+  const to = join(home, "state", "addons", `duckdb-${readFileSync(join(cache, "version"), "utf8").split(" ")[0]}`);
+  mkdirSync(to, { recursive: true });
+  copyFileSync(join(cache, "duckdb"), join(to, "duckdb"));
+}
 
 export function boxes(test) {
   const dir = mkdtempSync(join(tmpdir(), `rowcomb-${test}-`)), all = [], servers = [];

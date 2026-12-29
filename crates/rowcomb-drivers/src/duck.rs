@@ -12,9 +12,10 @@ use crate::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     fs,
     hash::{BuildHasher as _, Hasher as _},
-    io::{BufRead as _, BufReader, Read as _, Write as _},
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
@@ -60,6 +61,7 @@ fn asked(question: &str) -> String {
 struct Line {
     child: Child,
     input: Option<ChildStdin>,
+    /// Its answer, in pieces of whole lines.
     out: Receiver<Vec<u8>>,
     errors: Option<JoinHandle<String>>,
     /// Stands behind every answer. Nobody can know it before.
@@ -67,9 +69,13 @@ struct Line {
     file: PathBuf,
 }
 #[derive(Deserialize)]
-struct One {
-    r: Vec<Option<String>>,
+struct One<'a> {
+    #[serde(borrow)]
+    r: Vec<Option<Cow<'a, str>>>,
 }
+
+/// Takes one row, whose values stand in the answer and aren't copied.
+type Values<'a> = &'a mut dyn FnMut(&[Option<Cow<str>>]) -> Result<()>;
 
 impl Line {
     fn start(program: &Path, file: &Path, writing: bool) -> Result<Line> {
@@ -94,19 +100,16 @@ impl Line {
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| format!("DuckDB's own program can't be started: {e}"))?;
         let (input, output, errors) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        // Few lines wait here, so that a long answer doesn't fill the memory.
-        let (tell, out) = sync_channel(256);
+        // Few pieces wait here, so that a long answer doesn't fill the memory. Each of them ends with the end of a line.
+        let (tell, out) = sync_channel(16);
         std::thread::spawn(move || {
-            let mut from = BufReader::with_capacity(1 << 16, output.unwrap());
-            loop {
-                let mut line = vec![];
-                if from.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
-                    return;
-                }
-                while line.last().is_some_and(|b| b"\n\r".contains(b)) {
-                    line.pop();
-                }
-                if tell.send(line).is_err() {
+            let mut from = output.unwrap();
+            let (mut piece, mut room) = (vec![], vec![0; 1 << 16]);
+            while let Ok(n @ 1..) = from.read(&mut room) {
+                piece.extend_from_slice(&room[..n]);
+                let Some(end) = piece.iter().rposition(|b| *b == b'\n') else { continue };
+                let rest = piece.split_off(end + 1);
+                if tell.send(std::mem::replace(&mut piece, rest)).is_err() {
                     return;
                 }
             }
@@ -134,16 +137,21 @@ impl Line {
         let end = Instant::now() + patience;
         self.tell(&format!("{sql}\n;\n.print {}", self.mark))?;
         loop {
-            match self.out.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(line) if line == self.mark.as_bytes() => return Ok(()),
-                // It ends some answers with an empty one, which is no row.
-                Ok(line) if line.is_empty() => {}
-                Ok(line) => take(&line).inspect_err(|_| self.stop())?,
+            let piece = match self.out.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(piece) => piece,
                 Err(RecvTimeoutError::Timeout) => {
                     self.stop();
                     return Err("It took too long and was stopped".into());
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(self.why()),
+            };
+            for line in piece.split(|b| *b == b'\n') {
+                match line.strip_suffix(b"\r").unwrap_or(line) {
+                    line if line == self.mark.as_bytes() => return Ok(()),
+                    // It ends some answers with an empty one, which is no row.
+                    [] => {}
+                    line => take(line).inspect_err(|_| self.stop())?,
+                }
             }
         }
     }
@@ -161,9 +169,13 @@ impl Line {
     }
     /// Rows whose only column is a list of texts.
     fn rows(&mut self, sql: &str, patience: Duration, take: &mut dyn FnMut(Vec<Option<String>>) -> Result<()>) -> Result<()> {
+        self.values(sql, patience, &mut |r| take(r.iter().map(|v| v.as_ref().map(|v| v.to_string())).collect()))
+    }
+    /// The same without a copy of each value, for whole tables.
+    fn values(&mut self, sql: &str, patience: Duration, take: Values) -> Result<()> {
         self.each(sql, patience, &mut |line| {
             let one: One = serde_json::from_slice(line).map_err(|e| format!("DuckDB's answer can't be read: {e}"))?;
-            take(one.r)
+            take(&one.r)
         })
     }
     /// Why it has ended, in its own words or in better ones.
@@ -195,6 +207,7 @@ impl Drop for Line {
     }
 }
 
+const TAKEN: &str = "and DuckDB lets nobody else in meanwhile";
 fn said(all: &str, file: &str) -> String {
     // Only what went wrong, without colours and without the picture of the place, because that shows more than what was asked.
     let mut plain = String::new();
@@ -212,7 +225,7 @@ fn said(all: &str, file: &str) -> String {
     if has("Could not set lock on file") {
         let who = first.split_once("Conflicting lock is held in ").and_then(|(_, w)| w.split_once(" by user")).map(|w| w.0);
         let who = who.map_or("Another program".into(), |w| w.rsplit(['/', '\\']).next().unwrap_or(w).to_string());
-        return format!("{who} has {file} open, and DuckDB lets nobody else in meanwhile. Close it there, and try again");
+        return format!("{who} has {file} open, {TAKEN}. Close it there, and try again");
     }
     // Some other files, such as CSV, it would take in as a view of an empty database.
     if has("is not a valid DuckDB database") || has("Cannot launch in-memory database") {
@@ -328,15 +341,27 @@ impl Duck {
         if !file.is_file() && !may_be_gone {
             return Err(format!("There is no file {}", file.display()));
         }
+        // The file says itself what it is. DuckDB's program is only started for the first question, because whoever watches a file has none, and
+        // must not keep others from writing to it.
+        if file.is_file() && rowcomb_reach::project::kind_of(file) != Some(rowcomb_reach::address::Kind::DuckDb) {
+            return Err("This file is no DuckDB database, or it is encrypted".into());
+        }
         let (program, file) = (program.to_path_buf(), file.to_path_buf());
-        let mut db =
-            Duck { program, file, look: None, write: None, made: false, known: None, still: None, patience: Duration::from_secs(30) };
-        db.now()?.run("select 1")?;
-        Ok(db)
+        Ok(Duck { program, file, look: None, write: None, made: false, known: None, still: None, patience: Duration::from_secs(30) })
     }
 
+    /// Whoever has the file open mostly has it for a moment, as another look of this very page. So this waits a little before it gives up. Nothing
+    /// was asked yet, so nothing can happen twice.
     fn start(&self, writing: bool) -> Result<Line> {
-        Line::start(&self.program, &self.file, writing)
+        let end = Instant::now() + Duration::from_secs(if writing { 8 } else { 3 });
+        loop {
+            let mut line = Line::start(&self.program, &self.file, writing)?;
+            match line.run("select 1") {
+                Ok(()) => return Ok(line),
+                Err(why) if why.contains(TAKEN) && Instant::now() < end => std::thread::sleep(Duration::from_millis(40)),
+                Err(why) => return Err(why),
+            }
+        }
     }
     /// For a change by hand, in one step.
     fn open_to_change(&mut self) -> Result<Line> {

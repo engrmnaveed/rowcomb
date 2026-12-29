@@ -1,4 +1,5 @@
 // What stands in each menu. Everything that has a key shows it, so that the menus teach the keys.
+import { openAddons } from "./addon";
 import type { Change, Table } from "./api";
 import { canAdd, canChange, mayChange, setCell, tableOf } from "./edit";
 import { moveColumn, setWidth } from "./grid";
@@ -149,6 +150,12 @@ export function tableEntries(name: string, table: string): Entry[] {
 export function databaseMenu(name: string): Entry[] {
   const d = db(name), c = state.changes[name], changed = typeof c === "object" && (c.tables.length > 0 || c.others.length > 0);
   const open = state.focus === "left" && state.shown && state.left === "databases" && state.open.has(name);
+  if (d?.addon) return [
+    { name: "Open it with an add-on…", icon: "plus", strong: true, run: () => openAddons(name) },
+    "-",
+    { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
+    { name: "Copy its address, without the password", run: () => void copyText(d.address, "The address") },
+  ];
   // Of Redis and ClickHouse nothing is known but the rows.
   const others = (state.start?.databases ?? []).filter((o) => o.kind === d?.kind && o.name !== name && (!["redis", "clickhouse"].includes(o.kind) || (o.remembers && !!d?.remembers)));
   return [

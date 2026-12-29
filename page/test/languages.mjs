@@ -1,6 +1,6 @@
 // What the page writes for the user, asked of the databases themselves: for each value of a table with odd contents, the condition that the
 // menu writes has to find exactly that value, and the statement that is copied has to make the same row again.
-// Usage: node test/languages.mjs <rowcomb>. It needs Docker and `sqlite3`, and starts servers of its own.
+// Usage: node test/languages.mjs <rowcomb>. It needs Docker, `sqlite3` and what scripts/duckdb.sh has fetched, and starts servers of its own.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { duck, withDuckdb } from "./boxes.mjs";
 
 const rowcomb = resolve(process.argv[2] ?? "../target/release/rowcomb"), dir = mkdtempSync(join(tmpdir(), "rowcomb-languages-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), boxes = [], servers = [];
@@ -112,7 +113,7 @@ async function check(name, kind, address, { setup, run, reserved }) {
 const TEXTS = ["", " ", "Apple", "It's", 'a "b"', "back\\slash", "\\x41", "\\t5", "5", "05", "1e3", "null", "NULL", "true", "a--b", "/* c */", "; d", "%_", "two\nlines", "Äpfel 🍎", "$1", "{x}", "?"];
 const one = (v) => `'${v.replace(/'/g, "''")}'`;
 try {
-  const jobs = [
+  const every = [
     async () => {
       const [box, port] = await server("postgres", "postgres:17-alpine", 5432, [["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=orchard_dev"], ["-c", "fsync=off"]], (b) => into(b, ["psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "orchard_dev", "-c", "select 1"]));
       const psql = (sql) => into(box, ["psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "orchard_dev", "-qAtX", "-v", "ON_ERROR_STOP=1"], sql);
@@ -155,6 +156,22 @@ try {
       });
     },
     async () => {
+      const shape = `(id integer primary key, t varchar, r float, d double, n decimal(38, 10), h hugeint, b boolean, raw blob, j json, day date, seen timestamptz, moment timestamp, span interval, list varchar[], place struct(x integer, "y z" varchar), more map(varchar, integer), u uuid, how enum('ok', 'it''s bad'), bits bit, "Odd ""Name" varchar, twice integer generated always as (id * 2) virtual)`;
+      const file = () => join(dir, "DuckDB", "odd.duckdb");
+      await check("DuckDB", "duckdb", () => "duckdb:///odd.duckdb", {
+        setup: () => {
+          withDuckdb(join(dir, "DuckDB-home"));
+          duck(file(), `create table odd ${shape}; create table again ${shape};
+            insert into odd (id, t, "Odd ""Name") values ${TEXTS.map((t, i) => `(${i + 1}, ${one(t)}, ${one(t)})`).join(", ")};
+            insert into odd (id, r, d, n, h, b, raw, j, day, seen, moment, span, list, place, more, u, how, bits) values
+              (101, 0.1, 0.1, 0.10, 170141183460469231731687303715884105727, true, '\\x00\\xFF\\x5C'::blob, '{"a": [1, "it''s"]}', '2026-10-01', '2026-10-01 08:00:00.123456+02', '2026-10-01 08:00:00.123456', interval '1 day 2 hours', ['a', 'b, c', 'it''s', null, ''], {'x': 1, 'y z': 'q, }'}, map {'k=1': 2}, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'it''s bad', '0101'),
+              (102, 1e20, 1e300, 1234567890123456789012345678.123, -5, false, ''::blob, '[]', '0044-03-15 (BC)', 'infinity', '1999-12-31', interval '-1 month', [], {'x': null, 'y z': null}, map {}, null, 'ok', '1');`);
+        },
+        run: (sql) => duck(file(), sql),
+        reserved: () => duck(file(), "select keyword_name from duckdb_keywords() where keyword_category in ('reserved', 'type_function') order by 1;").split("\n").filter((w) => w !== "id"),
+      });
+    },
+    async () => {
       const [box, port] = await server("mongo", "mongo:8.0", 27017, [["--tmpfs", "/data/db"], ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]], (b) => into(b, ["mongosh", "--quiet", "--norc", "orchard_dev", "--eval", "db.runCommand({ping: 1}).ok"]));
       await check("MongoDB", "mongodb", () => `mongodb://localhost:${port}/orchard_dev`, {
         setup: () => into(box, ["mongosh", "--quiet", "--norc", "orchard_dev", "--eval", `
@@ -187,6 +204,8 @@ try {
       docker("rm", "-f", box);
     },
   ];
+  // One of them alone, for trying something out: node test/languages.mjs <rowcomb> DuckDB
+  const only = process.argv[3], jobs = only ? every.filter((j) => String(j).includes(`check("${only}"`)) : every;
   // Not all servers at once, because they share a computer with others.
   const all = [], left = [...jobs];
   await Promise.all([0, 1, 2].map(async () => { for (let j = left.shift(); j; j = left.shift()) all.push(...await Promise.allSettled([j()])); }));

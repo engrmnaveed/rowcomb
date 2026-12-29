@@ -722,6 +722,29 @@ fn a_database_that_is_a_file_can_simply_be_deleted() {
             assert_eq!(o.judge(command).touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["dev.db"], "{command}");
         }
     }
+    // DuckDB's are files as well, and `.db` can be either.
+    let duckdb = [&[7; 8], b"DUCK".as_slice(), &[0; 200]].concat();
+    fs::write(o.0.path().join("prisma/orchard.duckdb"), &duckdb).unwrap();
+    fs::write(o.0.path().join("prisma/farm.db"), &duckdb).unwrap();
+    fs::write(o.0.path().join("wipe.sql"), "drop table trees;").unwrap();
+    for (command, name) in [
+        ("rm prisma/orchard.duckdb", "orchard.duckdb"),
+        ("duckdb prisma/orchard.duckdb 'drop table trees'", "orchard.duckdb"),
+        ("duckdb prisma/orchard.duckdb -c 'DELETE FROM trees'", "orchard.duckdb"),
+        ("duckdb -s 'truncate trees' prisma/farm.db", "farm.db"),
+        ("echo 'drop table trees' | duckdb prisma/farm.db", "farm.db"),
+        ("duckdb prisma/farm.db < wipe.sql", "farm.db"),
+        ("duckdb -f wipe.sql prisma/farm.db", "farm.db"),
+    ] {
+        let v = o.judge(command);
+        assert_eq!(v.answer, Answer::Allow, "{command}: {}", v.reason);
+        assert_eq!(v.touched.iter().map(|d| (d.name.as_str(), d.address.kind.word())).collect::<Vec<_>>(), [(name, "duckdb")], "{command}");
+    }
+    for command in
+        ["duckdb prisma/farm.db 'select 1'", "duckdb -c 'create table a (b int)'", "duckdb prisma/farm.db -readonly -c 'from trees'"]
+    {
+        assert!(o.judge(command).touched.is_empty(), "{command}");
+    }
     assert_eq!(o.judge("rm other.data").touched.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["other.data"]);
     for command in [
         "rm notes.txt",

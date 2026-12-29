@@ -250,6 +250,34 @@ fn with_duckdb_changes_are_all_or_nothing() {
     assert!(!o.file().with_extension("duckdb.wal").exists());
 }
 
+/// A page looks at a file while somebody rolls back, and an application writes to it now and then. Nobody hears of the other.
+#[test]
+#[ignore = "needs DuckDB"]
+fn with_duckdb_several_at_once_wait_for_each_other() {
+    let o = Orchard::new();
+    std::thread::scope(|s| {
+        for n in 0..3 {
+            let (one, two) = (&o, &o);
+            s.spawn(move || {
+                for _ in 0..12 {
+                    let mut db = one.db();
+                    assert_eq!(db.ask("select count(*) from rows", 1).unwrap().rows[0][0].as_deref(), Some("500"));
+                    drop(db);
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            });
+            s.spawn(move || {
+                for i in 0..4 {
+                    let sql = format!("insert into notes values ('{n}', {i})");
+                    assert_eq!(two.db().run_one(&sql, Run::Write(Some(1))).unwrap(), Some(1));
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            });
+        }
+    });
+    assert_eq!(o.is("select count(*) from notes where about in ('0', '1', '2');"), "12");
+}
+
 #[test]
 #[ignore = "needs DuckDB"]
 fn with_duckdb_a_plan_has_steps() {

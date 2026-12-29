@@ -57,7 +57,7 @@ function asJson(v: Value, kind: string, of: string, s: Source): string {
   const t = unmarked(v, of, s)!;
   if (/^bool/.test(kind) && /^(t|f|true|false)$/.test(t)) return String(t.startsWith("t"));
   // In SQLite, a column without a type holds numbers and texts, and a text that looks like a number has its mark.
-  if (exact(t) && (/^((small|big|medium|tiny)?int|serial|numeric|decimal|real|double|float|number)/i.test(kind) || (of === "sqlite" && s.table !== null && !/char|clob|text/i.test(kind)))) return t;
+  if (exact(t) && (/^(u?(small|big|medium|tiny|huge)?int|serial|numeric|decimal|real|double|float|number)/i.test(kind) || (of === "sqlite" && s.table !== null && !/char|clob|text/i.test(kind)))) return t;
   if (/json/i.test(kind) && /^[{["]/.test(t) && isJson(t)) return t;
   return JSON.stringify(t);
 }

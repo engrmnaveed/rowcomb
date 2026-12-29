@@ -170,14 +170,28 @@ impl Object {
     /// Its name for people: without the table it belongs to, the schema that everybody uses, and quotes.
     pub fn short(&self) -> String {
         let own = self.name.strip_prefix(&format!("{} ", self.of.as_deref().unwrap_or(""))).unwrap_or(&self.name);
-        let own = own.trim_start_matches("public.");
-        // Two quotes inside of a name are one that belongs to it. A single one there means that these are two names.
-        let bare = ['"', '`'].iter().find_map(|q| {
-            let (inside, twice) = (own.strip_prefix(*q)?.strip_suffix(*q)?, format!("{q}{q}"));
-            (!inside.replace(&twice, "").contains(*q)).then(|| inside.replace(&twice, &q.to_string()))
-        });
-        bare.unwrap_or_else(|| own.to_string())
+        without_quotes(own.trim_start_matches("public."))
     }
+    /// The same where its table is known already, so the schema of that table goes without saying. Statements put it in front again.
+    pub fn own_name(&self) -> String {
+        let of = self.of.as_deref().unwrap_or("");
+        let own = self.name.strip_prefix(&format!("{of} ")).unwrap_or(&self.name);
+        let mut quoted = false;
+        let point = of.char_indices().find(|(_, c)| {
+            quoted ^= ['"', '`'].contains(c);
+            *c == '.' && !quoted
+        });
+        let own = point.and_then(|p| own.strip_prefix(&of[..=p.0])).unwrap_or(own);
+        without_quotes(own.trim_start_matches("public."))
+    }
+}
+fn without_quotes(own: &str) -> String {
+    // Two quotes inside of a name are one that belongs to it. A single one there means that these are two names.
+    let bare = ['"', '`'].iter().find_map(|q| {
+        let (inside, twice) = (own.strip_prefix(*q)?.strip_suffix(*q)?, format!("{q}{q}"));
+        (!inside.replace(&twice, "").contains(*q)).then(|| inside.replace(&twice, &q.to_string()))
+    });
+    bare.unwrap_or_else(|| own.to_string())
 }
 
 /// The state of something that counts up.
@@ -389,5 +403,25 @@ pub trait Driver: Keep + Send {
     /// Whether it still leads to the right server, after a rest.
     fn still_fits(&mut self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Object;
+
+    #[test]
+    fn a_name_is_said_without_what_goes_without_saying() {
+        for (name, of, short, own) in [
+            ("farm.\"by roof\"", "farm.barns", "farm.\"by roof\"", "by roof"),
+            ("\"my farm\".\"by.roof\"", "\"my farm\".\"a.b\"", "\"my farm\".\"by.roof\"", "by.roof"),
+            ("\"by \"\"roof\"", "\"a.b\"", "by \"roof", "by \"roof"),
+            ("farm.barns tall", "farm.barns", "tall", "tall"),
+            ("public.by_roof", "public.barns", "by_roof", "by_roof"),
+            ("other.by_roof", "farm.barns", "other.by_roof", "other.by_roof"),
+        ] {
+            let o = Object { kind: "index".into(), name: name.into(), of: Some(of.into()), sql: String::new() };
+            assert_eq!((o.short().as_str(), o.own_name().as_str()), (short, own), "{name}");
+        }
     }
 }

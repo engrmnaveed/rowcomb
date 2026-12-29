@@ -279,7 +279,7 @@ fn with_duckdb_single_rows_tables_and_a_file_that_is_gone() {
     // Its first answer says that it has the file.
     other.stdin.as_mut().unwrap().write_all(b"select 1;\n").unwrap();
     other.stdout.as_mut().unwrap().read_exact(&mut [0; 1]).unwrap();
-    let why = Duck::connect(&duckdb(), &o.file, true).map(drop).unwrap_err();
+    let why = Duck::connect(&duckdb(), &o.file, true).unwrap().tables().unwrap_err();
     assert!(why.contains("has orchard.duckdb open"), "{why}");
     drop(other.stdin.take());
     other.wait().unwrap();

@@ -1,12 +1,12 @@
 // The statements that the forms write to change structure, made on real servers. After each one the database is asked whether it is as meant, and
 // in the end everything is rolled back and has to be as it was.
-// Usage: node test/shapes.mjs <rowcomb>. It needs Docker and `sqlite3`, and starts servers of its own.
+// Usage: node test/shapes.mjs <rowcomb>. It needs Docker, `sqlite3` and what scripts/duckdb.sh has fetched, and starts servers of its own.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { all, boxes, docker } from "./boxes.mjs";
+import { all, boxes, docker, duck, withDuckdb } from "./boxes.mjs";
 
 const program = process.argv[2] ?? "../target/release/rowcomb", b = boxes("shapes");
 await build({ stdin: { contents: 'export { statement } from "./src/shape"; export { languages, tableName } from "./src/lang"; export { state } from "./src/state";', resolveDir: join(import.meta.dirname, "..") }, bundle: true, format: "esm", outfile: join(b.dir, "page.mjs") });
@@ -43,6 +43,34 @@ async function check(name, kind, address) {
     await make("rows", { do: "remove table" }, null);
     assert.deepEqual((await structure()).map((t) => t.name), ["helpers", "trees"]);
     await cannot("trees", { do: "remove column", column: "kind" });
+  } else if (kind === "duckdb") {
+    // It changes no table that has an index, and adds no rule to one that is there.
+    let t = await make(T, { do: "new column", column: { name: "Best before", kind: "date", nullable: true, fallback: "" } });
+    assert.ok(column(t, "Best before").nullable);
+    t = await make(T, { do: "rename column", column: "Best before", to: "until" });
+    assert.ok(column(t, "until") && !column(t, "Best before"));
+    t = await make(T, { do: "type", column: "code", kind: "bigint" }); assert.equal(column(t, "code").kind, "BIGINT");
+    await assert.rejects(make(T, { do: "type", column: "kind of", kind: "integer" }), /Could not convert/i);
+    t = await make(T, { do: "default", column: "code", fallback: "7" }); assert.match(String(column(t, "code").default), /7/);
+    t = await make(T, { do: "default", column: "code", fallback: "" }); assert.ok(!/7/.test(String(column(t, "code").default)));
+    t = await make(T, { do: "may be empty", column: "code", may: false }); assert.ok(!column(t, "code").nullable);
+    t = await make(T, { do: "may be empty", column: "code", may: true }); assert.ok(column(t, "code").nullable);
+    t = await make(T, { do: "remove column", column: "until" }); assert.ok(!column(t, "until"));
+    for (const w of [{ do: "new link", column: "row_id", to: "rows", toColumn: "id", gone: "" }, { do: "remove rule", name: "x" }, { do: "new column", column: { name: "x", kind: "text", nullable: false, fallback: "1" } }]) await cannot(T, w);
+    t = await make(T, { do: "new index", columns: ["row_id", "kind of"], unique: false, name: "" });
+    const made = `${T}_row_id_kind of_idx`; assert.ok(index(t, made), JSON.stringify(t.parts));
+    assert.ok(!index(await make(T, { do: "remove index", name: made }), made));
+    assert.match(index(await make(T, { do: "new index", columns: ["code"], unique: true, name: "one code" }), "one code").sql, /unique/i);
+    t = await make(null, { do: "new table", name: "New table", columns: [{ name: "tree", kind: "integer", key: true, nullable: false, fallback: "" }, { name: "order", kind: "text", key: true, nullable: false, fallback: "" }, { name: "note", kind: "text", nullable: true, fallback: "'new'" }] }, "New table");
+    assert.deepEqual([t.key, t.columns.map((c) => [c.name, c.nullable])], [["tree", "order"], [["tree", false], ["order", false], ["note", true]]]);
+    await make("New table", { do: "rename table", to: "older" }, "older");
+    t = await make("farm.barns", { do: "new index", columns: ["roof"], unique: false, name: "by roof" }); assert.ok(index(t, "by roof"), JSON.stringify(t.parts));
+    await make("farm.barns", { do: "remove index", name: "by roof" });
+    await make("farm.barns", { do: "rename table", to: "sheds" }, "farm.sheds");
+    await make("farm.sheds", { do: "remove table" }, null);
+    await make("tall ones", { do: "remove table" }, null);
+    await make("rows", { do: "remove table" }, null);
+    assert.ok(!(await structure()).some((t) => t.name === "rows"));
   } else {
     let t = await make(T, { do: "new column", column: { name: "Best before", kind: my ? "date" : "date", nullable: true, fallback: "" } });
     assert.ok(column(t, "Best before").nullable);
@@ -100,7 +128,7 @@ async function check(name, kind, address) {
     await make(N, { do: "rename table", to: "older" }, "older");
     if (kind === "postgresql") {
       // In another schema, everything stays there.
-      const barns = "farm.barns"; t = await make(barns, { do: "new index", columns: ["roof"], unique: false, name: "by roof" }); assert.ok(t.parts.some((p) => p.sql.includes('"by roof" ON farm.barns')));
+      const barns = "farm.barns"; t = await make(barns, { do: "new index", columns: ["roof"], unique: false, name: "by roof" }); assert.ok(index(t, "by roof")?.sql.includes('"by roof" ON farm.barns'), JSON.stringify(t.parts));
       await make(barns, { do: "remove index", name: "by roof" });
       await make(barns, { do: "rename table", to: "sheds" }, "farm.sheds");
       await make("farm.sheds", { do: "remove table" }, null);
@@ -145,6 +173,13 @@ try {
       const file = join(b.dir, "orchard.db");
       execFileSync("sqlite3", [file], { input: `${ORCHARD((n) => `"${n}"`, `id integer primary key autoincrement, row_id int not null references rows, "kind of" text not null default 'not null, null', code int, height int check (height > 0)`)} create trigger grown after update on "Tr ees" begin select 1; end;` });
       await check("SQLite", "sqlite", `sqlite:///${file}`);
+    }],
+    ["DuckDB", async () => {
+      const file = join(b.dir, "orchard.duckdb"), q = (n) => `"${n}"`;
+      withDuckdb(join(b.dir, "DuckDB-home"));
+      duck(file, `${ORCHARD(q, `id integer default nextval('numbers') primary key, row_id integer not null, "kind of" varchar not null default 'not null, null', code integer, height integer check (height > 0)`).replace(/^/, "create sequence numbers; ")}
+        create schema farm; create table farm.barns (id integer primary key, roof text); create view "tall ones" as select id from "Tr ees" where height > 9;`);
+      await check("DuckDB", "duckdb", `duckdb:///${file}`);
     }],
   ], 3, "Structure can be changed by forms, and rolled back");
 } finally { b.tidy(); }

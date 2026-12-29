@@ -24,10 +24,11 @@ Agents, scripts and people use the same commands. In a terminal the answers are 
 | `rowcomb keep <database> <checkpoint> <name>` | Gives one a name, so that it isn't cleaned away. Up to 20 can have one. Another name for one that has a name already is only for the user | Nothing: there are none |
 | `rowcomb status` | What waits for the user: changes, blocked commands, missing labels | The same |
 | `rowcomb stop` | Ends the servers of all pages, once nothing is in work any more | The same |
+| `rowcomb addon` | Add-ons, whether they are here, and how large they are | The same |
 | `rowcomb plugin add [agent]` | Adds the plugin to the coding agents on this computer, with their own command | The same |
 | `rowcomb guard "<command>"` | Whether a command may run: allow, ask or refuse, with the reason. `--event` answers the hooks of agents | |
 
-**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb bring`, `rowcomb make-like`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
+**Only for the user, in their own terminal:** `rowcomb connect`, `rowcomb disconnect`, `rowcomb addon add` and `remove`, `rowcomb trust`, `rowcomb label`, `rowcomb allow-rows`, `rowcomb change`, `rowcomb bring`, `rowcomb make-like`, `rowcomb rollback` and `rowcomb forget`. The guard also stops an agent that wants to run `rowcomb plugin remove`. Making a label stricter, and taking the right to see rows away again, is open to everyone.
 
 ### What every answer keeps to
 

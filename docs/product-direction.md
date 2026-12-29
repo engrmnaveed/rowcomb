@@ -38,8 +38,8 @@ They come by family, because most products speak one of a few languages.
 | | MongoDB | |
 | | Redis | Valkey, Garnet |
 | | ClickHouse, only to look | |
-| **Downloaded when needed** | SQL Server | |
-| | DuckDB | |
+| **An add-on, fetched when needed** | DuckDB | |
+| **Next** | SQL Server | |
 | **Later, if people ask** | Oracle, Elasticsearch, DynamoDB, Cassandra, Snowflake, BigQuery | |
 
 Speaking the same language isn't behaving the same. We name a compatible product only after we have tried it.

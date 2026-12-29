@@ -8,6 +8,7 @@ import { Icon, kindOfTable, type Name } from "./icons";
 import { actions, back, compare, find, grid, named, show, usable } from "./keys";
 import { Count, eventName, Label, Left, openItem, showDatabase, unfold } from "./left";
 import { Bring, bringIn } from "./bring";
+import { AddonTab } from "./addon";
 import { addressOf, Connect, openConnect, taken } from "./connect";
 import { keepNow, look } from "./look";
 import { menuKey, Menus, openMenuAt } from "./menu";
@@ -102,8 +103,8 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? t.other === undefined ? `${t.table}: before and now` : `${t.table}: in both` : t.kind === "overview" ? t.other === undefined ? "What changed" : `With ${t.other}` : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.table);
-const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "about" ? "database" : t.kind);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? t.other === undefined ? `${t.table}: before and now` : `${t.table}: in both` : t.kind === "overview" ? t.other === undefined ? "What changed" : `With ${t.other}` : t.kind === "structure" ? `${t.table}: structure` : t.kind === "about" ? "About it" : t.kind === "addon" ? "Add-ons" : t.table);
+const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "about" ? "database" : t.kind === "addon" ? "plus" : t.kind);
 function Tabs() {
   const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
   useLayoutEffect(() => { box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [state.tab, state.tabs.length]);
@@ -156,6 +157,7 @@ function Middle() {
       {t.kind === "structure" && <StructureTab t={t} />}
       {t.kind === "about" && <AboutTab t={t} />}
       {t.kind === "event" && <EventTab t={t} />}
+      {t.kind === "addon" && <AddonTab t={t} />}
     </section>
   );
 }

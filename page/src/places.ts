@@ -205,6 +205,7 @@ export function middleMenu(): Entry[] {
   if (t.kind === "structure") return [...tableEntries(t.db, t.table), refresh(), ...rest()];
   if (t.kind === "overview" || t.kind === "about") return [...databaseMenu(t.db), ...rest()];
   if (t.kind === "event") return [...eventMenu(t.entry), ...rest()];
+  if (t.kind === "addon") return rest();
   if (t.kind === "changes") {
     const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table, t.other)?.key.length;
     return [

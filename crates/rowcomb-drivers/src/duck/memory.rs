@@ -396,7 +396,7 @@ impl Keep for Duck {
         let key = t.key.iter().map(|k| name(k)).collect::<Vec<_>>().join(", ");
         let order = if key.is_empty() { String::new() } else { format!(" order by {key}") };
         let mut line = Vec::with_capacity(1024);
-        self.now()?.rows(&format!("select [{texts}] as r from {}{order}", called(t)), HOURS, &mut |r| {
+        self.now()?.values(&format!("select [{texts}] as r from {}{order}", called(t)), HOURS, &mut |r| {
             line.clear();
             for (i, v) in r.iter().enumerate() {
                 if i > 0 {

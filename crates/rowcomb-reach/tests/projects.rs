@@ -232,6 +232,25 @@ fn a_host_that_nobody_has_said_is_no_label() {
     assert_eq!(label(&[("config/database.yml", new)], "orchard_development"), "local");
 }
 
+/// A file says itself which kind of database it holds, whatever it is called and whatever a setting takes it for.
+#[test]
+fn files_of_duckdb_are_told_apart() {
+    let o = Orchard::new(&[
+        (".env", "DATABASE_PATH=data/farm.db\nWAREHOUSE=duckdb:///data/later.duckdb\n"),
+        ("config/config.yaml", "database:\n  type: duckdb\n  path: data/orchard.duckdb\n"),
+    ]);
+    let duckdb = [&[7; 8], b"DUCK".as_slice(), &[0; 200]].concat();
+    std::fs::create_dir_all(o.0.path().join("data")).unwrap();
+    for name in ["farm.db", "orchard.duckdb"] {
+        std::fs::write(o.0.path().join("data").join(name), &duckdb).unwrap();
+    }
+    std::fs::write(o.0.path().join("data/notes.duckdb"), "no database, only a text with this name").unwrap();
+    let r = o.look(&Ports(vec![]));
+    let mut found: Vec<_> = r.databases.iter().map(|d| (d.name.as_str(), d.address.kind.word(), d.label.is_some())).collect();
+    found.sort();
+    assert_eq!(found, [("farm.db", "duckdb", true), ("later.duckdb", "duckdb", true), ("orchard.duckdb", "duckdb", true)]);
+}
+
 /// Files that end in the middle, or that somebody has made to be slow.
 #[test]
 fn odd_files_are_read_to_their_end() {

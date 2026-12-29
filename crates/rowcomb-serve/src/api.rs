@@ -43,6 +43,7 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
                 .iter()
                 .map(|d| {
                     let mut one = describe(d);
+                    one["addon"] = json!(app.missing_addon(d));
                     one["remembers"] = json!(app.remembers(d).is_ok());
                     one["checkpoints"] = json!(app.store(d).all().iter().map(rowcomb_app::memory::about).collect::<Vec<_>>());
                     one["space"] = json!(app.store(d).space());
@@ -56,6 +57,8 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
             )
         }
         "record" => Ok(json!({"record": app.record(300)?})),
+        "addons" => Ok(app.addons()),
+        "addon" => app.addon_on_page(text(v, "name")?, text(v, "do")?, who),
         "look" => Ok(app.look()),
         "keep" => app.keep_look(&v["look"]).map(|()| json!({})),
         "structure" => app.structure(text(v, "database")?, v["table"].as_str()).map(|a| a.json),

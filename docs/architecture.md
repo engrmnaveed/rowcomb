@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 29, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, MongoDB, Redis, Valkey and ClickHouse. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 30, 2026. This describes what is built, for PostgreSQL, SQLite, DuckDB, MySQL, MariaDB, MongoDB, Redis, Valkey and ClickHouse. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -35,7 +35,12 @@ Each part becomes a crate named `rowcomb-<part>` when its first code is written,
 
 **A driver answers a small set of questions:** what is there, a window of rows after a given key, all rows sorted by key, one question that only reads, and writing rows back. Every family answers the same set, so the memory and the page don't care which database is behind it.
 
-**A downloaded part is a small program of its own,** asked through pipes. If it crashes, only one answer is lost. Its address and checksum are part of Rowcomb, so nothing in a project can change them.
+**An add-on is a program that others have made,** asked through pipes. There is one, DuckDB's own, because it is several times as large as Rowcomb and only some people need it. If it crashes, only one answer is lost.
+
+- **Nothing is fetched before a person says yes,** in a terminal or on a page that they have opened. Before that, they see how large it is, where it comes from and where it goes. An agent hears which command the user can type
+- **Its address and its checksum [are part of Rowcomb](../crates/rowcomb-app/src/addons.rs),** so nothing in a project, and nobody on the way, can bring another program in its place. Whatever has another sum is thrown away without being unpacked
+- **The computer's own `curl` or `wget` fetches it,** because they know the way through a proxy. Where that doesn't work, a package that was downloaded in another way is taken, if it has the same sum
+- **It lies in Rowcomb's own state folder.** `rowcomb addon remove duckdb` takes it away again, and so does uninstalling Rowcomb
 
 ## The rules
 
@@ -149,6 +154,14 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **A deleted file can be put back,** because the guard knows that `rm dev.db`, `git clean -fdx` and an overwritten file destroy a database
 - **What changed** is found by reading everything, unless the file is the same as before
 - **Structure is rolled back in the same single step as rows.** Not covered are full-text indexes and other virtual tables. A full-text index that belongs to a table is built again from it
+
+### DuckDB
+
+- **Its own program does the work,** started anew for each request, which takes about 20 milliseconds. Its switch `-safe` keeps it from other files, extensions, the network and the shell, and `-readonly` from writing. Both hold until the program ends, and no question can undo them. What somebody asks goes through its function `query`, which takes one question that reads. [A test](../crates/rowcomb-drivers/tests/duckdb.rs) tries the ways past that
+- **DuckDB lets only one program in when somebody writes.** So Rowcomb has the file open only while it reads or writes. If somebody else has it, Rowcomb waits a few seconds and then says who. It works the other way round as well: a program that opens the file at the very moment in which Rowcomb reads is turned away by DuckDB, and has to try again. A page that only watches a file looks at its size and time, and opens nothing
+- **Rows are remembered as text** that DuckDB turns back into the same value. That was tried with 27 types. Where it doesn't hold, as with some unions, the table isn't remembered, and Rowcomb says so
+- **Structure is rolled back in the same single step as rows.** DuckDB watches over links at every moment, so tables that hang together are made again when their rows can't go one by one. A single table to which others point can then only be rolled back together with them. Not covered are macros, and types of one's own except for lists of words
+- [Random changes](../crates/rowcomb-memory/tests/duckdb.rs) to real files come back exactly, structure included
 
 ### MySQL and MariaDB
 
@@ -270,6 +283,7 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 | A password from a project's file | Stays there |
 | A password typed into Rowcomb | The system's keychain: on macOS and Windows directly, on Linux through `secret-tool`. Where there is none, only in memory until the program ends, and `PGPASSWORD` and its like can stand in. It is kept once it has opened the database |
 | Labels, databases added by hand without their password, accepted certificates, and what the user allowed | Rowcomb's own settings folder |
+| DuckDB's own program, if you have fetched it | `addons` in Rowcomb's own state folder |
 | Checkpoints and the record | Rowcomb's own state folder, readable by the user only. They hold data as plainly as the development database does |
 | In the project | Nothing |
 

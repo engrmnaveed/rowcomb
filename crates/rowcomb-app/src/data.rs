@@ -9,6 +9,7 @@ use crate::{
 use rowcomb_drivers::{
     Driver, Object, Refused, Rows, Table, Way, Window,
     clickhouse::ClickHouse,
+    duck::Duck,
     mongo::{Candidate, Failure, Mongo},
     mysql::Mysql,
     names,
@@ -82,7 +83,7 @@ pub(crate) fn too_much(d: &Database) -> String {
 }
 
 fn part(o: &Object) -> Value {
-    json!({"kind": o.kind, "name": o.short(), "sql": o.sql})
+    json!({"kind": o.kind, "name": o.own_name(), "sql": o.sql})
 }
 
 impl App {
@@ -138,6 +139,11 @@ impl App {
         if let (Kind::Sqlite, At::File(file)) = (d.address.kind, &d.address.at) {
             // An agent may have deleted the file. With a checkpoint it can be put back.
             let db = Sqlite::connect(&way.folder.join(file), self.store(d).start().is_some())?;
+            return Ok(Line { db: Box::new(db), _tunnel: None });
+        }
+        if let (Kind::DuckDb, At::File(file)) = (d.address.kind, &d.address.at) {
+            let program = self.needs_duckdb(&d.name)?;
+            let db = Duck::connect(&program, &way.folder.join(file), self.store(d).start().is_some())?;
             return Ok(Line { db: Box::new(db), _tunnel: None });
         }
         if !OPENED.contains(&d.address.kind) {

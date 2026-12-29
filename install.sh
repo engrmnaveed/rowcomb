@@ -321,6 +321,8 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rowcomb.fish"
         ! "$ours" || did "Left $(short "$to") on your PATH" 'other programs are in it' "Left $to on your PATH, because other programs are in it"
     fi
     states=${XDG_STATE_HOME:-$HOME/.local/state}/rowcomb
+    # Programs that Rowcomb has fetched for itself. Nobody else uses them, and nothing of the user's own is in there.
+    [ ! -d "$states/addons" ] || ! rm -rf "$states/addons" || did 'Removed its add-ons' '' 'Removed its add-ons'
     settings=${XDG_CONFIG_HOME:-$HOME/.config}/rowcomb
     checkpoints='Your checkpoints, which are copies of your data, are still in'
     labels='Your labels and connections are still in'

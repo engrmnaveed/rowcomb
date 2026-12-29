@@ -197,6 +197,9 @@ function Install-Rowcomb {
                 }
             }
             if ($did -contains 'folder' -and -not $rest) { Remove-Item $To }
+            # Programs that Rowcomb has fetched for itself. Nobody else uses them, and nothing of the user's own is in there.
+            $addons = Join-Path $env:LOCALAPPDATA 'rowcomb\addons'
+            if (Test-Path $addons) { Remove-Item $addons -Recurse -Force; Write-Done 'Removed its add-ons' '' 'Removed its add-ons' }
             $kept = @()
             foreach ($k in @((Join-Path $env:LOCALAPPDATA 'rowcomb'), 'Your checkpoints, which are copies of your data, are still in'),
                 @((Join-Path $env:APPDATA 'rowcomb'), 'Your labels and connections are still in')) {

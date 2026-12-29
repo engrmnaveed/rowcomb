@@ -1519,7 +1519,7 @@ impl Walk<'_> {
         if let Some(i) = name {
             let verb = c.words.get(i + 1).map_or("", |s| s);
             let stricter = verb == "label" && c.words.get(i + 3).is_some_and(|w| w == "production");
-            if ["label", "allow-rows", "rollback", "forget", "change", "bring", "make-like", "connect", "disconnect", "trust"]
+            if ["label", "allow-rows", "rollback", "forget", "change", "bring", "make-like", "connect", "disconnect", "trust", "addon"]
                 .contains(&verb)
                 && !stricter
             {

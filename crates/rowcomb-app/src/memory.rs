@@ -48,6 +48,9 @@ impl App {
                 k => format!("Rowcomb can't remember {} yet", k.word()),
             });
         }
+        if self.missing_addon(d).is_some() {
+            self.needs_duckdb(&d.name)?;
+        }
         match d.label {
             Some(Label::Local | Label::Development) if d.is_elsewhere() && !d.copies => Err(format!(
                 "{0} is on another computer, and a checkpoint copies its rows to this one. To turn that on, the user takes the first one in their own terminal: rowcomb checkpoint {0}",
@@ -333,7 +336,13 @@ impl App {
 
     /// Before a command that destroys something. Returns what the agent should know, whatever happens.
     pub fn before_command(&self, d: &Database, command: &str) -> Option<String> {
-        self.remembers(d).ok()?;
+        let not = |why: String| {
+            format!("Rowcomb could not take a checkpoint of \"{}\" before this command, so it can't be rolled back. {why}", d.name)
+        };
+        if let Err(why) = self.remembers(d) {
+            // What Rowcomb never remembers is no news. What it would remember if its add-on were here is.
+            return self.missing_addon(d).map(|_| not(why));
+        }
         let start = Instant::now();
         // The start of the memory has to be before the first command, so that the changes can be seen from there.
         let kind = if self.store(d).start().is_some() { Kind::Command } else { Kind::Start };
@@ -367,9 +376,7 @@ impl App {
                     start.elapsed().as_secs_f64()
                 )
             }
-            Err(why) => {
-                format!("Rowcomb could not take a checkpoint of \"{}\" before this command, so it can't be rolled back. {why}", d.name)
-            }
+            Err(why) => not(why),
         })
     }
 }

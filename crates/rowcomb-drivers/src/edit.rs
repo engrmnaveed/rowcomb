@@ -95,7 +95,7 @@ pub(crate) fn only_one(text: &str) -> Result<&str, String> {
             },
             ';' => {
                 let more = rest[1..].lines().map(|l| l.split("--").next().unwrap_or("").trim()).any(|l| !l.is_empty());
-                return if more { several() } else { Ok(&text[..i]) };
+                return if more { several() } else { Ok(text[..i].trim_end()) };
             }
             c => c.len_utf8(),
         };

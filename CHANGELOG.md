@@ -18,6 +18,7 @@ And this is new:
 - **Add a database on the page,** if you opened it yourself from a terminal. Paste an address, or fill in its parts. It is tried first, and only a password that works goes into the keychain
 - **How a question runs:** the database's own plan, step by step, with the costly parts marked and a word where it reads a whole table. `Ctrl+Alt+P`, or `rowcomb plan`. With "Run it and measure", or `--run`, it is really run, and each step says how many rows it had and how long it took. For PostgreSQL, MySQL, MariaDB, MongoDB and SQLite
 - **Names that know the question:** behind `t.` stand the columns of the table that `t` means, after `join` the tables that are linked come first, and after `on` the whole link is offered
+- **DuckDB, as an add-on:** look, ask, change, bring in, remember and roll back, as with the others. DuckDB's own program does it, about 20 MB that are only fetched when you first open such a file, after you have seen what it is and said yes. `rowcomb addon` does the same in a terminal
 - **ClickHouse:** look at its tables, filter them, ask, see how a question runs, and save. Rowcomb changes and remembers nothing there
 - **Bring in CSV and JSON,** into a table that is there or a new one: drop the file on a table, or `rowcomb bring`. The file is looked at first, a checkpoint is taken, and all rows are written, or none if one doesn't fit
 - **Save a table however large it is,** also with `rowcomb save`. In a file, an empty text is `""` now, and nothing at all is NULL. So what goes out can come back as it was

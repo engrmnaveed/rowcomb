@@ -252,3 +252,5 @@ button.cell.seen { text-align: left; } .offerseen { opacity: 0; color: var(--fai
 small { font-size: 11px; } .check, .bar .link, .card .link { min-height: 24px; } .bar .link, .card .link { display: inline-flex; align-items: center; gap: 5px; } .fold { width: 20px; height: 24px; margin: 0 -2px; } .row.flow .mark .only { width: 24px; height: 23px; }
 .bar.answer { flex-wrap: nowrap; } .bar.answer .cut { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .again { animation: late 0s .5s both; } @keyframes late { from { opacity: 0; } to { opacity: 1; } }
+.addon .facts { min-width: 0; margin: 4px 0 10px; } .addon .facts td { white-space: normal; overflow-wrap: anywhere; } .addon .facts tbody tr:hover { background: none; } .addon .facts th { text-align: left; font-weight: 400; color: var(--quiet); white-space: nowrap; vertical-align: top; }
+.going { height: 6px; background: var(--ink); border: 1px solid var(--line); margin: 4px 0; } .going i { display: block; height: 100%; background: var(--honey); transition: width .3s; }

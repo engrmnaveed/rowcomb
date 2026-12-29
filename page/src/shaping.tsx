@@ -64,7 +64,7 @@ export function shapeTable(name: string, table: string): Entry | false {
 }
 export function shapeColumn(name: string, table: string, column: string): Entry | false {
   const t = tableOf(name, table), c = t?.columns.find((x) => x.name === column), kind = db(name)?.kind ?? "";
-  if (!mayChange(name) || !c || t!.kind !== "table" || !["postgresql", "mysql", "sqlite"].includes(kind)) return false;
+  if (!mayChange(name) || !c || t!.kind !== "table" || !["postgresql", "mysql", "sqlite", "duckdb"].includes(kind)) return false;
   const go = (w: Wish) => () => void shape(name, table, w), all = kind !== "sqlite";
   return { name: "Change the column", icon: "edit", items: [
     { name: "Rename it…", run: go({ do: "rename column", column, to: column }) },

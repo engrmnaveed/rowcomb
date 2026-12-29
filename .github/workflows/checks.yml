@@ -62,7 +62,8 @@ jobs:
         env:
           BROWSER: ${{ matrix.browser }}
           PLAYWRIGHT_BROWSERS_PATH: 0
-      - run: for test in mouse hands asking changing several documents menus adding bring forms compare; do node "test/$test.mjs"; done
+      - run: scripts/duckdb.sh
+      - run: for test in mouse hands asking changing several documents menus adding bring forms compare addon; do node "test/$test.mjs"; done
         working-directory: page
         env:
           BROWSER: ${{ matrix.browser }}

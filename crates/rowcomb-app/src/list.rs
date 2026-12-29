@@ -1,6 +1,6 @@
 //! `rowcomb list`: the databases that a project can reach.
 use crate::{Answer, App, Result, VERSION, columns};
-use rowcomb_reach::{Database, labels::Label};
+use rowcomb_reach::{Database, address::Kind, labels::Label};
 use serde_json::{Value, json};
 
 /// A database for programs. Every answer about a database uses these words.
@@ -34,6 +34,11 @@ impl App {
             rows.push(vec![d.name.clone(), d.label.map_or("? no label", Label::word).into(), d.address.shown(), first + &more]);
         }
         let mut text = columns(&rows);
+        if self.duckdb().is_none()
+            && let Some(d) = all.iter().find(|d| d.address.kind == Kind::DuckDb)
+        {
+            text += &format!("\n\n{} is a file of DuckDB. Rowcomb opens those with an add-on: rowcomb addon add duckdb", d.name);
+        }
         let open: Vec<_> = all.iter().filter(|d| d.label.is_none()).collect();
         if !open.is_empty() {
             text += "\n\nWithout a label, a database is treated as production:\n";
