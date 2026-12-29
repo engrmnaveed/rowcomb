@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 17. Steps 7 to 9 come before ten people have used it
+
+*December 29, 2026*
+
+**Decided:** the small gaps in the basics, the plans of questions, the families that are still missing, bringing data in, changing structure by forms, and comparing two databases are built now, and go out together as 0.3.0. This changes the end of decision 3 and of the steps, which waited for ten developers outside the project.
+
+**Why:** the owner decided it after trying the page. Whoever tries a database client and misses something basic goes back to the old one, and then can't tell us anything about the memory either.
+
+**It costs:** we choose the order without knowing what those ten people would have asked for, and there is more to keep in order from now on. What must be proven stays the same: each piece has its proof [on the roadmap](roadmap.md), and is rethought if it fails.
+
+**Think again if** a piece turns out to need much more than its proof is worth. Then it is left out of 0.3.0, and the roadmap says so.
+
 ## 16. A filter is written in the database's own language
 
 *December 27, 2026*
