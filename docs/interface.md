@@ -73,7 +73,7 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 ## The table
 
 - **The filter takes the database's own language:** `kilos > 5 and picker = 2`, `{kind: "Apple"}`, or `cache:*` for the keys of Redis. While you type, it offers columns, and values that are often in them. [It can only read](decisions.md#16-a-filter-is-written-in-the-databases-own-language), like a question. Beside it, a second field finds a text in any column
-- **The right mouse button** opens a menu on a cell, a header, a table, a database, a tab, a changed row and a checkpoint. On a value it writes the filter for you, opens the row that a link points to, or the rows that point here. Each line shows its key, and **Shift+F10** opens the same menu without a mouse
+- **The right mouse button** on a value writes the filter for you, opens the row that a link points to, or the rows that point here. On a header it is about the column, on a row number about the row, and on what is selected about all of it
 - **Columns:** drag an edge to resize, double-click it to fit, drag a header to move the column. The menu hides a column, or holds it in place while the others scroll
 - **Selecting:** drag over cells, or over the numbers at the left for whole rows. At the bottom right stand how many, their sum and their average. **Ctrl+C** copies them for a table program, and the menu as CSV, JSON, Markdown or SQL
 - **Saving** writes every row that the filter shows to a file, up to 100,000
@@ -83,6 +83,9 @@ The layout follows a JetBrains IDE, so that people who use one find every window
 
 ## Finding your way, and asking
 
+- **The right mouse button answers everywhere,** and says what can be done with the thing under the mouse. Empty room counts as well: below the rows you add one, choose columns or save them, and below the databases you look for a table. The innermost place that has something to say answers, and at last the page itself, so no spot is silent. [A test](../page/test/menus.mjs) asks each one
+- **In a field for text,** the menu cuts, copies and pastes, and has what belongs to that field. **Shift** with a right click opens the browser's own menu
+- **Each line shows its key,** and **Shift+F10** opens the same menu without a mouse. While a question like rolling back is open, a menu never gives the answer to it. That takes its button or its key
 - **One search,** **Ctrl+K** or the field at the top, finds tables, databases, questions with a name, and every action. For it, Rowcomb reads the tables of databases on this computer, and of no other that isn't open yet
 - **The tree at the left** shows how many rows a table has about, and unfolds its columns. **/** searches in it. A server that doesn't answer says why in plain words, with a button to try again
 - **The menu** at the top left holds every action that makes sense now, in groups, with its key

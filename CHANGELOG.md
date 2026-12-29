@@ -2,6 +2,13 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **The right mouse button answers everywhere on the page,** and what it shows is about the place: a column in the tree, a line of the record, a row that is gone, a value of the whole row, the question, the lines at the top and bottom, a message. Empty room has a menu as well, such as adding a row or saving below a table
+- In fields for text, that menu cuts, copies and pastes. **Shift** with a right click still opens the browser's own
+- With a menu open, a right click somewhere else opens the menu of that place. Before, it only closed the first one
+- A menu opens beside the mouse and no longer under it, where the next click could hit a line in it
+
 ## 0.2.1
 
 **Please update if you rely on the guard.** It let some commands through to production that it should have stopped.

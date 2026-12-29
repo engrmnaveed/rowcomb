@@ -5,6 +5,8 @@ import { back, usable } from "./keys";
 import { openItem } from "./left";
 import { keep, look } from "./look";
 import { keyOfAction } from "./menus";
+import { menuOn } from "./places";
+import { copyText } from "./select";
 import { current, draw, loadTables, newQuestion, openTable, state, tab, time } from "./state";
 
 export interface Found { icon: Name; name: string; detail: string; key?: string; run: () => void; /** Forgets it. */ forget?: () => void }
@@ -73,7 +75,7 @@ export function Palette() {
       <div class="seekfield"><Icon name="search" /><input ref={box} spellcheck={false} autocomplete="off" placeholder={what} aria-label={what} value={state.overlayText} onInput={(e) => { state.overlayText = e.currentTarget.value; state.overlayCursor = 0; draw(); }} /></div>
       <div role="listbox" class="actions">
         {all.map((f, i) => (
-          <div role="option" aria-selected={i === at} key={`${f.icon} ${f.name} ${f.detail}`} class={i === at ? "sel" : ""} ref={(e) => { if (e && i === at) e.scrollIntoView({ block: "nearest" }); }} onClick={() => run(f)}>
+          <div role="option" aria-selected={i === at} key={`${f.icon} ${f.name} ${f.detail}`} class={i === at ? "sel" : ""} ref={(e) => { if (e && i === at) e.scrollIntoView({ block: "nearest" }); }} onClick={() => run(f)} onContextMenu={menuOn(() => [{ name: "Take it", key: "Enter", strong: true, run: () => run(f) }, { name: "Copy its name", icon: "copy", run: () => void copyText(f.name, "The name") }, f.forget && { name: "Forget it", icon: "trash", run: () => { f.forget!(); } }, "-", { name: "Close", key: "Esc", icon: "close", run: back }])}>
             <Icon name={f.icon} /><span class="cut">{f.name}</span><small class="quiet cut">{f.detail}</small>{f.key && <kbd>{f.key}</kbd>}
             {f.forget && <button class="only" title="Forget it" aria-label={`Forget ${f.name}`} onClick={(e) => { e.stopPropagation(); f.forget!(); }}><Icon name="close" /></button>}
           </div>

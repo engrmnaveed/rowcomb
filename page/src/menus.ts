@@ -4,24 +4,25 @@ import { canAdd, canChange, mayChange, setCell, tableOf } from "./edit";
 import { moveColumn, setWidth } from "./grid";
 import { actions } from "./keys";
 import { languageOf, tableName } from "./lang";
+import { openItem, showDatabase } from "./left";
 import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
 import { apply, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
-const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 /** A key as people know it on their computer. */
 export function keyOfAction(name: string): string | undefined {
   const a = actions.find((x) => x.name === name), own = mac ? a?.also?.find((k) => k.startsWith("Cmd+")) : undefined;
   return own ? own.replace("Cmd+", "⌘") : a?.key;
 }
 /** An action as a line of a menu, if it makes sense right now. */
-function act(name: string, more: Partial<Item> = {}): Item | null {
+export function act(name: string, more: Partial<Item> = {}): Item | null {
   const a = actions.find((x) => x.name === name);
   return a && (!a.when || a.when()) ? { name, key: keyOfAction(name), run: a.run, ...more } : null;
 }
-const short = (v: string) => (v.length > 24 ? `${v.slice(0, 24)}…` : v);
+export const short = (v: string) => (v.length > 24 ? `${v.slice(0, 24)}…` : v);
 
 export function headerMenu(t: TableTab | null, g: GridState, s: Source, i: number): Entry[] {
   const name = g.columns[i]!, l = lookId(s) ? columnsLook(lookId(s)!) : g.own, held = heldIn(g, s).has(name), all = shown(g, s), n = all.indexOf(i), lang = languageOf(s.db);
@@ -55,12 +56,16 @@ export function columnsMenu(g: GridState, s: Source, open = false): Entry[] {
     Object.keys(l).length > 0 && { name: "Arrange columns as they were", icon: "undo", run: () => { delete l.hidden; delete l.order; delete l.widths; delete l.pinned; keep(); draw(); } },
   ];
 }
-const forms = (g: GridState, s: Source): Item[] => [
+export const forms = (g: GridState, s: Source): Item[] => [
   { name: "CSV", run: () => copy(g, s, "csv") }, { name: "JSON", run: () => copy(g, s, "json") }, { name: "Markdown", run: () => copy(g, s, "markdown") },
   ...(["mongodb", "redis"].includes(db(s.db)?.kind ?? "") ? [] : [{ name: "SQL insert", run: () => copy(g, s, "sql") }]),
 ];
 export const saveMenu = (g: GridState, s: Source): Entry[] => [{ name: "Save as CSV", icon: "save", run: () => void save(g, s, "csv") }, { name: "Save as JSON", run: () => void save(g, s, "json") }];
 
+export const copies = (g: GridState, s: Source): Entry[] => [
+  { name: several(g) ? `Copy ${range(g, s).whole ? "rows" : "values"}` : "Copy", key: mac ? "⌘C" : "Ctrl+C", icon: "copy", run: () => copy(g, s, "text") },
+  { name: "Copy as", items: forms(g, s) },
+];
 export function cellMenu(t: TableTab | null, g: GridState, s: Source): Entry[] {
   const row = g.rows[g.row], name = g.columns[g.column], many = several(g);
   if (!row || name === undefined) return [];
@@ -74,8 +79,7 @@ export function cellMenu(t: TableTab | null, g: GridState, s: Source): Entry[] {
     !many && canChange() && v === null && /char|text|string|^$/i.test(kind) && { name: "Make it an empty text", run: () => setCell("") },
     !many && canChange() && v === null && kind.startsWith("bool") && { name: "Set to true", run: () => setCell("true") },
     "-",
-    { name: many ? `Copy ${r.whole ? "rows" : "values"}` : "Copy", key: mac ? "⌘C" : "Ctrl+C", icon: "copy", run: () => copy(g, s, "text") },
-    { name: "Copy as", items: forms(g, s) },
+    ...copies(g, s),
     "-",
     canFilter && !!l.is(name, v, kind) && { name: `Only with ${shownValue}`, icon: "filter", run: only(l.is(name, v, kind)) },
     canFilter && !!l.isNot(name, v, kind) && { name: `Without ${shownValue}`, run: only(l.isNot(name, v, kind)) },
@@ -139,7 +143,9 @@ export function tableEntries(name: string, table: string): Entry[] {
 }
 export function databaseMenu(name: string): Entry[] {
   const d = db(name), c = state.changes[name], changed = typeof c === "object" && (c.tables.length > 0 || c.others.length > 0);
+  const open = state.focus === "left" && state.shown && state.left === "databases" && state.open.has(name);
   return [
+    { name: open ? "Fold it up" : "Show its tables", icon: "table", run: () => (open ? openItem({ kind: "db", db: name }) : showDatabase(name)) },
     { name: "New question", icon: "question", key: keyOfAction("New Question"), run: () => newQuestion("", name) },
     { name: "Refresh", icon: "refresh", run: () => void loadTables(name) },
     d?.remembers && "-",
@@ -149,6 +155,7 @@ export function databaseMenu(name: string): Entry[] {
     "-",
     { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
     { name: "Copy its address, without the password", run: () => void copyText(d?.address ?? "", "The address") },
+    d && !d.label && { name: "Copy the command that gives it a label", run: () => void copyText(`rowcomb label ${name} staging`, "The command for your own terminal") },
   ];
 }
 /** What can be done with one row of a comparison, or with all that are ticked if it is one of them. `column` is the one under the mouse. */

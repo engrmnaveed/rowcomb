@@ -6,8 +6,10 @@ import {
 import { moveColumn, setWidth, widthOf } from "./grid";
 import { keep, look } from "./look";
 import { openPalette } from "./palette";
-import { openMenuAt } from "./menu";
-import { cellMenu, changeMenu, checkpointMenu, databaseMenu, headerMenu, mainMenu, tabMenu, tableEntries } from "./menus";
+import { openMenuAt, type Item } from "./menu";
+import { cellMenu, changeMenu, headerMenu, mainMenu, tabMenu } from "./menus";
+import { itemMenu } from "./left";
+import { leftMenu, menuOfField, middleMenu } from "./places";
 import { selectAll, shown, unselect, type Source } from "./select";
 import { canAdd, canChange, dropEdits, hasPending, mayChange, openForm, removeRow, runChange, setCell, startTyping, takeBack, write } from "./edit";
 
@@ -100,18 +102,18 @@ function column(what: "left" | "right" | "wider" | "narrower" | "fit") {
 }
 /** The menu of whatever is marked, for those who don't use a mouse. */
 function menuHere() {
+  if (menuOfField()) return;
   if (state.focus === "left" && state.shown) {
-    const i = leftItems()[state.cursor[state.left]], e = document.getElementById(`item-${state.cursor[state.left]}`);
-    if (i?.kind === "point") return openMenuAt(e, checkpointMenu(i.db!, i.id!), true);
-    if (i?.table && i.db) openMenuAt(e, tableEntries(i.db, i.table), true); else if (i?.db) openMenuAt(e, databaseMenu(i.db), true);
-    return;
+    const n = state.cursor[state.left], of = itemMenu(leftItems()[n]);
+    return openMenuAt(document.getElementById(`item-${n}`) ?? document.querySelector(".tool .head"), of.length ? of : leftMenu(), true);
   }
   const h = grid();
   if (h && h.g.rows.length) return openMenuAt(document.querySelector(".cell.here:not([data-h])"), cellMenu(h.t, h.g, h.s), true);
-  if (h) return openMenuAt(document.querySelector(".headline .here"), headerMenu(h.t, h.g, h.s, h.g.column), true);
+  if (h?.g.columns.length) return openMenuAt(document.querySelector(".headline .here"), headerMenu(h.t, h.g, h.s, h.g.column), true);
   const t = tab(), r = currentChange();
   if (t.kind === "changes" && r) return openMenuAt(document.querySelector(".half .row.cur .cell"), changeMenu(t, r), true);
-  openMenuAt(document.querySelector("[role=tab].on"), tabMenu(state.tab), true);
+  const own = tabMenu(state.tab).filter((x): x is Item | "-" => !!x);
+  openMenuAt(document.querySelector("[role=tab].on"), [...middleMenu(), own.some((x) => x !== "-") && { name: "This tab", items: own }], true);
 }
 function details() {
   const t = tab();

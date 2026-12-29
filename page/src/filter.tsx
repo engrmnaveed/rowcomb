@@ -7,6 +7,7 @@ import { grid } from "./keys";
 import { commonValues, languageOf } from "./lang";
 import { look } from "./look";
 import { openMenuAt } from "./menu";
+import { filterMenu, menuOn } from "./places";
 import { range, several } from "./select";
 import { apply, count, db, draw, state, type Tab } from "./state";
 
@@ -121,10 +122,10 @@ export function FilterBar({ t }: { t: TableTab }) {
   const name = db(t.db)?.kind === "redis" ? "Pattern for keys" : "Filter";
   return (
     <>
-      <div class={`where${g.filter ? " on" : ""}${bad ? " bad" : ""}`}>
+      <div class={`where${g.filter ? " on" : ""}${bad ? " bad" : ""}`} onContextMenu={menuOn(() => filterMenu(t, used))}>
         <Icon name="filter" />
         <input ref={box} spellcheck={false} autocomplete="off" aria-label={`${name}, in the language of the database`} placeholder={`${name}, such as ${example(t)}`} value={g.where}
-          onFocus={() => { state.focus = "middle"; if (t.finding !== "where") { t.finding = "where"; draw(); } }} onBlur={() => { setOpen(null); if (t.finding === "where") { t.finding = false; draw(); } }}
+          onFocus={() => { state.focus = "middle"; if (t.finding !== "where") { t.finding = "where"; draw(); } }} onBlur={() => { setOpen(null); if (!state.menu && t.finding === "where") { t.finding = false; draw(); } }}
           onInput={(e) => { g.where = e.currentTarget.value; suggest(false); draw(); }} onClick={() => suggest(false)} onKeyDown={key} />
         {waits && <button class="only go" title="Use this filter (Enter)" aria-label="Use this filter" onMouseDown={(e) => { e.preventDefault(); go(); }}><Icon name="run" /></button>}
         {(g.where || g.filter) && <button class="only" title="Show all rows again" aria-label="Clear the filter" onMouseDown={(e) => { e.preventDefault(); g.where = ""; if (g.filter) go(); else draw(); }}><Icon name="close" /></button>}
@@ -136,9 +137,9 @@ export function FilterBar({ t }: { t: TableTab }) {
           </div>
         )}
       </div>
-      <div class={`where text${g.find ? " on" : ""}`}>
+      <div class={`where text${g.find ? " on" : ""}`} onContextMenu={menuOn(() => [!!g.find && { name: "Show all rows again", icon: "close", run: () => void apply(t, { find: "" }) }])}>
         <Icon name="search" />
-        <input ref={find} spellcheck={false} autocomplete="off" aria-label="Show only rows that hold this text" placeholder="Text in any column" value={g.typed} onFocus={() => { state.focus = "middle"; if (t.finding !== "find") { t.finding = "find"; draw(); } }} onBlur={() => { if (t.finding === "find") { t.finding = false; draw(); } }}
+        <input ref={find} spellcheck={false} autocomplete="off" aria-label="Show only rows that hold this text" placeholder="Text in any column" value={g.typed} onFocus={() => { state.focus = "middle"; if (t.finding !== "find") { t.finding = "find"; draw(); } }} onBlur={() => { if (!state.menu && t.finding === "find") { t.finding = false; draw(); } }}
           onInput={(e) => { g.typed = e.currentTarget.value; draw(); }}
           onKeyDown={(e) => { if (e.key !== "Enter" && e.key !== "Escape") return; e.preventDefault(); e.stopPropagation(); find.current?.blur(); state.focus = "middle"; if (e.key === "Escape") { g.typed = g.find; t.finding = false; draw(); } else void apply(t, { find: g.typed }); }} />
         {(g.typed || g.find) && <button class="only" title="Clear" aria-label="Clear the text" onMouseDown={(e) => { e.preventDefault(); g.typed = ""; if (g.find) void apply(t, { find: "" }); else draw(); }}><Icon name="close" /></button>}

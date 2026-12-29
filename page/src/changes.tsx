@@ -6,8 +6,8 @@ import { plain, widths } from "./grid";
 import { Icon } from "./icons";
 import { Count, eventName } from "./left";
 import { keep, look } from "./look";
-import { openMenu } from "./menu";
 import { changeMenu, checkpointMenu, keyOfAction, tableEntries } from "./menus";
+import { columnEntries, eventMenu, menuOn, middleMenu } from "./places";
 import { Button, Nothing, Tool } from "./small";
 import { askRollBack, changesOf, compareSince, db, draw, isComparing, openTab, review, shownChanges, state, takeCheckpoint, ticked, time, type Tab } from "./state";
 
@@ -38,7 +38,7 @@ export function OverviewTab({ t }: { t: Extract<Tab, { kind: "overview" }> }) {
           {c.tables.map((x) => {
             const done = x.rows.filter((r) => r.reviewed).length;
             return (
-              <div class="card" key={x.table} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, tableEntries(t.db, x.table)); }}>
+              <div class="card" key={x.table} onContextMenu={menuOn(() => tableEntries(t.db, x.table))}>
                 <button class="link name" onClick={() => openTab({ kind: "changes", db: t.db, table: x.table, row: 0, wide: null })}><Icon name="table" /> <b>{x.table}</b></button>
                 {x.made ? <span class="n">new table</span> : x.dropped ? <span class="g">gone</span> : <Count n={x.new} c={x.changed} g={x.gone} words />}
                 {x.unknown && <span class="honey">too large to copy, so it isn't known what changed</span>}
@@ -49,13 +49,13 @@ export function OverviewTab({ t }: { t: Extract<Tab, { kind: "overview" }> }) {
             );
           })}
           {c.others.map((o) => <div class="card quiet" key={o}>{o}</div>)}
-          {ran.length > 0 && <><h2>Commands in that time</h2><p class="quiet">Rowcomb saw these. Others may have run without it.</p>{ran.map((e) => <button class="card link command" key={`${e.time} ${e.command}`} onClick={() => openTab({ kind: "event", entry: e })}><span class="faint">{time(e.time)}</span> {eventName(e.what)[0]} <code class="cut">{e.command}</code></button>)}</>}
+          {ran.length > 0 && <><h2>Commands in that time</h2><p class="quiet">Rowcomb saw these. Others may have run without it.</p>{ran.map((e) => <button class="card link command" key={`${e.time} ${e.command}`} onClick={() => openTab({ kind: "event", entry: e })} onContextMenu={menuOn(() => eventMenu(e))}><span class="faint">{time(e.time)}</span> {eventName(e.what)[0]} <code class="cut">{e.command}</code></button>)}</>}
         </section>
         <section class="line">
           <h2>Checkpoints</h2>
           <p class="quiet">Choose one to compare with it.</p>
           {d.checkpoints.map((p) => (
-            <button key={p.id} class={`point${p.id === c.since.id ? " on" : ""}`} aria-pressed={p.id === c.since.id} onClick={() => compareSince(t.db, p.id)} onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, checkpointMenu(t.db, p.id)); }}>
+            <button key={p.id} class={`point${p.id === c.since.id ? " on" : ""}`} aria-pressed={p.id === c.since.id} onClick={() => compareSince(t.db, p.id)} onContextMenu={menuOn(() => checkpointMenu(t.db, p.id))}>
               <span class="dot" /><b>{time(p.taken)}</b><span class="quiet cut" title={p.why}>{p.why.toLowerCase()}</span>
             </button>
           ))}
@@ -128,7 +128,7 @@ function Comparison({ t, c, rows, columns, wide, since }: { t: ChangesTab_; c: T
     const there = side === "both" ? true : r[side] !== null, first = side !== "now", at = i === t.row, on = !!t.ticks?.includes(r.id), kind = kindOf(r);
     return (
       <div role="row" aria-selected={at} class={`row flow ${there ? cls[kind] : "empty"}${at ? (state.focus === "middle" ? " cur" : " cur dim") : ""}${r.reviewed ? " seen" : ""}`} key={r.id} onMouseDown={() => { t.row = i; state.focus = "middle"; draw(); }}
-        onContextMenu={(e) => { e.preventDefault(); t.row = i; openMenu(e.clientX, e.clientY, changeMenu(t, r, (e.target as Element).closest<HTMLElement>("[data-column]")?.dataset.column)); }}>
+        onContextMenu={menuOn((e) => { t.row = i; return changeMenu(t, r, (e.target as Element).closest<HTMLElement>("[data-column]")?.dataset.column); })}>
         <div class="mark">
           {first && may && <input type="checkbox" tabIndex={-1} checked={on} aria-label="Tick this row" title="Tick this row. With Shift, all in between" onClick={(e) => tick(i, e.shiftKey)} />}
           <b>{there ? sign[kind] : ""}</b>
@@ -147,7 +147,7 @@ function Comparison({ t, c, rows, columns, wide, since }: { t: ChangesTab_; c: T
       <div class="bar quiet">{title}</div>
       <div class="row flow headline" role="row">
         <div class="mark">{side !== "now" && may && <input type="checkbox" tabIndex={-1} aria-label="Tick all rows that are shown" checked={rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id))} onChange={() => { const every = rows.every((r) => t.ticks?.includes(r.id)); t.ticks = every ? [] : rows.map((r) => r.id); draw(); }} />}</div>
-        {columns.map((k, m) => <div role="columnheader" class={`cell${m === 0 ? " first" : ""}${numbers[k] ? " num" : ""}`} style={{ width: size(k, side) }} key={k}><span class="name">{c.columns[k]}</span>{c.key.includes(c.columns[k]!) && <small> key</small>}</div>)}
+        {columns.map((k, m) => <div role="columnheader" class={`cell${m === 0 ? " first" : ""}${numbers[k] ? " num" : ""}`} style={{ width: size(k, side) }} key={k} onContextMenu={menuOn(() => [...columnEntries(t.db, t.table, c.columns[k]!), "-", ...middleMenu()])}><span class="name">{c.columns[k]}</span>{c.key.includes(c.columns[k]!) && <small> key</small>}</div>)}
       </div>
       {rows.map((r, i) => line(r, i, side))}
     </div>
