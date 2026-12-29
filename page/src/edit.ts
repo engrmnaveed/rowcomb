@@ -85,7 +85,7 @@ async function send(name: string, table: string, edits: object[], keys: Value[][
   tell("Written", lost ? {} : { action: { name: "Take back", run: takeBack } });
 }
 const first = (name: string, table: string) => (tableOf(name, table)?.too_large ? `${table} is too large to copy, so this can't be taken back.` : FIRST);
-const FIRST = "First takes a checkpoint, so this can be taken back.", SAME = "If somebody has changed one of these rows since you looked, nothing is written.";
+export const FIRST = "First takes a checkpoint, so this can be taken back.", SAME = "If somebody has changed one of these rows since you looked, nothing is written.";
 
 export function write() {
   const t = tab();

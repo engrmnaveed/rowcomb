@@ -521,7 +521,7 @@ impl Driver for Sqlite {
             Run::Write(Some(seen)) if seen != n => return Err(edit::other_number(seen, n)),
             Run::Write(_) => all.commit().map_err(said)?,
         }
-        Ok(Some(n))
+        Ok((n > 0 || edit::is_about_rows(statement)).then_some(n))
     }
     fn pulse(&mut self) -> Result<String> {
         Ok(self.stamp())

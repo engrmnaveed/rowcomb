@@ -9,6 +9,7 @@ import { columnsLook, keep, look } from "./look";
 import type { Entry, Item } from "./menu";
 import { chooseFile } from "./bring";
 import { copy, copyText, heldIn, lookId, range, save, several, shown, within, type Source } from "./select";
+import { newTable, shapeColumn, shapeTable } from "./shaping";
 import { apply, askForName, askRollBack, changesOf, closeTabs, compareSince, db, draw, loadTables, meantChanges, newQuestion, review, rollBackTo, tick, ticked, openFiltered, openTab, openTable, setTheme, sortBy, state, takeCheckpoint, type GridState, type Tab } from "./state";
 
 type TableTab = Extract<Tab, { kind: "table" }>;
@@ -45,6 +46,7 @@ export function headerMenu(t: TableTab | null, g: GridState, s: Source, i: numbe
     "-",
     ...columnsMenu(g, s),
     "-",
+    t && shapeColumn(t.db, t.table, name),
     { name: "Copy its name", icon: "copy", run: () => void copyText(name, "The name") },
   ];
 }
@@ -136,6 +138,7 @@ export function tableEntries(name: string, table: string): Entry[] {
     { name: "Structure", icon: "structure", run: () => { if (!Array.isArray(state.tables[name])) void loadTables(name); openTab({ kind: "structure", db: name, table }); } },
     { name: "Ask about it", icon: "question", run: () => newQuestion(question, name) },
     mayChange(name) && kind !== "redis" && ["table", "collection"].includes(tableOf(name, table)?.kind ?? "") && { name: "Bring in a file…", icon: "save", run: () => chooseFile(name, table) },
+    shapeTable(name, table),
     changed && "-",
     changed && { name: "Compare with the checkpoint", icon: "changes", run: () => openTab({ kind: "changes", db: name, table, row: 0, wide: null }) },
     changed && { name: "Roll back this table…", icon: "undo", run: () => askRollBack("table", { db: name, table }) },
@@ -151,6 +154,7 @@ export function databaseMenu(name: string): Entry[] {
     { name: "New question", icon: "question", key: keyOfAction("New Question"), run: () => newQuestion("", name) },
     { name: "About it", icon: "database", run: () => openTab({ kind: "about", db: name }) },
     { name: "Refresh", icon: "refresh", run: () => void loadTables(name) },
+    mayChange(name) && d?.kind !== "redis" && { name: "New table…", icon: "table", run: newTable(name) },
     mayChange(name) && d?.kind !== "redis" && { name: "Make a table of a file…", icon: "plus", run: () => chooseFile(name, null) },
     d?.remembers && "-",
     d?.remembers && { name: "What changed", icon: "changes", key: keyOfAction("What Changed in This Database"), run: () => openTab({ kind: "overview", db: name }) },

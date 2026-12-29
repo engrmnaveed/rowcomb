@@ -43,6 +43,7 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
     cargo build --release --locked -p rowcomb
     (cd page && npx playwright-core install chromium-headless-shell >/dev/null && node test/whole.mjs)
     (cd page && node test/languages.mjs)
+    (cd page && node test/shapes.mjs)
     # These have no limits of time to keep, so they can run beside each other.
     (cd page && {
       node test/mouse.mjs & mouse=$!
@@ -54,8 +55,9 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
       node test/menus.mjs & menus=$!
       node test/adding.mjs & adding=$!
       node test/bring.mjs & bring=$!
+      node test/forms.mjs & forms=$!
       failed=0
-      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring; do wait "$test" || failed=1; done
+      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring $forms; do wait "$test" || failed=1; done
       exit $failed
     })
   fi

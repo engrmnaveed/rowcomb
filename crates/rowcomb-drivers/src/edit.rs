@@ -30,6 +30,22 @@ pub enum Run {
     Write(Option<u64>),
 }
 
+/// Whether a number of rows says something about this statement. One that changes the structure is about none, and still does something. This
+/// only decides what is said, and not whether it may run.
+pub(crate) fn is_about_rows(statement: &str) -> bool {
+    let mut left = statement.trim_start();
+    // Comments can stand in front.
+    loop {
+        left = match left {
+            l if l.starts_with("--") => l.split_once('\n').map_or("", |l| l.1).trim_start(),
+            l if l.starts_with("/*") => l.split_once("*/").map_or("", |l| l.1).trim_start(),
+            _ => break,
+        };
+    }
+    let first = left.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
+    ["insert", "update", "delete", "replace", "merge", "with"].contains(&first.as_str())
+}
+
 pub const NOT_THE_SAME: &str = "Somebody has changed this row since you looked, so nothing was written. Look at it again";
 
 /// Checks what every database would misunderstand in its own way.

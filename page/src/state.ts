@@ -66,9 +66,11 @@ export const state = {
   heardUpTo: 0,
   tabs: [{ kind: "start" }] as Tab[],
   tab: 0,
-  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production" | "connect" | "bring",
+  overlay: null as null | "find" | "asked" | "name" | "navigate" | "production" | "connect" | "bring" | "shape",
   overlayCursor: 0,
   overlayText: "",
+  /** The structure that is being changed. */
+  shaping: null as import("./shaping").Shaping | null,
   /** A file whose rows are being brought in. */
   bringing: null as import("./bring").Bringing | null,
   /** A database that is being added by hand. */

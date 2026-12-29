@@ -535,7 +535,7 @@ impl Driver for Postgres {
         };
         self.client.batch_execute(if good == Ok(true) { "commit" } else { "rollback" }).map_err(|e| said(&e))?;
         good?;
-        done.map(Some)
+        done.map(|n| edit::is_about_rows(statement).then_some(n))
     }
     fn pulse(&mut self) -> Result<String> {
         Postgres::pulse(self)

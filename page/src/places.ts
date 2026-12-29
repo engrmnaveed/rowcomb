@@ -10,6 +10,7 @@ import { languageOf } from "./lang";
 import { keep, look } from "./look";
 import { openMenu, openMenuAt, type Entry, type Item } from "./menu";
 import { act, columnsMenu, copies, databaseMenu, forms, goneEntry, keyOfAction, mac, mainMenu, saveMenu, short, tableEntries } from "./menus";
+import { shapeColumn } from "./shaping";
 import { copyText, selectAll, type Source } from "./select";
 import { apply, askRollBack, changesOf, count, db, draw, keepTabs, loadRecord, openTab, shownChanges, sortBy, state, tab, tell, type GridState, type Tab } from "./state";
 
@@ -123,6 +124,7 @@ export function columnEntries(name: string, table: string, column: string): Entr
         t.grid.where = languageOf(name).and(t.grid.filter, languageOf(name).begin(column)); t.finding = "where"; draw();
       }),
     },
+    shapeColumn(name, table, column),
     { name: "Copy its name", icon: "copy", run: () => void copyText(column, "The name") },
     "-",
     { name: "Its table", icon: "table", items: tableEntries(name, table).filter((x): x is Item | "-" => !!x) },

@@ -591,8 +591,7 @@ impl Driver for Mysql {
         let statement = statement.trim().trim_end_matches(';');
         // Everything else is made final by the server at once, so it can't be tried. This only decides whether we try, and not whether it
         // is allowed.
-        let first = statement.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
-        let rows_only = ["insert", "update", "delete", "replace", "with"].contains(&first.as_str());
+        let rows_only = edit::is_about_rows(statement);
         // A table of an old kind writes at once as well, and a trigger can lead there from any other.
         if !rows_only || !self.without_steps()?.is_empty() {
             return match how {

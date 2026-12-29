@@ -18,6 +18,7 @@ import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, databaseMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, tableEntries, themeEntries } from "./menus";
 import { menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
+import { Shape } from "./shaping";
 import { AboutTab, StructureTab } from "./structure";
 import { chosen, copyText, shown, unselect, type Source } from "./select";
 import { activate, nameCheckpoint, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, state, tab, tell, time, type Tab } from "./state";
@@ -203,6 +204,7 @@ function Overlay() {
     );
   }
   if (state.overlay === "connect" && state.adding) return <Connect />;
+  if (state.overlay === "shape" && state.shaping) return <Shape />;
   if (state.overlay === "bring" && state.bringing) return <Bring key={state.bringing.file} />;
   if (state.overlay === "name") {
     const t = tab(), p = state.naming;
@@ -361,7 +363,7 @@ addEventListener("keydown", (e) => {
     return;
   }
   // A name is typed like in every form.
-  if (state.overlay === "name" || state.overlay === "connect" || state.overlay === "bring") {
+  if (state.overlay === "name" || ["connect", "bring", "shape"].includes(state.overlay ?? "")) {
     if (pressed === "Esc") { done(); back(); }
     return;
   }
