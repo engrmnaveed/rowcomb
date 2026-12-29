@@ -277,7 +277,9 @@ fn with_duckdb_changes_are_all_or_nothing() {
     let many = "insert into notes select 'x', 1, 2 from range(3000000)";
     let before = everything_in(o.0.path());
     assert_eq!(db.run_one(many, Run::Try).unwrap(), if cfg!(unix) { None } else { Some(3_000_000) });
-    assert!(everything_in(o.0.path()) == before, "a trial leaves nothing behind");
+    // Windows has no such limit. There, DuckDB makes the file larger before the end, but no row is in it.
+    assert!(cfg!(windows) || everything_in(o.0.path()) == before, "a trial leaves nothing behind");
+    assert_eq!(o.is("select count(*) from notes;"), notes);
     assert_eq!(db.run_one("update trees set kind = 'x' returning *", Run::Try).unwrap(), Some(500));
     assert_eq!(db.run_one("insert into notes values ('a',\n.5, 1)", Run::Try).unwrap(), Some(1));
     assert_eq!(db.run_one("select 'returning' from trees", Run::Try).unwrap(), None);

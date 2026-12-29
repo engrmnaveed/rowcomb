@@ -226,6 +226,8 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
     let (mut pulse, mut round) = (ask(&mut db), 0u32);
     // Whether it has ever answered, when to try again, and how long to wait after that.
     let (mut answered, mut again, mut pause) = (pulse.is_some(), SOON, 2 * SOON);
+    // The newest state of a file in which somebody is still writing, and for how many rounds it has gone on.
+    let (mut restless, mut rounds) = (None, 0u32);
     let said = |event: &str, pulse: &Option<String>| format!("event: {event}\ndata: {}\n\n", json!({"pulse": pulse}));
     let mut going = tell(&(http::head(200, "text/event-stream", &[("Connection", "close".into())]) + "\r\nretry: 1000\n\n"));
     // From where on this stream hears. The page looks again at what is older than that, so nothing is lost in between.
@@ -262,7 +264,7 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
             fresh = db.is_some();
             (again, pause) = (round + pause, (2 * pause).min(120));
         }
-        if db.is_some() && (fresh || round.is_multiple_of(3)) {
+        if db.is_some() && (fresh || rounds > 0 || round.is_multiple_of(3)) {
             let next = ask(&mut db);
             if next.is_some() {
                 (answered, pause) = (true, SOON);
@@ -271,8 +273,15 @@ pub fn news(server: &Arc<Server>, mut stream: TcpStream, database: Option<&str>)
                 again = again.max(round + 2);
             }
             // Also when nobody answers any more, because the page would go on showing what it has as if it were current.
-            if next != pulse {
-                pulse = next;
+            // DuckDB turns away whoever wants to write while somebody reads. So the page looks again only when nobody has written for a moment,
+            // and not in the middle of a program that writes several times.
+            let one_at_a_time = which.as_ref().is_some_and(|d| d.address.kind.word() == "duckdb");
+            if next == pulse {
+                rounds = 0;
+            } else if one_at_a_time && next.is_some() && next != restless && rounds < SOON {
+                (restless, rounds) = (next, rounds + 1);
+            } else {
+                (pulse, rounds) = (next, 0);
                 going = going && tell(&said("changed", &pulse));
             }
         }

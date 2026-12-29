@@ -102,8 +102,8 @@ async function use(browser, width, scheme) {
   await page.locator("[role=treeitem] .name", { hasText: /^trees$/ }).click();
   await see("[red, 'a, b']");
 
-  // Another program writes to it, although the page looks at it all the time.
-  await sleep(1200);
+  // Another program writes to it several times, although the page looks at it all the time. It is never turned away, because the page waits.
+  await until("the first checkpoint", () => run("checkpoints", "orchard.duckdb").checkpoints.length > 0); await sleep(1500);
   for (let i = 0; i < 8; i++) { duck(file, `update trees set kind = 'Plum ${i}' where id = 3;`); await sleep(120); }
   await until("the change is seen", async () => { const c = run("changes", "orchard.duckdb"); return c.changes[0].tables[0]?.changed === 1; });
   await see("Plum 7"); await shot("changed");
