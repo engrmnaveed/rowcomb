@@ -5,7 +5,7 @@
 mod memory;
 mod values;
 
-use crate::{Column, Driver, Edit, Link, Object, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit, plan};
+use crate::{Column, Driver, Edit, Link, Next, Object, Plan, Result, Rights, Rows, Run, Table, Window, counted_window, edit, plan};
 use rusqlite::{
     Connection, OpenFlags,
     config::DbConfig,
@@ -442,6 +442,27 @@ fn only_reading(a: AuthContext<'_>) -> Authorization {
 }
 
 impl Driver for Sqlite {
+    fn bring(&mut self, t: &Table, columns: &[String], next: Next) -> Result<u64> {
+        edit::check(t, &[])?;
+        let kinds: Vec<Affinity> =
+            columns.iter().map(|c| t.columns.iter().find(|x| x.name == *c).map_or(Affinity::None, |x| Affinity::of(&x.kind))).collect();
+        let places = (1..=columns.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+        let sql =
+            format!("insert into {} ({}) values ({places})", name(&t.name), columns.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "));
+        let mut c = self.open_to_change()?;
+        let all = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(said)?;
+        let mut n = 0;
+        {
+            let mut one = all.prepare(&sql).map_err(said)?;
+            while let Some(row) = next()? {
+                let given = row.iter().zip(&kinds).map(|(v, k)| v.as_ref().map_or(Value::Null, |v| decode(v.as_bytes(), *k)));
+                one.execute(rusqlite::params_from_iter(given)).map_err(|e| edit::misfit(n + 1, &said(e)))?;
+                n += 1;
+            }
+        }
+        all.commit().map_err(said)?;
+        Ok(n)
+    }
     fn plan(&mut self, question: &str, run: bool) -> Result<Plan> {
         if run {
             return Err("SQLite says how it would answer, and doesn't measure it".into());

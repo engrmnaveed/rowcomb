@@ -156,7 +156,7 @@ const clickhouse = sql("clickhouse", {
   // A backslash means something in its texts, and a number is never compared with a text.
   value: (v, kind) => (/^(Nullable\(|LowCardinality\()*(U?Int|Float|Decimal)/.test(kind) && NUMBER.test(v) ? v : single(v.replace(/\\/g, "\\\\"))),
   // What isn't plain, such as a list or a map, is compared as it is shown.
-  is: (name, _, kind, value) => (/^(Nullable\()?(Array|Map|Tuple|Nested|JSON|Object|Variant|Dynamic|Point|Ring|Polygon|MultiPolygon|Float)/.test(kind) ? `toString(${name}) = ${/^(Nullable\()?Float/.test(kind) ? `'${value}'` : value}` : undefined),
+  is: (name, v, kind, value) => (/^(Nullable\()?(Array|Map|Tuple|Nested|JSON|Object|Variant|Dynamic|Point|Ring|Polygon|MultiPolygon|Float)/.test(kind) ? `toString(${name}) = ${/^(Nullable\()?Float/.test(kind) ? `'${v}'` : value}` : undefined),
 });
 export const languages: Record<string, Language> = { postgresql: postgres, sqlite, mysql, mongodb: mongo, redis, clickhouse };
 export const languageOf = (name: string): Language => languages[db(name)?.kind ?? ""] ?? postgres;

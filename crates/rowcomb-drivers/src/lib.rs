@@ -16,7 +16,7 @@ pub mod sqlite;
 pub mod tls;
 mod wire;
 
-pub use edit::{Do, Edit, Run};
+pub use edit::{Do, Edit, Next, Run};
 pub use plan::{Plan, Step};
 pub use rights::Rights;
 use serde::{Deserialize, Serialize};
@@ -307,6 +307,10 @@ pub trait Driver: Keep + Send {
     }
     /// Writes what a person has changed by hand, all of it or nothing. Links and triggers work as they do for everybody.
     fn change(&mut self, t: &Table, edits: &[Edit]) -> Result<()>;
+    /// Writes many new rows into these columns, all of them or none. Triggers and rules work as they do for everybody.
+    fn bring(&mut self, _t: &Table, _columns: &[String], _next: Next) -> Result<u64> {
+        Err("Rowcomb can't bring rows into this database".into())
+    }
     /// Runs one statement that may change something, and says how many rows it changed. `None` if that can't be said, or can't be tried
     /// without doing it.
     fn run_one(&mut self, statement: &str, how: Run) -> Result<Option<u64>>;

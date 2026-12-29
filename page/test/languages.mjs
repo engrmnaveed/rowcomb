@@ -103,7 +103,7 @@ async function check(name, kind, address, { setup, run, reserved }) {
     const quote = (w) => (kind === "mysql" ? `\`${w}\`` : `"${w}"`);
     run(`create table words (id int primary key, ${words.map((w) => `${quote(w)} int`).join(", ")}); insert into words (id) values (1);`);
     const wrong = [], plain = words.filter((w) => l.name(w) === w);
-    await Promise.all([0, 1, 2, 3].map(async () => { for (let w = plain.pop(); w; w = plain.pop()) if ((await rows("words", `${w} is null`).catch(() => null))?.rows.length !== 1) wrong.push(w); }));
+    await Promise.all([0, 1, 2, 3].map(async () => { for (let w = plain.pop(); w; w = plain.pop()) if ((await rows("words", kind === "clickhouse" ? `${w} = 0` : `${w} is null`).catch(() => null))?.rows.length !== 1) wrong.push(w); }));
     assert.deepEqual(wrong, [], `${name}: words that need quotes`);
   }
   console.log(`  ${name}: ${n} values are found by what is written for them${run ? ", and copied exactly" : ""}`);
@@ -170,10 +170,27 @@ try {
       });
       docker("rm", "-f", box);
     },
+    async () => {
+      const own = ["clickhouse-client", "--host", "127.0.0.1", "-u", "ann", "--password", "s3cret", "-d", "orchard", "--multiquery"];
+      const [box, port] = await server("clickhouse", "clickhouse/clickhouse-server:25.8", 8123, [["--tmpfs", "/var/lib/clickhouse", "-e", "CLICKHOUSE_USER=ann", "-e", "CLICKHOUSE_PASSWORD=s3cret", "-e", "CLICKHOUSE_DB=orchard"], []], (b) => into(b, [...own, "-q", "select 1"]));
+      const ask = (sql) => into(box, own, sql), text = (v) => one(v.replace(/\\/g, "\\\\"));
+      const shape = "(id Int32, t Nullable(String), f Nullable(Float32), d Nullable(Float64), n Nullable(Decimal(30, 3)), b Nullable(Bool), low LowCardinality(String), fixed Nullable(FixedString(3)), day Nullable(Date32), at Nullable(DateTime64(6, 'UTC')), list Array(String), pairs Map(String, Int32), two Tuple(Int32, String), u Nullable(UUID), ip Nullable(IPv4), e Nullable(Enum8('int' = 1, 'b c' = 2)), big Nullable(UInt64), huge Nullable(Int256), `Odd \\`Name` Nullable(String)) engine = Memory";
+      await check("ClickHouse", "clickhouse", () => `clickhouse://ann:s3cret@localhost:${port}/orchard`, {
+        setup: () => ask(`create table odd ${shape}; create table again ${shape};
+          insert into odd (id, t, low) values ${TEXTS.map((t, i) => `(${i + 1}, ${text(t)}, ${text(t)})`).join(", ")};
+          insert into odd (id, f, d, n, b, fixed, day, at, list, pairs, two, u, ip, e, big, huge, \`Odd \\\`Name\`) values
+            (101, 0.1, 0.1, 0.1, true, 'abc', '2026-10-01', '2026-10-01 08:00:00.123456', ['a', 'b''c', 'd\\\\'], {'a': 1}, (1, 'x''y'), 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '10.0.0.1', 'int', 18446744073709551615, -57896044618658097711785492504343953926634992332820282019728792003956564819968, 'x'),
+            (102, 1e20, 1e300, 12345678901234567890.123, false, 'a', '1900-01-01', '1999-12-31 00:00:00', [], {}, (0, ''), null, '255.255.255.255', 'b c', 5, 5, ''),
+            (103, nan, inf, -5, null, null, null, null, [''], {'': 0}, (-1, 'ü🍎'), null, null, null, 0, 0, null)`),
+        run: ask, reserved: () => ask("select lower(keyword) from system.keywords where match(keyword, '^[A-Za-z_]+$') and lower(keyword) != 'id' format TabSeparated").split("\n"),
+      });
+      docker("rm", "-f", box);
+    },
   ];
   // Not all servers at once, because they share a computer with others.
-  const all = [];
-  for (const some of [[0, 3, 5], [1, 2], [4]]) all.push(...await Promise.allSettled(some.map((i) => jobs[i]())));
+  const all = [], left = [...jobs];
+  await Promise.all([0, 1, 2].map(async () => { for (let j = left.shift(); j; j = left.shift()) all.push(...await Promise.allSettled([j()])); }));
+  assert.equal(all.length, jobs.length, "every database was asked");
   const failed = all.filter((d) => d.status === "rejected");
   for (const f of failed) console.error(f.reason);
   if (failed.length) process.exitCode = 1;

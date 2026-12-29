@@ -18,6 +18,9 @@ pub enum Do {
     Remove,
 }
 
+/// Gives one row after the other, each with a value for every column that was agreed on, and `None` at the end.
+pub type Next<'a> = &'a mut dyn FnMut() -> Result<Option<Vec<Option<String>>>, String>;
+
 /// How a statement is run that may change something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Run {
@@ -80,4 +83,44 @@ pub(crate) fn sql(
 
 pub(crate) fn other_number(seen: u64, now: u64) -> String {
     format!("It would change {now} rows now, and you saw {seen}. So nothing was written. Look at it again")
+}
+
+/// So much goes into one statement. More makes it hardly faster, and a server has its own limits.
+const ROWS: usize = 500;
+const BYTES: usize = 512 << 10;
+/// Writes many rows with few statements. `write` runs one, and `back` forgets one that failed, so that its rows can be tried one by one.
+/// Then the person hears which one it was. `end` stands behind the names of the columns.
+pub(crate) fn many<D>(
+    db: &mut D,
+    (into, end): (&str, &str),
+    next: Next,
+    value: &dyn Fn(usize, &Option<String>) -> String,
+    write: fn(&mut D, &str) -> Result<(), String>,
+    back: fn(&mut D) -> Result<(), String>,
+) -> Result<u64, String> {
+    let mut done = 0u64;
+    loop {
+        let (mut rows, mut bytes) = (vec![], 0);
+        while rows.len() < ROWS && bytes < BYTES {
+            let Some(row) = next()? else { break };
+            let row = format!("({})", row.iter().enumerate().map(|(i, v)| value(i, v)).collect::<Vec<_>>().join(", "));
+            bytes += row.len();
+            rows.push(row);
+        }
+        if rows.is_empty() {
+            return Ok(done);
+        }
+        if let Err(why) = write(db, &format!("{into} {end} values {}", rows.join(", "))) {
+            back(db)?;
+            for (i, row) in rows.iter().enumerate() {
+                write(db, &format!("{into} {end} values {row}")).map_err(|e| misfit(done + i as u64 + 1, &e))?;
+            }
+            // One by one they all fit, so it was the statement as a whole.
+            return Err(why);
+        }
+        done += rows.len() as u64;
+    }
+}
+pub(crate) fn misfit(row: u64, why: &str) -> String {
+    format!("Row {row} doesn't fit, so nothing was written. {why}")
 }

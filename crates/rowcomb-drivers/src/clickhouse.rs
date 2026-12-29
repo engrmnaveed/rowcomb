@@ -64,6 +64,13 @@ fn value(t: &[u8]) -> Option<String> {
     }
     Some(String::from_utf8_lossy(&out).into_owned())
 }
+/// Lists, maps and the like hold texts in quotes, and what is escaped in them belongs to them.
+fn holds_others(kind: &str) -> bool {
+    let kind = kind.strip_prefix("Nullable(").unwrap_or(kind);
+    ["Array(", "Map(", "Tuple(", "Nested(", "Variant(", "Point", "Ring", "LineString", "Polygon", "Multi"]
+        .iter()
+        .any(|k| kind.starts_with(k))
+}
 type Told = (Vec<String>, Vec<String>, Vec<Vec<Option<String>>>);
 
 impl ClickHouse {
@@ -194,7 +201,11 @@ impl ClickHouse {
         let names = |r: Option<Vec<Option<String>>>| r.unwrap_or_default().into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>();
         let (columns, kinds) = (names(one()), names(one()));
         // An empty text alone in a row makes an empty line, so only the last one is no row.
-        let mut rows: Vec<Vec<Option<String>>> = lines.map(|l| l.split(|b| *b == b'\t').map(value).collect()).collect();
+        let whole: Vec<bool> = kinds.iter().map(|k| holds_others(k)).collect();
+        let cell = |(i, v): (usize, &[u8])| {
+            if whole.get(i) == Some(&true) && v != b"\\N" { Some(String::from_utf8_lossy(v).into_owned()) } else { value(v) }
+        };
+        let mut rows: Vec<Vec<Option<String>>> = lines.map(|l| l.split(|b| *b == b'\t').enumerate().map(cell).collect()).collect();
         rows.pop();
         Ok((columns, kinds, rows))
     }
