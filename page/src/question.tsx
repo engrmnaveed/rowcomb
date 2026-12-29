@@ -33,7 +33,7 @@ function namesFor(name: string, text: string, at: number): { from: number; names
 }
 
 /** The text in colours, line by line, below the field in which it is typed. */
-function Painted({ text, kind, from, to }: { text: string; kind: string; from: number; to: number }) {
+export function Painted({ text, kind, from, to }: { text: string; kind: string; from: number; to: number }) {
   // Colours would slow the typing down in a very long text.
   const all = text.length > 60_000 ? [{ from: 0, to: text.length, kind: "word" as const }] : parts(text, kind), many = statements(text, kind).length > 1;
   const lines: preact.ComponentChildren[][] = [[]], starts = [0];

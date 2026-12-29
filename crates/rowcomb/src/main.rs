@@ -28,7 +28,7 @@ Without a command, it opens its page in your browser. In the same way:
   stop                            Ends the servers of all pages, once nothing is in work any more
 
   list                            The databases that this project's settings lead to
-  structure <database> [table]    Its tables and columns
+  structure <database> [table]    Its tables, or the columns, indexes, links and triggers of one. --others for functions, types and the like
   rows <database> <table>         Some rows. --limit <n>, --after <key>, --sort <column>, --down, --find <text>,
                                   --where <condition>, such as 'kilos > 5' or, for MongoDB, '{kind: \"Apple\"}'
   ask <database> <question>       Asks in SQL, as in mongosh, or as in redis-cli. It can only read. --limit <n>
@@ -199,8 +199,9 @@ fn command(name: &str, rest: &[&str]) -> std::result::Result<Result<Answer>, Str
         "list" if rest.is_empty() => app().and_then(|a| a.list()),
         "status" if rest.is_empty() => app().and_then(|a| a.status()),
         "structure" => {
-            let w = read(&[], &[])?;
+            let w = read(&[], &["--others"])?;
             match as_text(&w.words).as_slice() {
+                [d] if w.has("--others") => app().and_then(|a| a.others(d)),
                 [d] => app().and_then(|a| a.structure(d, None)),
                 [d, t] => app().and_then(|a| a.structure(d, Some(t))),
                 _ => return Err("Say which database: rowcomb structure <database> [table]".into()),

@@ -147,6 +147,7 @@ export function databaseMenu(name: string): Entry[] {
   return [
     { name: open ? "Fold it up" : "Show its tables", icon: "table", run: () => (open ? openItem({ kind: "db", db: name }) : showDatabase(name)) },
     { name: "New question", icon: "question", key: keyOfAction("New Question"), run: () => newQuestion("", name) },
+    d?.kind !== "redis" && { name: "Functions and more", icon: "list", run: () => openTab({ kind: "others", db: name }) },
     { name: "Refresh", icon: "refresh", run: () => void loadTables(name) },
     d?.remembers && "-",
     d?.remembers && { name: "What changed", icon: "changes", key: keyOfAction("What Changed in This Database"), run: () => openTab({ kind: "overview", db: name }) },

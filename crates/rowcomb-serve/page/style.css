@@ -186,6 +186,8 @@ p.gone, .gone { color: var(--gone); }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0 0 10px; }
 .side .close { position: absolute; right: 6px; top: 6px; } .side .go { color: var(--chg); margin-left: 6px; } .side .go .icon { vertical-align: -2px; } .side .go:hover { text-decoration: underline; }
 dl.facts dt { color: var(--quiet); } dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.parts h2 { margin-top: 18px; } .part-of { margin: 6px 0 12px; } .part-of .words, .parts > .words { max-height: 320px; overflow: auto; font-size: 12px; }
+.words i { font-style: normal; } .words .key { color: var(--syn-key); } .words .text { color: var(--syn-text); } .words .number { color: var(--syn-number); } .words .comment { color: var(--faint); }
 table.plain { border-collapse: collapse; margin: 10px 0 14px; min-width: 60%; }
 .plain th, .plain td { text-align: left; padding: 4px 14px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; }
 .plain td:first-child, .plain td:nth-child(2) { white-space: nowrap; }

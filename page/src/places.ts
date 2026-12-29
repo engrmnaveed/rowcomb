@@ -197,7 +197,7 @@ export function middleMenu(): Entry[] {
   const t = tab();
   if (t.kind === "table") return spaceMenu(t, t.grid, { db: t.db, table: t.table });
   if (t.kind === "structure") return [...tableEntries(t.db, t.table), refresh(), ...rest()];
-  if (t.kind === "overview") return [...databaseMenu(t.db), ...rest()];
+  if (t.kind === "overview" || t.kind === "others") return [...databaseMenu(t.db), ...rest()];
   if (t.kind === "event") return [...eventMenu(t.entry), ...rest()];
   if (t.kind === "changes") {
     const rows = shownChanges(t), all = rows.length > 0 && rows.every((r) => t.ticks?.includes(r.id)), may = mayChange(t.db) && !!changesOf(t.db, t.table)?.key.length;

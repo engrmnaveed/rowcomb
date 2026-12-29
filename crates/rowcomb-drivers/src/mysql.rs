@@ -42,6 +42,32 @@ pub(crate) fn text(t: &[u8]) -> Vec<u8> {
 fn quoted(t: &str) -> String {
     String::from_utf8_lossy(&text(t.as_bytes())).into_owned()
 }
+/// Whatever holds statements was made under rules that say how to read them.
+fn with_mode(mode: &Option<String>, sql: &Option<String>) -> String {
+    format!("/* {} */ {}", mode.as_deref().unwrap_or(""), sql.as_deref().unwrap_or(""))
+}
+/// The indexes, rules and links of a table. MySQL makes them together with it, and writes each on a line of its own.
+fn made_with(table: &str, sql: &str) -> Vec<Object> {
+    let own = |line: &str| -> Option<Object> {
+        let line = line.strip_prefix("  ")?;
+        let line = line.strip_suffix(',').unwrap_or(line);
+        let (words, rest) = line.split_once('`')?;
+        // The name ends with a single quote. Two of them are one that belongs to it.
+        let mut end = rest.find('`')?;
+        while rest[end + 1..].starts_with('`') {
+            end = end + 2 + rest[end + 2..].find('`')?;
+        }
+        let kind = match words.trim() {
+            "KEY" | "UNIQUE KEY" | "FULLTEXT KEY" | "SPATIAL KEY" => "index",
+            "CONSTRAINT" if rest[end + 1..].starts_with(" FOREIGN KEY ") => "link",
+            "CONSTRAINT" => "constraint",
+            _ => return None,
+        };
+        let sql = format!("alter table {} add {line}", name(table));
+        Some(Object { kind: kind.into(), name: format!("`{}`", &rest[..end]), of: Some(name(table)), sql })
+    };
+    sql.lines().skip(1).take_while(|l| !l.starts_with(')')).filter_map(own).collect()
+}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -176,6 +202,18 @@ impl Mysql {
     }
 
     /// Everything that can be made again. Indexes, checks and links are a part of their table here.
+    /// Triggers, for which something more can hold.
+    fn triggers(&mut self, more: &str) -> Result<Vec<Object>> {
+        let mut all = vec![];
+        for r in self.texts(&format!("select trigger_name, event_object_table from information_schema.triggers where trigger_schema = {}{more} order by event_object_table, action_timing, event_manipulation, action_order", quoted(&self.db)))? {
+            let (Some(n), Some(t)) = (&r[0], &r[1]) else { continue };
+            let found = self.texts(&format!("show create trigger {}", self.full(n)))?;
+            let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
+            all.push(Object { kind: "trigger".into(), name: name(n), of: Some(name(t)), sql });
+        }
+        Ok(all)
+    }
+
     pub fn objects(&mut self) -> Result<Vec<Object>> {
         let db = quoted(&self.db);
         let mut all = vec![];
@@ -197,10 +235,6 @@ impl Mysql {
             }
             all.push(Object { kind: if is_table { "table" } else { "view" }.into(), name: name(n), of: None, sql });
         }
-        // Whatever holds statements was made under rules that say how to read them.
-        let with_mode = |mode: &Option<String>, sql: &Option<String>| {
-            format!("/* {} */ {}", mode.as_deref().unwrap_or(""), sql.as_deref().unwrap_or(""))
-        };
         for r in self.texts(&format!(
             "select routine_type, routine_name from information_schema.routines where routine_schema = {db} order by 1, 2"
         ))? {
@@ -209,12 +243,7 @@ impl Mysql {
             let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
             all.push(Object { kind: kind.to_lowercase(), name: name(n), of: None, sql });
         }
-        for r in self.texts(&format!("select trigger_name, event_object_table from information_schema.triggers where trigger_schema = {db} order by event_object_table, action_timing, event_manipulation, action_order"))? {
-            let (Some(n), Some(t)) = (&r[0], &r[1]) else { continue };
-            let found = self.texts(&format!("show create trigger {}", self.full(n)))?;
-            let sql = found.first().map(|f| with_mode(&f[1], &f[2])).unwrap_or_default();
-            all.push(Object { kind: "trigger".into(), name: name(n), of: Some(name(t)), sql });
-        }
+        all.extend(self.triggers("")?);
         for r in self.texts(&format!("select event_name from information_schema.events where event_schema = {db} order by 1"))? {
             let Some(n) = &r[0] else { continue };
             let found = self.texts(&format!("show create event {}", self.full(n)))?;
@@ -534,6 +563,15 @@ impl Driver for Mysql {
         let open = open.or_else(|_| self.texts("show global status like 'Com_commit'"))?;
         all.extend(open.iter().filter_map(|r| r.last().cloned().flatten()));
         Ok(all.join(" "))
+    }
+    fn parts(&mut self, t: &Table) -> Result<Vec<Object>> {
+        let kind = if t.kind == "view" { "view" } else { "table" };
+        let sql = self.texts(&format!("show create {kind} {}", self.full(&t.name)))?;
+        let sql = sql.first().and_then(|r| r.get(1).cloned().flatten()).unwrap_or_default();
+        let mut all = made_with(&t.name, &sql);
+        all.insert(0, Object { kind: kind.into(), name: name(&t.name), of: None, sql });
+        all.extend(self.triggers(&format!(" and event_object_table = {}", quoted(&t.name)))?);
+        Ok(all)
     }
     fn is_closed(&self) -> bool {
         self.line.is_broken()

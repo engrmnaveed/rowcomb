@@ -244,14 +244,6 @@ fn without_key(
     Ok(d)
 }
 
-/// Whether an object's full name means this table. Each database writes it in its own way: with a schema or without, in quotes of two kinds.
-pub(crate) fn means(full: &str, t: &Table) -> bool {
-    let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
-    let names = [t.name.clone(), quoted(&t.name), format!("`{}`", t.name.replace('`', "``"))];
-    let bare = ["", "main", "public"].contains(&t.schema.as_str()) && names.iter().any(|n| n == full);
-    bare || [t.schema.clone(), quoted(&t.schema)].iter().any(|s| names.iter().any(|n| format!("{s}.{n}") == full))
-}
-
 /// What is different about a table itself.
 fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<String> {
     let mut all = vec![];
@@ -270,11 +262,11 @@ fn structure(old: &Table, new: &Table, was: &[Object], is: &[Object]) -> Vec<Str
         old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)).map(|o| format!("The column {} is gone", o.name)),
     );
     let of = |all: &[Object], t: &Table| {
-        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| means(n, t))).cloned().collect::<Vec<_>>()
+        all.iter().filter(|o| o.kind != "table" && o.of.as_ref().is_some_and(|n| t.is_called(n))).cloned().collect::<Vec<_>>()
     };
     all.extend(objects(&of(was, old), &of(is, new)));
     // Whatever else the table is made with, such as a rule for its values.
-    let own = |all: &[Object], t: &Table| all.iter().find(|o| o.kind == "table" && means(&o.name, t)).map(|o| o.sql.clone());
+    let own = |all: &[Object], t: &Table| all.iter().find(|o| o.kind == "table" && t.is_called(&o.name)).map(|o| o.sql.clone());
     if all.is_empty() && own(was, old) != own(is, new) {
         all.push("The table itself is made in another way".into());
     }
@@ -289,23 +281,18 @@ fn made_now(was: &[Object], is: &[Object]) -> Vec<String> {
 /// Which things are new, gone or different, in sentences.
 fn objects(was: &[Object], is: &[Object]) -> Vec<String> {
     let find = |all: &[Object], o: &Object| all.iter().find(|x| x.kind == o.kind && x.name == o.name).cloned();
-    let short = |o: &Object| {
-        let own = o.name.strip_prefix(&format!("{} ", o.of.as_deref().unwrap_or(""))).unwrap_or(&o.name).trim_start_matches("public.");
-        let bare = ['"', '`'].iter().find_map(|q| own.strip_prefix(*q)?.strip_suffix(*q).filter(|n| !n.contains(*q)));
-        bare.unwrap_or(own).to_string()
-    };
     let mut all = vec![];
     // That something new or gone has an owner goes without saying.
     let telling = |o: &&Object| o.kind != "owner" || (find(was, o).is_some() && find(is, o).is_some());
     for o in is.iter().filter(telling) {
         match find(was, o) {
-            None => all.push(format!("The {} {} is new", o.kind, short(o))),
-            Some(w) if w.sql != o.sql && o.kind == "owner" => all.push(format!("{} has another owner", short(o))),
-            Some(w) if w.sql != o.sql => all.push(format!("The {} {} changed", o.kind, short(o))),
+            None => all.push(format!("The {} {} is new", o.kind, o.short())),
+            Some(w) if w.sql != o.sql && o.kind == "owner" => all.push(format!("{} has another owner", o.short())),
+            Some(w) if w.sql != o.sql => all.push(format!("The {} {} changed", o.kind, o.short())),
             _ => {}
         }
     }
-    all.extend(was.iter().filter(telling).filter(|o| find(is, o).is_none()).map(|o| format!("The {} {} is gone", o.kind, short(o))));
+    all.extend(was.iter().filter(telling).filter(|o| find(is, o).is_none()).map(|o| format!("The {} {} is gone", o.kind, o.short())));
     all
 }
 
@@ -413,7 +400,7 @@ impl Store {
             }
             told.extend(t.structure.iter().map(|s| format!("{} {s}", t.table)));
             if !t.structure.is_empty() {
-                let own = |o: &&Object| o.of.as_ref().is_some_and(|n| means(n, now)) || o.kind == "table" && means(&o.name, now);
+                let own = |o: &&Object| o.of.as_ref().is_some_and(|n| now.is_called(n)) || o.kind == "table" && now.is_called(&o.name);
                 told.extend(made_now(&c.objects, &is.iter().filter(own).cloned().collect::<Vec<_>>()));
             }
             t.seen = tell(&mut seen, &told);
@@ -458,7 +445,7 @@ impl Store {
             let listed = |name: &str| all.tables.iter().any(|t| t.table == name && (t.made || t.dropped || !t.structure.is_empty()));
             let told: Vec<&Table> = c.tables.iter().map(|k| &k.table).chain(&tables).filter(|t| listed(&t.shown())).collect();
             let new = |all: Vec<Object>| {
-                all.into_iter().filter(|o| o.kind != "table" || !told.iter().any(|t| means(&o.name, t))).collect::<Vec<_>>()
+                all.into_iter().filter(|o| o.kind != "table" || !told.iter().any(|t| t.is_called(&o.name))).collect::<Vec<_>>()
             };
             all.others = objects(&new(alone(&c.objects)), &new(alone(is)));
         }

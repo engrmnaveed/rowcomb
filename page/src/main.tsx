@@ -14,9 +14,10 @@ import { found, openPalette, Palette } from "./palette";
 import { keepQuestion, QuestionTab } from "./question";
 import { Button, Key, Tool } from "./small";
 import { columnsMenu, databaseMenu, goneEntry, keyOfAction, mainMenu, saveMenu, tabMenu, tableEntries, themeEntries } from "./menus";
-import { columnEntries, menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
+import { menuOn, middleMenu, pageMenu, sinceMenu, standingMenu, stripMenu, tabsMenu } from "./places";
+import { OthersTab, StructureTab } from "./structure";
 import { chosen, copyText, shown, unselect, type Source } from "./select";
-import { activate, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, openTab, state, tab, tell, time, type Tab } from "./state";
+import { activate, shownChanges, begin, catchUp, changesOf, closeTabs, db, draw, keepTabs, leftItems, onDraw, openTable, state, tab, tell, time, type Tab } from "./state";
 
 function StartTab() {
   const dbs = state.start?.databases ?? [];
@@ -81,23 +82,6 @@ function TableTab({ t }: { t: Extract<Tab, { kind: "table" }> }) {
   );
 }
 
-function StructureTab({ t }: { t: Extract<Tab, { kind: "structure" }> }) {
-  const all = state.tables[t.db], table = Array.isArray(all) ? all.find((x) => x.name === t.table) : undefined, c = changesOf(t.db, t.table);
-  if (!table) return <p class="pad quiet">{typeof all === "string" ? all : "This table isn't there any more."}</p>;
-  return (
-    <div class="pane pad">
-      <h1>{table.name}</h1>
-      <p class="quiet">{table.kind === "keys" ? "All keys of this database" : `A ${table.kind}`}{table.about_rows != null && ` with about ${table.about_rows.toLocaleString("en")} ${table.kind === "keys" ? "keys" : "rows"}`}, {(table.bytes / 1e6).toFixed(1)} MB</p>
-      {c && c.structure.length > 0 && <div class="box wait"><h2 class="honey">Since the checkpoint</h2><ul>{c.structure.map((s) => <li key={s}>{s}</li>)}</ul></div>}
-      <table class="plain"><thead><tr><th>Column</th><th>Type</th><th></th><th>Default</th></tr></thead><tbody>
-        {table.columns.map((c) => <tr key={c.name} onContextMenu={menuOn(() => columnEntries(t.db, t.table, c.name))}><td><b>{c.name}</b>{table.key.includes(c.name) && <small class="honey"> key</small>}</td><td><code>{c.kind}</code></td><td class="quiet">{c.nullable ? "may be empty" : ""}{c.generated ? "worked out by the database" : ""}</td><td class="quiet"><code>{c.default}</code></td></tr>)}
-      </tbody></table>
-      {table.links.map((l) => <p key={l.columns.join()} onContextMenu={menuOn(() => tableEntries(t.db, l.to))}>{l.columns.join(", ")} <span class="quiet">points to</span> <button class="link" onClick={() => openTab({ kind: "structure", db: t.db, table: l.to })}>{l.to}</button> <span class="quiet">({l.to_columns.join(", ")})</span></p>)}
-      <p><Button a="Open the Table" /></p>
-    </div>
-  );
-}
-
 function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   const e = t.entry, stopped = e.what === "stopped";
   return (
@@ -112,8 +96,8 @@ function EventTab({ t }: { t: Extract<Tab, { kind: "event" }> }) {
   );
 }
 
-const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.table);
-const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind);
+const nameOf = (t: Tab) => (t.kind === "start" ? "Start" : t.kind === "question" ? t.name ?? `Question ${t.number}` : t.kind === "event" ? eventName(t.entry.what)[1] : t.kind === "changes" ? `${t.table}: before and now` : t.kind === "overview" ? "What changed" : t.kind === "structure" ? `${t.table}: structure` : t.kind === "others" ? "Functions and more" : t.table);
+const signOf = (t: Tab): Name => (t.kind === "table" ? kindOfTable(tableOf(t.db, t.table)?.kind) : t.kind === "event" ? "record" : t.kind === "overview" ? "changes" : t.kind === "others" ? "list" : t.kind);
 function Tabs() {
   const box = useRef<HTMLDivElement>(null), [land, setLand] = useState<number | null>(null);
   useLayoutEffect(() => { box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [state.tab, state.tabs.length]);
@@ -164,6 +148,7 @@ function Middle() {
       {t.kind === "overview" && <OverviewTab t={t} />}
       {t.kind === "question" && <QuestionTab t={t} key={t.number} />}
       {t.kind === "structure" && <StructureTab t={t} />}
+      {t.kind === "others" && <OthersTab t={t} />}
       {t.kind === "event" && <EventTab t={t} />}
     </section>
   );
@@ -264,7 +249,7 @@ async function confirm() {
 function App() {
   const t = tab();
   const now = "db" in t ? db(t.db) : undefined;
-  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
+  const crumb = [now?.name, "table" in t ? t.table : "", t.kind === "changes" ? "before and now" : t.kind === "overview" ? "what changed" : t.kind === "structure" ? "structure" : t.kind === "others" ? "functions and more" : t.kind === "question" ? `Question ${t.number}` : ""].filter(Boolean).join(" › ");
   const waits = Object.values(state.changes).some((c) => typeof c === "object" && c.tables.some((x) => !x.rows.length || x.rows.some((r) => !r.reviewed)));
   const news = state.record.some((e) => e.what === "stopped" && e.time > state.heardUpTo);
   const strip = [["databases", "database", "1", false], ["changes", "changes", "0", waits], ["record", "record", "9", news]] as const;

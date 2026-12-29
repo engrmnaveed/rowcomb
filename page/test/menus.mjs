@@ -23,7 +23,8 @@ async function use(browser, width) {
   mkdirSync(join(at, ".git"), { recursive: true });
   const sql = (name, text) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", join(at, name), text], { encoding: "utf8" }).trim();
   sql("orchard.db", `create table trees (id integer primary key, kind text, field text); insert into trees values (1, 'Apple', 'North'), (2, 'Pear', null), (3, 'Plum', 'South'), (4, 'Quince', 'North');
-    create table harvests (id integer primary key, tree integer references trees, kilos real); insert into harvests values (1, 1, 2.5), (2, 2, 4); create table empty (id integer primary key, words text)`);
+    create table harvests (id integer primary key, tree integer references trees, kilos real check (kilos >= 0)); create index by_kind on trees (kind) where id > 0;
+    create trigger grown after insert on trees begin select 1; end; create view heavy as select * from harvests where kilos > 3; insert into harvests values (1, 1, 2.5), (2, 2, 4); create table empty (id integer primary key, words text)`);
   sql("live.db", "create table people (id integer primary key, name text); insert into people values (1, 'Somebody real')");
   run("label", "live.db", "production");
   // Nothing listens on this port.
@@ -248,10 +249,24 @@ async function use(browser, width) {
   await until("the structure", () => page.locator(".pane table.plain").count());
   await everywhere("a structure");
   await only("a column of a structure", page.locator(".pane tbody tr").nth(1), "Show it in the table", "Filter by words…");
-  await only("the room below a structure", empty, "Open", "Ask about it");
+  await only("the room beside a structure", page.locator(".pane h1"), "Open", "Ask about it");
   await right("a column", page.locator(".pane tbody tr").nth(1)); await choose("Filter by words…");
   await until("the filter begins", async () => (await page.locator(".where input").first().inputValue()).startsWith("words"));
   await page.locator(".where input").first().fill(""); await press("Escape");
+  // What a table is made of, in the words of the database, and what leads here from others.
+  await table("trees");
+  await act("Structure of This Table");
+  await until("its index", async () => (await page.locator(".parts pre").allInnerTexts()).some((x) => /create index by_kind on trees \(kind\) where id > 0/i.test(x)));
+  await see("points here, to");
+  assert.deepEqual(await page.locator(".parts h2").allInnerTexts(), ["Links", "Indexes", "Triggers", "How it is made"]);
+  await everywhere("a structure with all its parts");
+  await only("an index", page.locator(".parts .part-of").first(), "Copy how it is made", "Copy its name");
+  await page.locator(".parts .link", { hasText: "harvests" }).click();
+  await until("the other table", async () => (await page.locator(".pane h1").innerText()) === "harvests");
+  await until("how it is made", async () => (await page.locator(".parts pre").last().innerText()).includes("check (kilos >= 0)"));
+  await act("Databases"); await right("the database", line("orchard.db")); await choose("Functions and more");
+  await see("There is nothing in it besides its tables and views");
+  await everywhere("functions and more");
   await table("trees");
   await act("Compare This Table with the Checkpoint");
   await until("the comparison", () => page.locator(".half").count());

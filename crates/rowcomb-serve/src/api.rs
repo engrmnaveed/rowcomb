@@ -50,7 +50,8 @@ pub fn answer(app: &App, what: &str, v: &Value, who: Who) -> Answer {
         "record" => Ok(json!({"record": app.record(300)?})),
         "look" => Ok(app.look()),
         "keep" => app.keep_look(&v["look"]).map(|()| json!({})),
-        "structure" => app.structure(text(v, "database")?, None).map(|a| a.json),
+        "structure" => app.structure(text(v, "database")?, v["table"].as_str()).map(|a| a.json),
+        "others" => app.others(text(v, "database")?).map(|a| a.json),
         "rows" => app.rows(text(v, "database")?, text(v, "table")?, &window(v), who).map(|a| a.json),
         "count" => Ok(json!({"rows": app.count(text(v, "database")?, text(v, "table")?, &window(v), who)?})),
         "ask" => {

@@ -137,6 +137,14 @@ impl Table {
     pub fn shown(&self) -> String {
         if ["public", "main", ""].contains(&self.schema.as_str()) { self.name.clone() } else { format!("{}.{}", self.schema, self.name) }
     }
+    /// Whether an object's full name means this table. Each database writes it in its own way: with a schema or without, in quotes of two
+    /// kinds.
+    pub fn is_called(&self, full: &str) -> bool {
+        let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+        let names = [self.name.clone(), quoted(&self.name), format!("`{}`", self.name.replace('`', "``"))];
+        let bare = ["", "main", "public"].contains(&self.schema.as_str()) && names.iter().any(|n| n == full);
+        bare || [self.schema.clone(), quoted(&self.schema)].iter().any(|s| names.iter().any(|n| format!("{s}.{n}") == full))
+    }
 }
 
 /// Something that can be made again: a table, an index, a view and so on.
@@ -150,6 +158,20 @@ pub struct Object {
     pub of: Option<String>,
     /// Makes it.
     pub sql: String,
+}
+
+impl Object {
+    /// Its name for people: without the table it belongs to, the schema that everybody uses, and quotes.
+    pub fn short(&self) -> String {
+        let own = self.name.strip_prefix(&format!("{} ", self.of.as_deref().unwrap_or(""))).unwrap_or(&self.name);
+        let own = own.trim_start_matches("public.");
+        // Two quotes inside of a name are one that belongs to it. A single one there means that these are two names.
+        let bare = ['"', '`'].iter().find_map(|q| {
+            let (inside, twice) = (own.strip_prefix(*q)?.strip_suffix(*q)?, format!("{q}{q}"));
+            (!inside.replace(&twice, "").contains(*q)).then(|| inside.replace(&twice, &q.to_string()))
+        });
+        bare.unwrap_or_else(|| own.to_string())
+    }
 }
 
 /// The state of something that counts up.
@@ -286,6 +308,12 @@ pub trait Driver: Keep + Send {
     /// Fills in what is only known after a look at some rows, for databases whose tables have no fixed columns. Only for showing it.
     fn describe(&mut self, _tables: &mut [Table]) -> Result<()> {
         Ok(())
+    }
+    /// What one table is made of besides its columns: how it is made, its indexes, rules, links and triggers, and the text of a view, each as
+    /// the database itself writes it. Only for showing it.
+    fn parts(&mut self, t: &Table) -> Result<Vec<Object>> {
+        let itself = |o: &Object| ["table", "view", "materialized view"].contains(&o.kind.as_str()) && t.is_called(&o.name);
+        Ok(self.objects()?.into_iter().filter(|o| o.of.as_ref().map_or_else(|| itself(o), |of| t.is_called(of))).collect())
     }
     /// Lets go of what others may need, until the next use.
     fn let_go(&mut self) {}

@@ -4,7 +4,7 @@ import { keep, look, readLook, setPrivate, used, type ColumnsLook, type KeptTab 
 import type { MenuState } from "./menu";
 import { settle } from "./edit";
 import { meantText, remember } from "./question";
-import { ask, listen, type Change, type Changes, type Db, type Entry, type Rows, type Start, type Table, type Value } from "./api";
+import { ask, listen, type Change, type Changes, type Db, type Entry, type Part, type PointedAt, type Rows, type Start, type Table, type Value } from "./api";
 
 export interface GridState {
   rows: Value[][]; columns: string[]; kinds: string[]; key: string[];
@@ -35,7 +35,8 @@ export interface GridState {
 export type Tab =
   | { kind: "start" }
   | { kind: "table"; db: string; table: string; grid: GridState; details: boolean; /** Which field is being typed in. */ finding: false | "where" | "find" }
-  | { kind: "structure"; db: string; table: string }
+  | { kind: "structure"; db: string; table: string; parts?: Part[]; pointed?: PointedAt[]; why?: string }
+  | { kind: "others"; db: string; parts?: Part[]; why?: string }
   | { kind: "changes"; db: string; table: string; row: number; /** What the user chose, and what is on the screen. */ wide: boolean | null; shown?: boolean;
       /** Kinds of rows that aren't shown, the rows that are ticked, and where the last tick was. */ without?: ("new" | "changed" | "gone")[]; ticks?: string[]; lastTick?: string }
   | { kind: "overview"; db: string }
@@ -168,7 +169,7 @@ export function tell(text: string, more: { action?: Told["action"]; bad?: boolea
   const end = () => { if (state.told !== told) return; const left = told.until - Date.now(); if (left > 0) setTimeout(end, left); else { state.told = null; draw(); } };
   end();
 }
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function begin() {
   try {
@@ -210,6 +211,7 @@ function restore() {
     if (k.kind === "question") { questions++; state.tabs.push({ kind: "question", db: k.db, number: questions, name: k.name, text: k.text ?? "", cursor: [0, 0], asked: "", answer: null, milliseconds: 0, more: false, why: "", busy: false }); }
     else if (k.table && k.kind === "table") state.tabs.push({ kind: "table", db: k.db, table: k.table, details: false, finding: false, grid: { ...emptyGrid(), filter: k.filter ?? "", where: k.filter ?? "", find: k.find ?? "", typed: k.find ?? "", sort: k.sort ?? null, down: !!k.down } });
     else if (k.table && k.kind === "structure") state.tabs.push({ kind: "structure", db: k.db, table: k.table });
+    else if (k.kind === "others") state.tabs.push({ kind: "others", db: k.db });
     else if (k.kind === "overview") state.tabs.push({ kind: "overview", db: k.db });
     else if (k.table && k.kind === "changes") state.tabs.push({ kind: "changes", db: k.db, table: k.table, row: 0, wide: null });
   }
@@ -218,11 +220,11 @@ function restore() {
 /** Remembers what is open, for the next time that the page is loaded. */
 export function keepTabs() {
   look.open = [...state.open];
-  const kept = (t: Tab) => ["table", "structure", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
+  const kept = (t: Tab) => ["table", "structure", "others", "changes", "question", "overview"].includes(t.kind) && "db" in t && mayRestore(t.db);
   look.tabs = state.tabs.filter(kept).flatMap((t): KeptTab[] => {
     if (t.kind === "table") return [{ kind: t.kind, db: t.db, table: t.table, filter: t.grid.filter, find: t.grid.find, sort: t.grid.sort, down: t.grid.down }];
     if (t.kind === "structure" || t.kind === "changes") return [{ kind: t.kind, db: t.db, table: t.table }];
-    if (t.kind === "overview") return [{ kind: t.kind, db: t.db }];
+    if (t.kind === "overview" || t.kind === "others") return [{ kind: t.kind, db: t.db }];
     return t.kind === "question" ? [{ kind: t.kind, db: t.db, text: t.text, name: t.name }] : [];
   });
   look.tab = state.tabs.slice(0, state.tab + 1).filter(kept).length;

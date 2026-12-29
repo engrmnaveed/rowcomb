@@ -10,6 +10,9 @@ export interface Column { name: string; kind: string; nullable: boolean; default
 export interface Table {
   name: string; /** Empty where there are none. */ schema: string; kind: string; columns: Column[]; key: string[]; links: { columns: string[]; to: string; to_columns: string[] }[]; about_rows: number | null; bytes: number; too_large: boolean;
 }
+/** An index, a rule, a trigger and so on, with the statement that makes it. */
+export interface Part { kind: string; name: string; sql: string }
+export interface PointedAt { from: string; columns: string[]; to_columns: string[] }
 export interface Rows { columns: string[]; kinds: string[]; rows: Value[][]; more: boolean; /** Of a very long value, only the beginning is here. */ cut?: boolean; key?: string[]; milliseconds?: number }
 export interface Change { id: string; key: Value[]; before: Value[] | null; now: Value[] | null; reviewed: boolean }
 export interface TableChanges {

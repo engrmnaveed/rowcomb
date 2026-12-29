@@ -1,7 +1,7 @@
 //! Rolling back.
 use crate::{
     Changes, Checkpoint, Copy, Kept, Kind, Print, Result, Store,
-    compare::{difference, means, same_columns},
+    compare::{difference, same_columns},
     short,
     store::is_later,
 };
@@ -190,9 +190,9 @@ impl Store {
             let is = db.objects()?;
             let mine = |o: &Object| match scope {
                 Scope::Everything => true,
-                _ => {
-                    plan.iter().any(|b| o.of.as_ref().is_some_and(|n| means(n, &b.table)) || o.kind == "table" && means(&o.name, &b.table))
-                }
+                _ => plan
+                    .iter()
+                    .any(|b| o.of.as_ref().is_some_and(|n| b.table.is_called(n)) || o.kind == "table" && b.table.is_called(&o.name)),
             };
             if let Some(o) = c.objects.iter().find(|o| mine(o) && !is.contains(o)) {
                 return Err(format!("The {} {} didn't come back as it was, so nothing was rolled back", o.kind, o.name));

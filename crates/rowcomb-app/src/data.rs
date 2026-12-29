@@ -7,7 +7,7 @@ use crate::{
     vault,
 };
 use rowcomb_drivers::{
-    Driver, Refused, Rows, Table, Way, Window,
+    Driver, Object, Refused, Rows, Table, Way, Window,
     mongo::{Candidate, Failure, Mongo},
     mysql::Mysql,
     names,
@@ -70,6 +70,10 @@ fn plainly(why: &str, at: &At) -> String {
     };
     let own = said.unwrap_or_else(|| why.rsplit(": ").next().unwrap_or(why)).trim_end_matches('.');
     format!("{what} ({own})")
+}
+
+fn part(o: &Object) -> Value {
+    json!({"kind": o.kind, "name": o.short(), "sql": o.sql})
 }
 
 impl App {
@@ -253,18 +257,40 @@ impl App {
         })
     }
 
+    /// What there is in a database that belongs to no table: functions, types, sequences and the like.
+    pub fn others(&self, name: &str) -> Result<Answer> {
+        let d = self.database(name)?;
+        let mut all = self.open(&d)?.objects()?;
+        let own = ["table", "view", "materialized view", "schema", "owner", "rights", "comment", "sequence owner"];
+        all.retain(|o| o.of.is_none() && !own.contains(&o.kind.as_str()));
+        let text = all.iter().map(|o| format!("{} {}\n{}", o.kind, o.short(), o.sql.trim())).collect::<Vec<_>>().join("\n\n");
+        let text = if all.is_empty() { "There is nothing in it besides its tables and views".into() } else { text };
+        Ok(Answer { json: json!({"version": VERSION, "database": d.name, "others": all.iter().map(part).collect::<Vec<_>>()}), text })
+    }
+
     pub fn structure(&self, name: &str, table: Option<&str>) -> Result<Answer> {
         let d = self.database(name)?;
         let mut db = self.open(&d)?;
         let all = db.tables()?;
+        // What points to a table stands at the others.
+        let here = table.map(|t| self.find_table(&all, t)).transpose()?.map_or(vec![], |t| {
+            all.iter().flat_map(|o| o.links.iter().filter(|l| l.to == t.shown()).map(|l| (o.shown(), l.clone()))).collect::<Vec<_>>()
+        });
         let mut all = match table {
             Some(t) => vec![self.find_table(&all, t)?],
             None => all,
         };
         db.describe(&mut all)?;
+        let mut parts = if table.is_some() { db.parts(&all[0])? } else { vec![] };
+        parts.retain(|o| !["owner", "sequence owner"].contains(&o.kind.as_str()));
         drop(db);
         let one = |t: &Table| json!({"name": t.shown(), "schema": t.schema, "kind": t.kind, "columns": t.columns, "key": t.key, "links": t.links, "about_rows": t.rows, "bytes": t.bytes, "too_large": t.bytes > self.large_from});
-        let json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
+        let mut json = json!({"version": VERSION, "database": d.name, "label": d.label.map(Label::word), "tables": all.iter().map(one).collect::<Vec<_>>()});
+        if table.is_some() {
+            json["tables"][0]["parts"] = parts.iter().map(part).collect();
+            json["tables"][0]["pointed_at"] =
+                here.iter().map(|(from, l)| json!({"from": from, "columns": l.columns, "to_columns": l.to_columns})).collect();
+        }
         let text = if table.is_some() {
             let t = &all[0];
             let mark = |c: &str| if t.key.iter().any(|k| k == c) { "key" } else { "" };
@@ -278,7 +304,10 @@ impl App {
                 ]
             });
             let links = t.links.iter().map(|l| format!("\n{} points to {} ({})", l.columns.join(", "), l.to, l.to_columns.join(", ")));
-            columns(&rows.collect::<Vec<_>>()) + &links.collect::<String>()
+            let here = here.iter().map(|(from, l)| format!("\n{from} ({}) points here", l.columns.join(", ")));
+            // How the table itself is made says the same as its columns above, but the text of a view stands nowhere else.
+            let parts = parts.iter().filter(|o| o.kind != "table").map(|o| format!("\n\n{} {}\n{}", o.kind, o.short(), o.sql.trim()));
+            columns(&rows.collect::<Vec<_>>()) + &links.chain(here).chain(parts).collect::<String>()
         } else {
             let about = |t: &Table| t.rows.map_or(String::new(), |r| format!("about {r} rows"));
             columns(
