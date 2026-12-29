@@ -151,9 +151,23 @@ Found by holding the product against its own plan on December 29, 2026.
 
 ## 0.3.0, and after it
 
-**SQL Server isn't in 0.3.0.** Its test server comes with licence terms of its own, and whether to accept them isn't decided yet.
+All pieces above went out together on December 30, 2026, except for SQL Server. Then the whole product was held against the original plan once more. This is what is still missing.
 
-All pieces above go out together. Then the whole product is held against the original plan once more, and what is still missing gets its own pieces here.
+| Piece | Where it stands | Proof |
+|---|---|---|
+| **Ten people outside the project** | Nobody has used it for a week yet. This was the proof of step 3, and nothing we build can stand in for it | Ten developers open it on most working days, and say what they miss |
+| **Finding databases at the first try** | 44 of 69 projects, where the plan wanted 9 of 10. What is missing can be added on the page | [The same measurement](measurements.md#finding-a-projects-databases), with projects that nobody has looked at before |
+| **8.5** SQL Server | Not begun. Its test server comes with licence terms of its own, and whether to accept them isn't decided | As above |
+| **Tables above 1 GB** | Not copied unless somebody asks. The plan wanted to say at least which rows of them changed, and Rowcomb only says that it doesn't know | A large table is changed, and the rows are named without a copy |
+| **Signed packages** for macOS and Windows | Not begun. The install command works without | Saved passwords open without a question after an update |
+
+**Never tried,** so we don't know: a real cluster at MongoDB Atlas, Safari itself (its engine is tested), DuckDB on Windows by hand, and DuckDB's own extensions. **Not there:** keys with a password of their own, for `ssh` and for certificates.
+
+**Small things that we know of**
+
+- In Safari's engine, Enter doesn't send a form while the cursor stands in the field for a type. The button does
+- On Windows, a long question to DuckDB goes on if Rowcomb is stopped in the middle, and a trial is kept from writing by a rule about its text alone
+- An agent that starts Rowcomb inside a terminal of its own making is taken for a person. The guard stops the usual ways, and not one from Python
 
 ## Where the tests with real databases run
 
