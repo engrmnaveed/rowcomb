@@ -291,7 +291,10 @@ async function use(browser, width) {
   await see("It is called before the harvest now, and stays");
   await until("its name", async () => (await page.locator(".point b").allInnerTexts()).includes("before the harvest"));
   assert.equal(run("checkpoints", "orchard.db").checkpoints[0].name, "before the harvest");
-  await only("one with a name", page.locator(".point").first(), "Give it another name…");
+  // Nor can it take a name away from one, or put another state under it.
+  const named = await right("one with a name", page.locator(".point").first(), "Copy the command that gives it another name");
+  assert.ok(!named.some((x) => /^(give|keep)/i.test(x)), "an agent can press what is on the page");
+  await press("Escape");
   await act("New Question");
   const question = page.locator(".editor textarea");
   await question.fill("select kind from trees");
