@@ -2,6 +2,11 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **The guard took a database for one on this computer** if the project's own code works out the host or the port, or takes the settings from elsewhere: `host: hostOf(region)` in the development part of a Knex, Drizzle, Rails or Phoenix project, `port: portOf(region)` in any of them and in Django, or `{ ...rest, database: 'orchard' }`. It was called local, and a command that destroys it was let through. Now Rowcomb says that it doesn't know where this leads, and treats it like production. If you know that it is yours alone, give it the label `local` once
+- **More databases are found by themselves,** also where the code names them: connection pools in JavaScript, Python and PHP, Sequelize, TypeORM, MikroORM, LoopBack, Keystone, Peewee, Tortoise, CodeIgniter, CakePHP, Yii, Drupal, Joomla, Magento, Moodle and other PHP applications, Mongoid, JDBC and R2DBC, Hibernate, Flyway, Liquibase, `web.config`, dbt, Airflow, Odoo, Streamlit, Rocket, Vapor, `.envrc`, `mise.toml` and Makefiles
+
 ## 0.3.0
 
 Rowcomb is a whole database application now: ask why a question is slow, change structure with forms, bring files in, and compare two databases. DuckDB and ClickHouse are new.

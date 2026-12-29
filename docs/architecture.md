@@ -102,7 +102,12 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 | Compose files | Database services, their ports and settings |
 | `prisma/schema.prisma`, `drizzle.config.*` | Which setting holds the address |
 | `config/database.yml`, `application.properties`, `appsettings.json`, `config/*.exs` | Connections of Rails, Spring, .NET and Phoenix, per environment |
+| Settings in TOML, INI, YAML, JSON and XML, and code that is called or placed like settings | Whole addresses, and groups of host, port and name |
 | The environment of the shell it was started from | The same names |
+
+**One reader takes code apart, whatever the language.** Brackets inside of brackets, with names in front of values, look much the same in JavaScript, Python, PHP, Ruby, Java and Go. So `mysql.createPool({ host: "localhost" })` is a setting `host` in a part called `mysql.createPool`. [The setups that it has to understand](../crates/rowcomb-reach/tests/setups.txt) are a test.
+
+**What can't be read stays unread.** `host: hostOf(region)`, a port that the code works out, `...rest`, or the parameter of a function: nobody knows where that leads without running it. It never becomes the usual port or this computer, also not in a file for development. [Another test](../crates/rowcomb-reach/tests/setups.rs) asks this in many forms.
 
 **A password found in a project stays in its file.** It is read at the moment of connecting, and no copy is kept.
 
