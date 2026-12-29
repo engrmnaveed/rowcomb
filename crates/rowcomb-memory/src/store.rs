@@ -200,6 +200,12 @@ impl Store {
         all.filter_map(|e| e.metadata().ok()).filter(|m| is_another(m, &mut seen)).map(|m| m.len()).sum()
     }
 
+    /// What this one takes of the disk, besides files that were seen in others already.
+    fn adds(&self, id: &str, seen: &mut HashSet<(u64, u64)>) -> u64 {
+        let files = fs::read_dir(self.dir.join(id)).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok());
+        files.filter(|m| is_another(m, seen)).map(|m| m.len()).sum()
+    }
+
     /// Takes a checkpoint. `large` allows tables above 1 GB. `news` hears about every table before it is copied.
     pub fn take(&self, db: &mut dyn Keep, kind: Kind, why: &str, copy: Copy, news: News) -> Result<Checkpoint> {
         self.take_beside(db, kind, why, copy, None, news)
@@ -343,11 +349,23 @@ impl Store {
             }
         }
         // A few of a large database can take more of the disk than many of a small one.
-        let mut left = self.all();
-        while self.space() > self.most_space {
-            let last_of = |c: &Checkpoint| left.iter().find(|o| o.kind == c.kind).is_some_and(|o| o.id == c.id);
-            let Some(i) = left.iter().rposition(|c| c.name.is_none() && Some(&c.id) != needed.as_ref() && !last_of(c)) else { break };
-            let _ = fs::remove_dir_all(self.dir.join(&left.remove(i).id));
+        let all = self.all();
+        let last_of = |c: &Checkpoint| all.iter().find(|o| o.kind == c.kind).is_some_and(|o| o.id == c.id);
+        let (stay, can_go): (Vec<_>, Vec<_>) = all.iter().partition(|c| c.name.is_some() || Some(&c.id) == needed.as_ref() || last_of(c));
+        let mut seen = HashSet::new();
+        for c in stay {
+            self.adds(&c.id, &mut seen);
+        }
+        // From the newest to the oldest: each one stays as long as there is room for what only it and older ones have.
+        let mut taken = 0;
+        for c in can_go {
+            let more = self.adds(&c.id, &mut seen);
+            // One that shares its rows with others takes next to nothing, and to delete it would win nothing.
+            if more > self.most_space / 1000 && taken + more > self.most_space {
+                let _ = fs::remove_dir_all(self.dir.join(&c.id));
+            } else {
+                taken += more;
+            }
         }
         // What was left behind by a program that ended in the middle of a checkpoint, a day ago or more.
         for e in fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')) {

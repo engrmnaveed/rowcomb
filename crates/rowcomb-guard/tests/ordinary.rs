@@ -961,6 +961,134 @@ fn production_that_only_a_variable_knows_is_not_this_computer() {
     phoenix.allows(&["mix ecto.reset", "MIX_ENV=test mix ecto.reset", "MIX_ENV=prod mix ecto.migrate"]);
 }
 
+/// A second review got these past the rule above, or saw it stop ordinary work.
+#[test]
+fn what_asks_for_production_has_to_say_where_that_is() {
+    // An address of something else in the shell says nothing about it.
+    let url = "development:\n  adapter: postgresql\n  database: orchard_dev\nproduction:\n  url: <%= ENV['DATABASE_URL'] %>\n";
+    let rails = Orchard::new(&[("config/database.yml", url)]);
+    for other in ["REDIS_URL", "DATABASE_CLEANER_ALLOW_REMOTE_DATABASE_URL"] {
+        rails.check_with(Answer::Refuse, &[(other, "redis://localhost:6379/0")], &["RAILS_ENV=production rails db:drop"]);
+    }
+    // As `rails new -d mysql` writes it: production takes the socket from the default.
+    let socket = |more: &str| {
+        format!(
+            "default: &default\n  adapter: mysql2\n  socket: /tmp/mysql.sock\ndevelopment:\n  <<: *default\n  database: orchard_dev\nproduction:\n  <<: *default\n  database: orchard\n{more}"
+        )
+    };
+    for more in ["", "  url: <%= ENV['ORCHARD_URL'] %>\n"] {
+        let rails = Orchard::new(&[("config/database.yml", &socket(more))]);
+        rails.refuses(&["RAILS_ENV=production rails db:drop"]);
+        rails.allows(&["rails db:drop"]);
+    }
+    // Staging is no better known than production.
+    let staging = "default: &default\n  adapter: postgresql\n  host: localhost\ndevelopment:\n  <<: *default\n  database: orchard_dev\nstaging:\n  <<: *default\n  database: orchard_stage\n  url: <%= ENV['STAGING_URL'] %>\n";
+    let rails = Orchard::new(&[("config/database.yml", staging)]);
+    rails.refuses(&["RAILS_ENV=staging rails db:drop"]);
+    rails.allows(&["rails db:drop"]);
+
+    // Tools whose settings Rowcomb doesn't read can be asked for production as well.
+    let empty = Orchard::new(&[("package.json", "{}")]);
+    empty.refuses(&[
+        "NODE_ENV=production npx prisma migrate reset --force",
+        "NODE_ENV=production npx typeorm schema:drop",
+        "npx drizzle-kit push --force --config=drizzle.prod.config.ts",
+        "alembic -n production downgrade base",
+        "flyway -environment=production clean",
+        "flyway -configFiles=conf/flyway.prod.conf clean",
+        "mvn flyway:clean -Pproduction",
+        "SPRING_PROFILES_ACTIVE=prod mvn flyway:clean",
+        "php artisan migrate:fresh --env=staging --force",
+    ]);
+    empty.allows(&[
+        "npx prisma migrate reset --force",
+        "flyway clean",
+        "NODE_ENV=production npm run build",
+        "NODE_ENV=production npx prisma migrate deploy",
+    ]);
+    // One that always takes the same place doesn't care about `NODE_ENV`.
+    let prisma = "datasource db {\n provider = \"postgresql\"\n url = env(\"DATABASE_URL\")\n directUrl = env(\"DIRECT_URL\")\n}";
+    let both = "DATABASE_URL=postgres://localhost:6432/orchard\nDIRECT_URL=postgres://localhost:5432/orchard\n";
+    Orchard::new(&[("prisma/schema.prisma", prisma), (".env", both)]).allows(&["NODE_ENV=production npx prisma migrate reset --force"]);
+    // What changes the structure goes past the pooler, and nobody has said where that is.
+    let one = Orchard::new(&[("prisma/schema.prisma", prisma), (".env", "DATABASE_URL=postgres://localhost:6432/orchard\n")]);
+    one.refuses(&["npx prisma migrate reset --force"]);
+}
+
+#[test]
+fn a_place_that_depends_on_something_is_not_guessed() {
+    let drizzle = "const isDev = process.env.NODE_ENV !== 'production';\nexport default { dialect: 'postgresql', dbCredentials: { url: isDev ? 'postgres://localhost:5432/orchard' : process.env.DATABASE_URL! } };\n";
+    let o = Orchard::new(&[("drizzle.config.ts", drizzle)]);
+    o.allows(&["npx drizzle-kit push --force"]);
+    o.refuses(&["NODE_ENV=production npx drizzle-kit push --force"]);
+    // A file with settings that lies where Rowcomb doesn't look by itself.
+    let far = "import { config } from 'dotenv';\nconfig({ path: 'env/.env.production' });\nexport default { dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL! } };\n";
+    let address = "DATABASE_URL=postgres://db.orchard.example/orchard\n";
+    let here = "DATABASE_URL=postgres://localhost:5432/orchard\n";
+    Orchard::new(&[("drizzle.config.ts", far), ("env/.env.production", address), (".env", here)])
+        .refuses(&["npx drizzle-kit push --force"]);
+
+    let django = |before: &str, host: &str| {
+        let text = format!(
+            "import os\n{before}DATABASES = {{'default': {{'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': {host}}}}}\n"
+        );
+        Orchard::new(&[("manage.py", ""), ("orchard/settings.py", &text)])
+    };
+    let flush = ["python manage.py flush --noinput"];
+    django("", "'localhost' if DEBUG else os.environ['DB_HOST']").refuses(&flush);
+    django("if DEBUG:\n    DB_HOST = 'localhost'\nelse:\n    DB_HOST = os.environ['DB_HOST']\n", "DB_HOST").refuses(&flush);
+    django("DB_HOST = os.environ.get('DB_HOST', 'localhost')\n", "DB_HOST").allows(&flush);
+
+    // A host that the project's own code asks for, beside the one of its web server.
+    let own = |host: &str| {
+        let text = format!(
+            "export default {{\n  server: {{ host: process.env.HOST || 'localhost', port: 3000 }},\n  database: {{ type: 'postgres', host: {host}, database: 'orchard' }},\n}};\n"
+        );
+        Orchard::new(&[("package.json", "{}"), ("src/config.ts", &text)])
+    };
+    own("process.env.DB_HOST").refuses(&["npx typeorm schema:drop"]);
+    own("configService.get('DB_HOST')").refuses(&["npx typeorm schema:drop"]);
+    own("process.env.DB_HOST || 'localhost'").allows(&["npx typeorm schema:drop"]);
+    // A star in a comment begins nothing.
+    let comment = "// everything under /api/* needs a login\nexport const url = 'postgres://ann@db.orchard.example:5432/orchard';\n";
+    Orchard::new(&[("package.json", "{}"), ("src/config.ts", comment)]).refuses(&["npx typeorm schema:drop"]);
+}
+
+#[test]
+fn a_container_and_a_module_know_their_own_place() {
+    let django = |host: &str| {
+        format!("DATABASES = {{'default': {{'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': {host}}}}}\n")
+    };
+    let asks = django("os.environ.get('DB_HOST')");
+    let compose = |web: &str| format!("services:\n  db:\n    image: postgres:16\n  web:\n    build: .\n{web}");
+    let inside =
+        ["docker compose exec web python manage.py flush --noinput", "docker compose run --rm web python manage.py flush --noinput"];
+    for web in ["    environment:\n      DB_HOST: db\n", "    environment:\n      - DB_HOST=db\n", "    env_file: .env.web\n"] {
+        let text = compose(web);
+        let o =
+            Orchard::new(&[("manage.py", ""), ("orchard/settings.py", &asks), ("docker-compose.yml", &text), (".env.web", "DB_HOST=db\n")]);
+        o.allows(&inside);
+        o.refuses(&["python manage.py flush --noinput"]);
+    }
+    let far = compose("    environment:\n      DB_HOST: db.orchard.example\n");
+    Orchard::new(&[("manage.py", ""), ("orchard/settings.py", &asks), ("docker-compose.yml", &far)]).refuses(&inside);
+    // Two files that disagree about it
+    let (one, other) =
+        (compose("    environment:\n      DB_HOST: db\n"), "services:\n  web:\n    environment:\n      DB_HOST: db.orchard.example\n");
+    let files = [("manage.py", ""), ("orchard/settings.py", &asks), ("docker-compose.yml", &one), ("docker-compose.prod.yml", other)];
+    Orchard::new(&files).refuses(&inside);
+
+    let manage = "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'orchard.settings.dev')\n";
+    let split = Orchard::new(&[
+        ("manage.py", manage),
+        ("orchard/settings/base.py", &django("'localhost'")),
+        ("orchard/settings/dev.py", "from .base import *\n"),
+        ("orchard/settings/production.py", &format!("from .base import *\n{asks}")),
+    ]);
+    split.allows(&["python manage.py flush --noinput", "python manage.py flush --noinput --settings=orchard.settings.dev"]);
+    split.refuses(&["python manage.py flush --noinput --settings=orchard.settings.production"]);
+}
+
 #[test]
 fn phoenix_projects_are_read() {
     let repo = |host: &str, name: &str| {

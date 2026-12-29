@@ -51,7 +51,7 @@ fn one_with_a_name_is_never_cleaned_away() {
     assert!(store.call(&id, "name 20").unwrap_err().contains("20 checkpoints"));
 }
 
-/// However few checkpoints there are, together they only take so much of the disk.
+/// However few checkpoints there are, together they only take so much of the disk, besides those that always stay.
 #[test]
 fn checkpoints_of_a_large_database_make_room_earlier() {
     let dir = tempfile::tempdir().unwrap();
@@ -59,23 +59,37 @@ fn checkpoints_of_a_large_database_make_room_earlier() {
     let c = Connection::open(&file).unwrap();
     c.execute_batch("create table trees (id integer primary key, noise blob)").unwrap();
     let mut store = Store::new(&dir.path().join("state"), "orchard");
-    store.most_space = 350_000;
-    let take = |store: &Store, kind: Kind| {
-        // Nothing that could be written shorter, and another one each time.
-        c.execute_batch("delete from trees; insert into trees (noise) values (randomblob(50000))").unwrap();
+    let take = |store: &Store, kind: Kind, new: bool| {
+        // Nothing that could be written shorter, and another one each time. Without a change, the files are shared.
+        if new {
+            c.execute_batch("delete from trees; insert into trees (noise) values (randomblob(50000))").unwrap();
+        }
         std::thread::sleep(std::time::Duration::from_millis(3));
         store.take(&mut Sqlite::connect(&file, false).unwrap(), kind, "Test", Copy::Usual, &mut |_, _, _| {}).unwrap().id
     };
-    let first = take(&store, Kind::Start);
+    let ids = |store: &Store| store.all().into_iter().map(|c| c.id).collect::<Vec<_>>();
+    let first = take(&store, Kind::Start, true);
     store.call(&first, "before the harvest").unwrap();
-    let command = take(&store, Kind::Command);
-    let all: Vec<String> = (0..5).map(|_| take(&store, Kind::Start)).collect();
-    let left: Vec<String> = store.all().into_iter().map(|c| c.id).collect();
-    assert!(store.space() <= 350_000, "{}", store.space());
-    assert!(left.len() < 7 && left.contains(&first) && left.contains(&command) && left.contains(&all[4]), "{left:?}");
+    let one = store.space();
+    let command = take(&store, Kind::Command, true);
+    // Room for one more than those that always stay, and a half.
+    store.most_space = one * 3 / 2;
+    let all: Vec<String> = (0..4).map(|_| take(&store, Kind::Start, true)).collect();
+    assert_eq!(ids(&store), [&all[3], &all[2], &command, &first].map(String::clone));
+    // What was left behind by a program that ended in the middle takes no room from others.
+    let broken = store.folder().join(".broken");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join("0"), vec![1u8; 500_000]).unwrap();
+    let last = take(&store, Kind::Start, true);
+    assert_eq!(ids(&store), [&last, &all[3], &command, &first].map(String::clone));
+    // Two that hold the same rows only take the room of one, where a file can have two names.
+    #[cfg(unix)]
+    {
+        let same = take(&store, Kind::Start, false);
+        assert_eq!(ids(&store), [&same, &last, &all[3], &command, &first].map(String::clone));
+    }
     // The last one of each kind stays, whatever it takes.
     store.most_space = 1;
-    let last = take(&store, Kind::Start);
-    let left: Vec<String> = store.all().into_iter().map(|c| c.id).collect();
-    assert_eq!(left, [last, command, first]);
+    let last = take(&store, Kind::Start, true);
+    assert_eq!(ids(&store), [&last, &command, &first].map(String::clone));
 }

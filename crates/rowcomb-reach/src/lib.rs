@@ -306,19 +306,34 @@ impl Reach {
                 (label, why, listener, idle)
             }
         };
-        // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
-        let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));
-        // Without a host it would be this computer's own socket. But production mostly gets its place from somewhere that no file shows.
-        let hostless = matches!(&address.at, At::Socket(s) if s.is_empty());
-        if label.is_some() && only_production && hostless {
-            (label, why) =
-                (None, "It names no host, and it comes from settings for production. Something else could say where it is".into());
-        }
-        if label.is_some() && only_production && idle {
-            (label, why) = (
-                None,
-                "It is on this computer and not running, but it comes from settings for production. It could be meant for a tunnel".into(),
-            );
+        // A file for production that names this computer is probably meant for a tunnel that isn't open yet, or something else says where it
+        // is. The same goes for staging.
+        let far = |f: &Find| matches!(f.stage.as_deref(), Some("production" | "staging"));
+        if label.is_some() && !finds.is_empty() && finds.iter().all(far) {
+            let part = finds[0].stage.as_deref().unwrap_or("");
+            match &address.at {
+                At::Socket(s) if s.is_empty() => {
+                    (label, why) =
+                        (None, format!("It names no host, and it comes from settings for {part}. Something else could say where it is"));
+                }
+                At::Socket(_) => {
+                    (label, why) = (
+                        None,
+                        format!(
+                            "It is this computer's own socket, but it comes from settings for {part}. Something else could say where it is"
+                        ),
+                    );
+                }
+                _ if idle => {
+                    (label, why) = (
+                        None,
+                        format!(
+                            "It is on this computer and not running, but it comes from settings for {part}. It could be meant for a tunnel"
+                        ),
+                    );
+                }
+                _ => {}
+            }
         }
         // Then, what the user has said. It was about whoever listened then. For somebody else it only counts if it is stricter than what can
         // be seen, and what it allowed is over.

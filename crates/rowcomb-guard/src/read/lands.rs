@@ -1,15 +1,19 @@
 //! Where a command that destroys something would land.
-use super::{Aim, Around, Hit, clients::UNSEEN, covers, file_of, plain_path, read_file};
+use super::{Aim, Around, Asks, Hit, clients::UNSEEN, covers, file_of, plain_path, read_file};
 use crate::Landing;
 use rowcomb_reach::{
     Database, Reach,
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
     listening::Listening,
-    project::{Tool, databases_in, is_sqlite, stage_of},
+    project::{Project, Tool, databases_in, is_sqlite, stage_of},
     text::{Vars, env_file, fill},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 /// The variables that the databases' own programs read, without anybody writing them out.
 pub(super) const UNSAID: [&str; 7] = ["PGHOST", "PGHOSTADDR", "PGPORT", "PGSERVICE", "PGDATABASE", "MYSQL_HOST", "MYSQL_TCP_PORT"];
@@ -129,9 +133,9 @@ impl Hit {
                     _ => vec![Landing::Hidden(format!("The address stands in {name}, which can't be read."))],
                 }
             }
-            Aim::Tool { tool, file, stage } => match &a.unseen {
+            Aim::Tool { tool, file, stage, asks } => match &a.unseen {
                 Some(why) => vec![Landing::Hidden(format!("{why}."))],
-                None => self.tool(tool, file.as_deref(), stage.as_deref(), reach, here),
+                None => self.tool(tool, file.as_deref(), stage.as_deref(), asks.as_ref(), reach, here),
             },
             _ => vec![],
         }
@@ -345,7 +349,15 @@ impl Hit {
         all
     }
 
-    fn tool(&self, tool: &str, file: Option<&str>, stage: Option<&str>, reach: &Reach, here: &dyn Listening) -> Vec<Landing> {
+    fn tool(
+        &self,
+        tool: &str,
+        file: Option<&str>,
+        stage: Option<&str>,
+        asks: Option<&Asks>,
+        reach: &Reach,
+        here: &dyn Listening,
+    ) -> Vec<Landing> {
         let a = &self.around;
         let p = &reach.project;
         let dir = self.dir_in(reach);
@@ -361,19 +373,39 @@ impl Hit {
         let texts: Vec<Option<String>> = a.env_files.iter().rev().map(|f| a.text_of(f)).collect();
         let settings = |t: &String| env_file(t, &p.outside).into_iter().map(|v| (v.name, v.value)).collect::<Vars>();
         let loaded: Vec<Vars> = texts.iter().flatten().map(settings).collect();
-        let from_files = |n: &str| loaded.iter().find_map(|v| v.get(n)).cloned();
+        // Whether the command, the shell or a file that the command names has said the place, in a variable that the tool really asks.
+        let said = Cell::new(false);
+        let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w));
+        let says = |n: &str, v: Option<String>| {
+            let v = v.filter(|v| !v.is_empty());
+            said.set(said.get() || v.is_some() && place(n));
+            v
+        };
+        let from_files = |n: &str| says(n, loaded.iter().find_map(|v| v.get(n)).cloned());
         let lost = texts.iter().any(|t| t.as_ref().is_none_or(|t| t.contains(UNSEEN)));
         if lost && loaded.iter().all(|l| l.is_empty()) {
             return vec![Landing::Hidden("The file with its settings can't be read.".into())];
         }
-        // One that `unset` has emptied is as good as none.
-        let given = |n: &str| a.set.get(n).filter(|v| !v.is_empty()).cloned();
+        // One that `unset` has emptied is as good as none. A container knows what it is given, and what its compose file says.
+        let service = a.service.as_ref().and_then(|s| p.given.get(s));
+        let given = |n: &str| match &a.container {
+            Some(_) => {
+                let own = a.given.get(n).cloned().or_else(|| self.value_in(&a.handed, n));
+                says(n, own).or_else(|| service.and_then(|s| s.get(n)).filter(|v| !v.is_empty()).cloned())
+            }
+            None => says(n, a.set.get(n).cloned()),
+        };
+        let shell = |n: &str| says(n, p.outside.get(n).filter(|_| a.container.is_none()).cloned());
         // Helpers disagree about what counts more, the shell or the file they load. So both ways are looked at.
         let ways: [Box<Lookup>; 2] = [
-            Box::new(|d, n, s| given(n).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
-            Box::new(|d, n, s| given(n).or_else(|| p.outside.get(n).cloned()).or_else(|| from_files(n)).or_else(|| p.variable(d, n, s))),
+            Box::new(|d, n, s| given(n).or_else(|| from_files(n)).or_else(|| shell(n)).or_else(|| p.in_files(d, n, s))),
+            Box::new(|d, n, s| given(n).or_else(|| shell(n)).or_else(|| from_files(n)).or_else(|| p.in_files(d, n, s))),
         ];
+        // `manage.py` names the settings that count if nobody names others, and they can take the databases from further ones.
+        let modules = if tool == "django" { modules(p, stage, &dir) } else { vec![] };
+        let far = stage.and_then(stage_of).filter(|s| ["production", "staging"].contains(s));
         let mut found: Vec<Address> = vec![];
+        let mut open: Vec<String> = vec![];
         for known in &ways {
             let at = |t: &Tool| t.file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
             let within = |a: &str, b: &str| b.is_empty() || a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
@@ -386,9 +418,9 @@ impl Hit {
                     && match (tool, stage, &t.stage) {
                         // In development, Rails drops the test database as well.
                         ("rails", Some("development"), Some(s)) => s == "development" || s == "test",
-                        ("django", Some(module), _) => {
-                            t.file.trim_end_matches(".py").replace('/', ".").ends_with(module.trim_end_matches(".py"))
-                        }
+                        ("django", _, _) => modules.is_empty() || modules.contains(&t.file),
+                        // Its settings can say one thing for production and another for the rest.
+                        ("drizzle", _, Some(s)) => (s == "production") == asks.is_some(),
                         (_, Some(want), Some(s)) => s == want,
                         _ => true,
                     }
@@ -402,20 +434,22 @@ impl Hit {
                 let own = |w: &str| w.find("://").and_then(|_| Address::read(w.rsplit_once(['=', ' ']).map_or(w, |x| x.1)));
                 let named: Vec<Address> = text.split(|c: char| c.is_whitespace() || "\"'`".contains(c)).filter_map(own).collect();
                 if named.is_empty() && matches!(stage_of(f), Some("production" | "staging")) {
-                    return vec![Landing::Unknown(format!("{f} decides it, and Rowcomb can't read that file."))];
+                    return vec![Landing::Hidden(format!("{f} decides it, and Rowcomb can't read an address there."))];
                 }
                 found.extend(named);
             }
             for t in &tools {
                 let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
-                let own = t
-                    .env_file
-                    .as_ref()
-                    .and_then(|f| p.env_files.iter().find(|(path, _)| path.ends_with(f.trim_start_matches("./"))))
-                    .map(|f| f.1);
+                let own = t.env_file.as_ref().and_then(|f| {
+                    let f = f.trim_start_matches("./");
+                    let known = p.env_files.iter().find(|(path, _)| path.ends_with(f)).map(|f| f.1.clone());
+                    // It can lie in a folder that Rowcomb doesn't look into.
+                    let text = || [p.top.join(at).join(f), p.top.join(f)].iter().find_map(|f| a.text_of(f));
+                    known.or_else(|| Some(settings(&text()?)))
+                });
                 let value = |n: &str| {
                     given(n)
-                        .or_else(|| own.and_then(|v| v.get(n)).cloned())
+                        .or_else(|| own.as_ref().and_then(|v| v.get(n)).cloned())
                         .or_else(|| known(at, n, t.stage.as_deref()))
                         .or_else(|| known(&dir, n, t.stage.as_deref()))
                 };
@@ -424,6 +458,8 @@ impl Hit {
                         address.at = At::File(p.settle(&t.file, path));
                     }
                     found.push(address);
+                } else if let Some(name) = t.unset(&value) {
+                    open.push(name);
                 }
                 // Rails puts `DATABASE_URL` over what its settings say. Phoenix may do so, if somebody has set it on purpose.
                 if (tool == "rails" || tool == "ecto" && given("DATABASE_URL").is_some())
@@ -439,6 +475,9 @@ impl Hit {
         }
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
+        if let Some(name) = open.first() {
+            lands.push(Landing::Hidden(format!("The variable {name} says where it is, and it isn't set here.")));
+        }
         for address in found {
             let d = reach.of(&address, here, a.container.is_some());
             if !seen.contains(&d.identity) {
@@ -452,18 +491,19 @@ impl Hit {
         if lands.is_empty() {
             lands.push(Landing::Unknown("Its settings don't say it.".into()));
         }
-        // Somebody asks for production, and all that can be read leads to this computer. Then something decides that can't be read.
-        let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
-        if stage.and_then(stage_of) == Some("production") {
-            // Unless the settings for production say themselves that it is here, or the command does, or the shell.
-            let place =
-                |v: &Vars| v.iter().any(|(n, v)| !v.is_empty() && about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w)));
-            let own = |l: &Landing| matches!(l, Landing::On(d) if d.hint.as_deref() == Some("production"));
-            let said = place(&a.set) || place(&p.outside) || loaded.iter().any(place) || lands.iter().any(own);
-            if !said && lands.iter().all(|l| local(l) || matches!(l, Landing::Unknown(_))) {
-                lands.push(Landing::Hidden("It asks for production, and nothing that can be read here says where that is.".into()));
-            } else if lands.iter().all(local) {
-                lands.push(Landing::Unknown("It asks for production, and other settings could say where that is.".into()));
+        // Somebody asks for production or staging, and all that can be read leads to this computer. Then something decides that can't be read.
+        // Unless the settings for it say themselves that it is here, or the command does, or the shell.
+        let word = asks.map(|a| a.word.as_str()).or(far);
+        if let Some(word) = word.filter(|_| !said.get()) {
+            let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
+            let own = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.hint.as_deref(), Some("production" | "staging")));
+            let unknown = |l: &Landing| matches!(l, Landing::Unknown(_));
+            // Tools without parts of their own go where they always go, whatever `NODE_ENV` says.
+            let cares = far.is_some() || asks.is_some_and(|a| !a.only_around);
+            if lands.iter().all(|l| unknown(l) || cares && local(l) && !own(l)) {
+                lands.push(Landing::Hidden(format!("It asks for {word}, and nothing that can be read here says where that is.")));
+            } else if lands.iter().all(local) && cares {
+                lands.push(Landing::Unknown(format!("It asks for {word}, and other settings could say where that is.")));
             }
         }
         lands
@@ -494,4 +534,23 @@ impl Hit {
         }
         found
     }
+}
+
+/// The files with settings of Django that count: those that the command or `manage.py` names, or else those that they take everything from.
+fn modules(p: &Project, named: Option<&str>, dir: &str) -> Vec<String> {
+    let Some(module) = named.or_else(|| p.modules.get(dir).or(p.modules.values().next()).map(String::as_str)) else { return vec![] };
+    let files = |path: &str| {
+        let ends = [format!("{path}.py"), format!("{path}/__init__.py")];
+        let is_it = |f: &str| ends.iter().any(|e| f == e || f.ends_with(&format!("/{e}")));
+        let known = p.tools.iter().map(|t| &t.file).chain(p.takes.keys()).filter(|f| is_it(f));
+        known.cloned().collect::<BTreeSet<_>>()
+    };
+    let mut now = files(&module.trim_end_matches(".py").replace('.', "/"));
+    for _ in 0..5 {
+        if p.tools.iter().any(|t| t.tool == "django" && now.contains(&t.file)) {
+            break;
+        }
+        now = now.iter().filter_map(|f| p.takes.get(f)).flatten().flat_map(|path| files(path)).collect();
+    }
+    now.into_iter().collect()
 }

@@ -232,6 +232,23 @@ fn a_host_that_nobody_has_said_is_no_label() {
     assert_eq!(label(&[("config/database.yml", new)], "orchard_development"), "local");
 }
 
+/// Files that end in the middle, or that somebody has made to be slow.
+#[test]
+fn odd_files_are_read_to_their_end() {
+    for text in [
+        "const url = process.env.DATABASE_URL || 'postgres://localhost/orchard",
+        "const url = `postgres://${process.env.DB_HOST}/orchard",
+        "{ type: 'postgres', host: 'localhost', database: 'orchard",
+    ] {
+        Orchard::new(&[("src/config.ts", text)]).look(&Ports(vec![]));
+    }
+    let begin = std::time::Instant::now();
+    let (engines, quotes, stars) =
+        ("{".to_string() + &"ENGINE ".repeat(100_000), "\"/*".repeat(100_000), "/* a */\n".repeat(20_000) + &"x".repeat(700_000));
+    Orchard::new(&[("orchard/settings.py", &engines), ("src/config.ts", &quotes), ("src/database.ts", &stars)]).look(&Ports(vec![]));
+    assert!(begin.elapsed().as_secs() < 10, "{:?}", begin.elapsed());
+}
+
 /// Settings that a project has given a shape of its own, and what looks like some and is none.
 #[test]
 fn settings_of_no_tool_in_particular() {

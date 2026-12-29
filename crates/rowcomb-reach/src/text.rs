@@ -315,12 +315,138 @@ pub fn one_value(code: &str) -> &str {
     &code[..end.map_or(code.len(), |e| e.0)]
 }
 
+/// `a ? b : c`, and `b if a else c` in Python: whether the first value is the one for production, as far as the question says so, and both.
+pub fn branches(code: &str) -> Option<(Option<bool>, &str, &str)> {
+    let (mut deep, mut quote, mut ask) = (0i32, None, None);
+    for (i, c) in code.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => continue,
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(' | '[' | '{') => deep += 1,
+            (None, ')' | ']' | '}') => deep -= 1,
+            _ => {}
+        }
+        if quote.is_some() || deep != 0 {
+            continue;
+        }
+        let (before, rest) = code.split_at(i);
+        match ask {
+            // Not `a ?? b`, and not `a?.b`.
+            None if c == '?' && !rest.starts_with("??") && !rest.starts_with("?.") && !before.ends_with('?') => ask = Some((i, false)),
+            None if rest.starts_with(" if ") => ask = Some((i, true)),
+            Some((at, false)) if c == ':' => return Some((is_for_production(&code[..at]), code[at + 1..i].trim(), rest[1..].trim())),
+            Some((at, true)) if rest.starts_with(" else ") => {
+                return Some((is_for_production(&code[at + 4..i]), code[..at].trim(), rest[6..].trim()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+/// Whether a question such as `NODE_ENV === "production"` or `!isDev` is true in production.
+fn is_for_production(question: &str) -> Option<bool> {
+    let (mut words, mut before) = (String::new(), ' ');
+    for c in question.chars() {
+        // `isDev`
+        if c.is_uppercase() && before.is_lowercase() {
+            words.push(' ');
+        }
+        words.push(if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' });
+        before = c;
+    }
+    let has = |all: &[&str]| words.split_whitespace().any(|w| all.contains(&w));
+    let not = question.contains("!=") || question.trim_start().starts_with(['!']) || question.trim_start().starts_with("not ");
+    match (has(&["production", "prod"]), has(&["development", "dev", "debug", "test", "testing", "local"])) {
+        (true, false) => Some(!not),
+        (false, true) => Some(not),
+        _ => None,
+    }
+}
+
+/// What ends the text for people that begins here, if one does.
+fn block_end(rest: &str, python: bool) -> Option<&'static str> {
+    match python {
+        true => ["\"\"\"", "\'\'\'"].into_iter().find(|q| rest.starts_with(q)),
+        false => rest.starts_with("/*").then_some("*/"),
+    }
+}
+/// Code without its comments, whatever stands in them. `mark` begins one that goes to the end of the line.
+pub fn without_texts(code: &str, mark: &str) -> String {
+    let python = mark == "#";
+    let (mut out, mut from, mut quote) = (String::with_capacity(code.len()), 0, None);
+    // What has no end further on isn't looked for again and again.
+    let mut endless: Vec<&str> = vec![];
+    let mut all = code.char_indices().peekable();
+    while let Some((i, c)) = all.next() {
+        let rest = &code[i..];
+        let end = match quote {
+            Some(q) => {
+                if c == '\\' {
+                    all.next();
+                } else if c == q || c == '\n' && q != '`' {
+                    quote = None;
+                }
+                continue;
+            }
+            None if rest.starts_with(mark) && !code[..i].ends_with(':') => rest.find('\n').unwrap_or(rest.len()),
+            None if let Some(end) = block_end(rest, python).filter(|e| !endless.contains(e)) => {
+                let begin = if python { 3 } else { 2 };
+                match rest[begin..].find(end) {
+                    Some(e) => begin + e + end.len(),
+                    None => {
+                        endless.push(end);
+                        continue;
+                    }
+                }
+            }
+            None => {
+                if ['"', '\'', '`'].contains(&c) {
+                    quote = Some(c);
+                }
+                continue;
+            }
+        };
+        out += &code[from..i];
+        from = i + end;
+        while all.peek().is_some_and(|(j, _)| *j < from) {
+            all.next();
+        }
+    }
+    out + &code[from..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn vars(all: &[(&str, &str)]) -> Vars {
         all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn comments_go_and_nothing_else_does() {
+        let js = "// all of /api/* needs a login\nconst a = 'http://b/*'; // it's\n/* 'c' */ const d = `x // y`;\nlet e = 'it\\'s // f';\n";
+        assert_eq!(without_texts(js, "//"), "\nconst a = 'http://b/*'; \n const d = `x // y`;\nlet e = 'it\\'s // f';\n");
+        assert_eq!(without_texts("# assets/*\na = 'b#c' # d\n\"\"\"e\n'f\"\"\"\ng = 1", "#"), "\na = 'b#c' \n\ng = 1");
+        assert_eq!(without_texts("let a = 1; /* b", "//"), "let a = 1; /* b");
+    }
+
+    #[test]
+    fn a_condition_has_two_values() {
+        for (code, want) in [
+            ("isDev ? 'a' : process.env.B!", Some((Some(false), "'a'", "process.env.B!"))),
+            ("process.env.NODE_ENV === 'production' ? b : c", Some((Some(true), "b", "c"))),
+            ("process.env.NODE_ENV !== 'production' ? b : c", Some((Some(false), "b", "c"))),
+            ("!isProd ? b : c", Some((Some(false), "b", "c"))),
+            ("region ? b : c", Some((None, "b", "c"))),
+            ("'localhost' if DEBUG else os.environ['A']", Some((Some(false), "'localhost'", "os.environ['A']"))),
+            ("process.env.A ?? 'b:c'", None),
+            ("config?.a", None),
+            ("f(a ? b : c)", None),
+        ] {
+            assert_eq!(branches(code), want, "{code}");
+        }
     }
 
     #[test]

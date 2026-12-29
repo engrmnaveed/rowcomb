@@ -25,6 +25,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Words with which a command asks for production or staging.
+#[derive(Clone, Debug)]
+pub struct Asks {
+    word: String,
+    /// It is only a variable such as `NODE_ENV`, and many tools don't care about that.
+    only_around: bool,
+}
+
 /// What a command says about the database it works on.
 #[derive(Clone, Debug)]
 pub enum Aim {
@@ -33,7 +41,7 @@ pub enum Aim {
     /// Single options of a database's own program. The host may be missing.
     Parts { kind: Kind, host: Option<String>, port: Option<String>, database: String },
     /// The settings that a tool reads. The file is named by the command, if at all.
-    Tool { tool: &'static str, file: Option<String>, stage: Option<String> },
+    Tool { tool: &'static str, file: Option<String>, stage: Option<String>, asks: Option<Asks> },
     /// Files and folders that go away or are overwritten. They can hold `*` and `?`.
     Files(Vec<PathBuf>),
     /// The volumes of the project's own containers.
@@ -51,6 +59,8 @@ pub enum Aim {
 /// The surroundings of a command, as far as the commands before it have changed them.
 #[derive(Clone, Debug, Default)]
 struct Around {
+    /// The service of the project's compose files that the container belongs to.
+    service: Option<String>,
     dir: PathBuf,
     /// Where it was before, for `cd -`, and what `pushd` has put aside.
     before: Option<PathBuf>,
@@ -1242,6 +1252,7 @@ impl Walk<'_> {
                     return;
                 }
                 let which = inner.remove(0);
+                around.service = (compose && !open).then_some(which.clone());
                 around.container = (!open).then_some(if compose { format!("service {which}") } else { which });
                 if let Some(e) = o.value(&["--entrypoint"]) {
                     inner.insert(0, e);
@@ -1287,7 +1298,7 @@ impl Walk<'_> {
                 (_, Some(host)) => Aim::Parts { kind: Kind::Unknown, host: Some(host), port: None, database: String::new() },
                 _ if let Some(name) = variable => Aim::Named(name),
                 // Its client reads the project's own settings.
-                _ if text.contains("prisma") => Aim::Tool { tool: "prisma", file: None, stage: None },
+                _ if text.contains("prisma") => Aim::Tool { tool: "prisma", file: None, stage: None, asks: self.asks(&[], around) },
                 _ => Aim::Nothing("It is code, and what it connects to can't be seen.".into()),
             };
             self.hit(what, aim, around);
@@ -1313,7 +1324,7 @@ impl Walk<'_> {
         if let Some(code) = code.or_else(|| input.clone().filter(|_| !tool.is_empty() && listens)) {
             let unseen = || sql::begins_unseen(&code).then(|| CANT_SEE.to_string());
             if let Some(what) = in_code(&code, true).or_else(|| sql::destroys(&code)).or_else(unseen) {
-                let aim = Aim::Tool { tool, file: None, stage: self.stage(tool, rest, around) };
+                let aim = Aim::Tool { tool, file: None, stage: self.stage(tool, rest, around), asks: self.asks(rest, around) };
                 self.hit(what, aim, around);
             }
             return;
@@ -1356,9 +1367,10 @@ impl Walk<'_> {
             };
             let unseen = || sql::begins_unseen(&text).then(|| CANT_SEE.to_string());
             if let Some(what) = sql::destroys(&text).or_else(unseen) {
-                let aim = o
-                    .value(&["--url"])
-                    .map_or(Aim::Tool { tool: "prisma", file: o.value(&["--schema", "--config"]), stage: None }, Aim::Address);
+                let aim = o.value(&["--url"]).map_or(
+                    Aim::Tool { tool: "prisma", file: o.value(&["--schema", "--config"]), stage: None, asks: self.asks(rest, around) },
+                    Aim::Address,
+                );
                 self.hit(what, aim, around);
             }
             return;
@@ -1387,7 +1399,7 @@ impl Walk<'_> {
                 None if r.tool == "supabase" && o.has(&["--linked"]) => {
                     Aim::Hidden("It works on the linked project, which is on another computer.".into())
                 }
-                None => Aim::Tool { tool: r.tool, file, stage: self.stage(r.tool, rest, around) },
+                None => Aim::Tool { tool: r.tool, file, stage: self.stage(r.tool, rest, around), asks: self.asks(rest, around) },
             };
             self.hit(r.what, aim, around);
         }
@@ -1399,7 +1411,7 @@ impl Walk<'_> {
                 let aim = if far {
                     Aim::Hidden("It works on another computer.".into())
                 } else {
-                    Aim::Tool { tool: "wordpress", file: None, stage: None }
+                    Aim::Tool { tool: "wordpress", file: None, stage: None, asks: self.asks(rest, around) }
                 };
                 self.hit(what, aim, around);
             }
@@ -1447,6 +1459,34 @@ impl Walk<'_> {
             let port = o.value(if name == "dropdb" { &["-p", "--port"] } else { &["-P", "--port"] });
             self.hit("drop a whole database", Aim::Parts { kind, host: o.value(&["-h", "--host"]), port, database }, around);
         }
+    }
+
+    /// Whether the command asks for production or staging in any way that a tool could understand, also one whose settings Rowcomb doesn't read.
+    fn asks(&self, rest: &[String], around: &Around) -> Option<Asks> {
+        const FAR: [&str; 5] = ["production", "prod", "staging", "preprod", "uat"];
+        // `--env=production`, `-Pprod`, `conf/flyway.prod.conf`, but not a line of code.
+        let plain = |w: &&String| w.chars().all(|c| c.is_alphanumeric() || "-_./=:,@".contains(c));
+        let says = |w: &String| {
+            let w = w.strip_prefix("-P").unwrap_or(w).to_lowercase();
+            w.split(|c: char| !c.is_alphanumeric()).any(|p| FAR.contains(&p))
+        };
+        if let Some(word) = rest.iter().filter(plain).find(|w| says(w)) {
+            return Some(Asks { word: word.clone(), only_around: false });
+        }
+        let names = [
+            "NODE_ENV",
+            "APP_ENV",
+            "FLASK_ENV",
+            "DJANGO_ENV",
+            "RAILS_ENV",
+            "SPRING_PROFILES_ACTIVE",
+            "ENVIRONMENT",
+            "DEPLOY_ENV",
+            "STAGE",
+            "ENV",
+        ];
+        let set = names.iter().find_map(|n| self.set(n, around).filter(says).map(|v| format!("{n}={v}")));
+        set.map(|word| Asks { word, only_around: true })
     }
 
     /// Which part of a tool's settings the command chooses: `production`, `test` and so on.
