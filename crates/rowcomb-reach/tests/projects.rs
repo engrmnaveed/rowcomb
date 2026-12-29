@@ -177,6 +177,61 @@ fn other_frameworks() {
     }
 }
 
+/// A place that only a variable knows is unclear as long as nobody has set it. It is never this computer because of that.
+#[test]
+fn a_host_that_nobody_has_said_is_no_label() {
+    let rails = "default: &default\n  adapter: mysql2\ndevelopment:\n  <<: *default\n  database: orchard_dev\n  host: <%= ENV['DB_HOST'] %>\nproduction:\n  <<: *default\n  database: orchard\n  host: <%= ENV['DB_HOST'] %>\nstaging:\n  <<: *default\n  database: orchard_stage\n  url: <%= ENV['DATABASE_URL'] %>\n";
+    let label = |files: &[(&str, &str)], name: &str| {
+        let r = Orchard::new(files).look(&Ports(vec![]));
+        let found = all(&r).into_iter().find(|d| d.0 == name).unwrap_or_else(|| panic!("{name} isn't in {:?}", all(&r)));
+        found.2
+    };
+    let own = ("config/database.yml", rails);
+    assert_eq!(label(&[own], "orchard"), "none");
+    assert_eq!(label(&[own], "orchard_stage"), "none");
+    assert_eq!(label(&[own], "orchard_dev"), "local");
+    assert_eq!(label(&[own, (".env", "DB_HOST=127.0.0.1\n")], "orchard_dev"), "local");
+    assert_eq!(label(&[own, (".env.production", "DB_HOST=db.orchard.example\n")], "orchard"), "none");
+    let django =
+        "DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': os.environ.get('DB_HOST')}}\n";
+    assert_eq!(label(&[("orchard/settings.py", django)], "orchard"), "none");
+    assert_eq!(label(&[("orchard/settings.py", django), (".env", "DB_HOST=localhost\n")], "orchard"), "local");
+
+    // In other words, and in other frameworks.
+    let django = |host: &str| {
+        format!(
+            "DB_HOST = os.environ.get('DB_HOST', 'localhost')\nDATABASES = {{'default': {{'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard'{host}}}}}\n"
+        )
+    };
+    for (host, want) in [
+        ("", "local"),
+        (", 'HOST': ''", "local"),
+        (", 'HOST': None", "local"),
+        (", 'HOST': DB_HOST", "local"),
+        (", 'HOST': PLACE", "none"),
+        (", 'HOST': places.main()", "none"),
+        (", 'HOST': os.environ['PLACE']", "none"),
+    ] {
+        assert_eq!(label(&[("orchard/settings.py", &django(host))], "orchard"), want, "{host}");
+    }
+    let phoenix =
+        |place: &str| format!("import Config\nconfig :orchard, Orchard.Repo, {place}, database: \"orchard\", pool: \"localhost\"\n");
+    for place in [
+        "url: System.get_env(\"PLACE\")",
+        "hostname: System.get_env(\"PLACE\")",
+        "hostname: System.fetch_env!(\"PLACE\")",
+        "url: System.get_env(\"PLACE\") || raise \"localhost is missing\"",
+    ] {
+        assert_eq!(label(&[("config/runtime.exs", &phoenix(place))], "orchard"), "none", "{place}");
+    }
+    assert_eq!(label(&[("config/dev.exs", &phoenix("hostname: System.get_env(\"PLACE\") || \"localhost\""))], "orchard"), "local");
+    assert_eq!(label(&[("config/dev.exs", &phoenix("hostname: System.get_env(\"PLACE\", \"localhost\")"))], "orchard"), "local");
+    // As `rails new` writes it: the comment says that a variable decides, and nothing else does.
+    let new = "default: &default\n  adapter: postgresql\ndevelopment:\n  <<: *default\n  database: orchard_development\nproduction:\n  <<: *default\n  database: orchard_production\n  password: <%= ENV['ORCHARD_PASSWORD'] %>\n";
+    assert_eq!(label(&[("config/database.yml", new)], "orchard_production"), "none");
+    assert_eq!(label(&[("config/database.yml", new)], "orchard_development"), "local");
+}
+
 /// Settings that a project has given a shape of its own, and what looks like some and is none.
 #[test]
 fn settings_of_no_tool_in_particular() {

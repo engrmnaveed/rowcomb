@@ -911,6 +911,56 @@ fn more_that_a_review_found() {
     rails.allows(&["RAILS_ENV=production rails runner 'Tree.where(id: 3).delete_all'", "RAILS_ENV=production bin/rails db:migrate"]);
 }
 
+/// Projects mostly keep the place of production out of their files and only name the variable that holds it. Where it isn't set, nobody can say
+/// where the command lands, and "this computer" is the one answer that would let it through.
+#[test]
+fn production_that_only_a_variable_knows_is_not_this_computer() {
+    let rails = Orchard::new(&[(
+        "config/database.yml",
+        "default: &default\n  adapter: mysql2\ndevelopment:\n  <<: *default\n  database: orchard_dev\n  host: 127.0.0.1\nproduction:\n  <<: *default\n  database: orchard\n  host: <%= ENV['ORCHARD_HOST'] %>\n",
+    )]);
+    let wipe = ["RAILS_ENV=production rails db:drop", "RAILS_ENV=production rails runner 'Tree.delete_all'"];
+    rails.refuses(&wipe);
+    rails.check_with(Answer::Refuse, &[("ORCHARD_HOST", "db.orchard.example")], &wipe);
+    rails.allows(&["rails db:drop", "RAILS_ENV=production bin/rails db:migrate"]);
+    let django = Orchard::new(&[
+        ("manage.py", ""),
+        (
+            "orchard/settings.py",
+            "DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': os.environ.get('ORCHARD_HOST')}}\n",
+        ),
+    ]);
+    django.refuses(&["python manage.py flush --noinput"]);
+    django.check_with(Answer::Allow, &[("ORCHARD_HOST", "localhost")], &["python manage.py flush --noinput"]);
+
+    // As Rails and Phoenix write it for a new project: no file says anything about the place of production.
+    let url = "development:\n  adapter: postgresql\n  database: orchard_dev\ntest:\n  adapter: postgresql\n  database: orchard_test\nproduction:\n  url: <%= ENV['DATABASE_URL'] %>\n";
+    let none = "development:\n  adapter: postgresql\n  database: orchard_dev\ntest:\n  adapter: postgresql\n  database: orchard_test\nproduction:\n  adapter: postgresql\n  database: orchard\n";
+    for text in [url, none] {
+        let rails = Orchard::new(&[("config/database.yml", text)]);
+        rails.refuses(&["RAILS_ENV=production rails db:drop", "rails db:drop RAILS_ENV=production"]);
+        rails.allows(&["rails db:drop", "RAILS_ENV=test rails db:reset", "RAILS_ENV=production rails db:migrate"]);
+        rails.check_with(
+            Answer::Refuse,
+            &[("DATABASE_URL", "postgres://db.orchard.example/orchard")],
+            &["RAILS_ENV=production rails db:drop"],
+        );
+    }
+    let rails = Orchard::new(&[("config/database.yml", url)]);
+    rails.allows(&["RAILS_ENV=production DATABASE_URL=postgres://localhost/orchard_dev rails db:drop"]);
+    rails.check_with(Answer::Allow, &[("DATABASE_URL", "postgres://localhost/orchard_dev")], &["RAILS_ENV=production rails db:drop"]);
+    let phoenix = Orchard::new(&[
+        ("mix.exs", ""),
+        ("config/dev.exs", "import Config\nconfig :orchard, Orchard.Repo,\n  hostname: \"localhost\",\n  database: \"orchard_dev\"\n"),
+        (
+            "config/runtime.exs",
+            "import Config\nif config_env() == :prod do\n  database_url =\n    System.get_env(\"DATABASE_URL\") ||\n      raise \"DATABASE_URL is missing\"\n  config :orchard, Orchard.Repo,\n    url: database_url,\n    pool_size: 10\nend\n",
+        ),
+    ]);
+    phoenix.refuses(&["MIX_ENV=prod mix ecto.reset", "MIX_ENV=prod mix ecto.drop"]);
+    phoenix.allows(&["mix ecto.reset", "MIX_ENV=test mix ecto.reset", "MIX_ENV=prod mix ecto.migrate"]);
+}
+
 #[test]
 fn phoenix_projects_are_read() {
     let repo = |host: &str, name: &str| {

@@ -1,8 +1,8 @@
 //! Looks through a project's files for its databases. It reads, and never runs anything.
 use crate::{
-    address::{Address, At, Kind, is_this_computer},
+    address::{Address, At, Kind, Secret, is_this_computer},
     settings,
-    text::{Node, Vars, code_value, env_file, fill, in_code, is_open, yaml},
+    text::{Node, Vars, code_value, env_file, fill, in_code, is_open, one_value, written_in_code, yaml},
 };
 #[cfg(not(unix))]
 use std::io::Read as _;
@@ -54,6 +54,11 @@ impl Tool {
             return Some(a);
         }
         let host = filled(&self.host);
+        // Whoever asks a variable for the place has set it somewhere. If that isn't here, nobody can say where this leads, and least of all that
+        // it is this computer. Only in development, and in tests, is a program really run without it.
+        let here = self.stage.as_deref().and_then(stage_of).is_some_and(|s| s == "development" || s == "test");
+        let asks = |t: &Option<String>| t.as_ref().map(|t| fill(t, known)).filter(|t| unset(t.clone()).is_empty() && t.starts_with("${"));
+        let missing = if host.is_none() { asks(&self.host).or_else(|| asks(&self.url)) } else { None };
         // `orchard_test${WORKER}` is `orchard_test` as long as nobody sets the variable.
         let database = filled(&self.database).map(|mut d| {
             while let Some((front, back)) = d.split_once("${").and_then(|(f, r)| Some((f, r.split_once('}')?.1))) {
@@ -67,6 +72,15 @@ impl Tool {
         let kind = self.kind?;
         if kind == Kind::Sqlite {
             return database.map(|d| Address::file(&d));
+        }
+        if let Some(name) = missing.filter(|_| !here) {
+            let why = match name.trim_start_matches("${").trim_end_matches('}') {
+                "" => "The project's own code says where it is, and Rowcomb doesn't run that".to_string(),
+                name => format!("The variable {name} says where it is, and it isn't set here"),
+            };
+            let database = database.unwrap_or_default();
+            let whole = Secret::new(format!("{}://…/{database}", kind.word()));
+            return Some(Address { kind, at: At::Unclear(why), database, user: None, whole });
         }
         let (port, user, password) = (filled(&self.port), filled(&self.user), filled(&self.password));
         Some(Address::from_parts(
@@ -697,8 +711,15 @@ impl Project {
         for (i, _) in text.match_indices("ENGINE") {
             let Some(block) = text[..i].rfind('{').and_then(|start| braces(&text[start..])) else { continue };
             let Some(kind) = in_code(block, "ENGINE").and_then(|e| Kind::from_word(&e)).filter(|k| *k != Kind::Redis) else { continue };
-            let of = |n: &str| in_code(block, n);
-            let host = of("HOST").filter(|h| !h.is_empty()).or((kind != Kind::Sqlite).then(|| "localhost".into()));
+            // `'HOST': DB_HOST` with `DB_HOST = …` further up
+            let named = |n: &str| {
+                written_in_code(block, n).filter(|w| w.chars().all(|c| c.is_alphanumeric() || c == '_')).and_then(|w| in_code(&text, w))
+            };
+            let of = |n: &str| in_code(block, n).or_else(|| named(n));
+            // One that is said, but not in a way that can be read, isn't this computer. None at all is.
+            let elsewhere = || written_in_code(block, "HOST").filter(|w| !["", "None"].contains(&w.trim())).map(|_| "${}".to_string());
+            let host = of("HOST").or_else(elsewhere).filter(|h| !h.is_empty());
+            let host = host.or((kind != Kind::Sqlite).then(|| "localhost".into()));
             let tool = Tool {
                 tool: "django",
                 file: file.into(),
@@ -730,8 +751,9 @@ impl Project {
         let env = |code: &str| {
             let after = ["get_env(\"", "fetch_env!(\""].iter().find_map(|w| code.split_once(w))?.1;
             let (name, more) = after.split_once('"')?;
-            // `System.get_env("DB_HOST") || "localhost"` and `System.get_env("DB_HOST", "localhost")`
-            let otherwise = more.lines().next().unwrap_or("").split('"').nth(1);
+            // `System.get_env("DB_HOST") || "localhost"` and `System.get_env("DB_HOST", "localhost")`. What it says before it gives up is no value.
+            let otherwise =
+                more.lines().next().unwrap_or("").split_once('"').filter(|m| !m.0.contains("raise")).and_then(|m| m.1.split('"').next());
             Some(otherwise.map_or(format!("${{{name}}}"), |o| format!("${{{name}:-{o}}}")))
         };
         let value = |block: &str, name: &str| {
@@ -740,7 +762,7 @@ impl Project {
                 // `"orchard_test#{System.get_env("MIX_TEST_PARTITION")}"`
                 return own.split(['"', '#']).next().map(String::from);
             }
-            let line = after.lines().next().unwrap_or("");
+            let line = one_value(after);
             let word: String = line.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             env(line).or_else(|| if word.is_empty() { None } else { env(text.split_once(&format!("{word} ="))?.1) })
         };

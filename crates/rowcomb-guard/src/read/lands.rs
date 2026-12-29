@@ -454,8 +454,17 @@ impl Hit {
         }
         // Somebody asks for production, and all that can be read leads to this computer. Then something decides that can't be read.
         let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
-        if stage.and_then(stage_of) == Some("production") && lands.iter().all(local) {
-            lands.push(Landing::Unknown("It asks for production, and the settings that can be read here are for something else.".into()));
+        if stage.and_then(stage_of) == Some("production") {
+            // Unless the settings for production say themselves that it is here, or the command does, or the shell.
+            let place =
+                |v: &Vars| v.iter().any(|(n, v)| !v.is_empty() && about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w)));
+            let own = |l: &Landing| matches!(l, Landing::On(d) if d.hint.as_deref() == Some("production"));
+            let said = place(&a.set) || place(&p.outside) || loaded.iter().any(place) || lands.iter().any(own);
+            if !said && lands.iter().all(|l| local(l) || matches!(l, Landing::Unknown(_))) {
+                lands.push(Landing::Hidden("It asks for production, and nothing that can be read here says where that is.".into()));
+            } else if lands.iter().all(local) {
+                lands.push(Landing::Unknown("It asks for production, and other settings could say where that is.".into()));
+            }
         }
         lands
     }

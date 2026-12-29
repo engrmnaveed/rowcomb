@@ -279,30 +279,40 @@ pub fn code_value(code: &str) -> Option<String> {
     })
 }
 
-/// The value that stands behind `name:` or `name =` somewhere in code, also over several lines.
-pub fn in_code(code: &str, name: &str) -> Option<String> {
-    code.match_indices(name).find_map(|(i, _)| {
-        let before = code[..i].chars().next_back();
-        if before.is_some_and(is_name) {
+/// What stands behind each `name:` or `name =` in code, also over several lines, as it is written there.
+fn behind<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    code.match_indices(name).filter_map(move |(i, _)| {
+        if code[..i].chars().next_back().is_some_and(is_name) {
             return None;
         }
         let after = code[i + name.len()..].trim_start_matches(['"', '\'']).trim_start();
-        let after = after.strip_prefix(':').or(after.strip_prefix('='))?.trim_start();
-        // Up to the end of this value: a comma or a line's end that isn't inside of brackets or quotes.
-        let (mut deep, mut quote) = (0i32, None);
-        let end = after.char_indices().find(|(_, c)| {
-            match (quote, c) {
-                (Some(q), c) if q == *c => quote = None,
-                (Some(_), _) => {}
-                (None, '"' | '\'' | '`') => quote = Some(*c),
-                (None, '(' | '[' | '{') => deep += 1,
-                (None, ')' | ']' | '}') => deep -= 1,
-                _ => {}
-            }
-            quote.is_none() && (deep < 0 || deep == 0 && matches!(c, ',' | '\n' | ';'))
-        });
-        code_value(&after[..end.map_or(after.len(), |e| e.0)])
+        Some(one_value(after.strip_prefix(':').or(after.strip_prefix('='))?.trim_start()))
     })
+}
+/// The first of them, whether it can be read or not.
+pub fn written_in_code<'a>(code: &'a str, name: &'a str) -> Option<&'a str> {
+    behind(code, name).next()
+}
+/// The value of the first one that can be read.
+pub fn in_code(code: &str, name: &str) -> Option<String> {
+    behind(code, name).find_map(code_value)
+}
+
+/// Up to the end of this value: a comma or a line's end that isn't inside of brackets or quotes.
+pub fn one_value(code: &str) -> &str {
+    let (mut deep, mut quote) = (0i32, None);
+    let end = code.char_indices().find(|(_, c)| {
+        match (quote, c) {
+            (Some(q), c) if q == *c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(*c),
+            (None, '(' | '[' | '{') => deep += 1,
+            (None, ')' | ']' | '}') => deep -= 1,
+            _ => {}
+        }
+        quote.is_none() && (deep < 0 || deep == 0 && matches!(c, ',' | '\n' | ';'))
+    });
+    &code[..end.map_or(code.len(), |e| e.0)]
 }
 
 #[cfg(test)]

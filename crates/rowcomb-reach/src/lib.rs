@@ -308,6 +308,12 @@ impl Reach {
         };
         // A file for production that names this computer is probably meant for a tunnel that isn't open yet.
         let only_production = !finds.is_empty() && finds.iter().all(|f| f.stage.as_deref() == Some("production"));
+        // Without a host it would be this computer's own socket. But production mostly gets its place from somewhere that no file shows.
+        let hostless = matches!(&address.at, At::Socket(s) if s.is_empty());
+        if label.is_some() && only_production && hostless {
+            (label, why) =
+                (None, "It names no host, and it comes from settings for production. Something else could say where it is".into());
+        }
         if label.is_some() && only_production && idle {
             (label, why) = (
                 None,

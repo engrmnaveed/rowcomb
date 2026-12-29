@@ -4,8 +4,9 @@ What people notice, version by version. Everything else is in the pull requests.
 
 ## Next
 
-**Two faults are fixed that could touch your data. Please update.**
+**Three faults are fixed that could cost you data. Please update.**
 
+- **The guard took production for this computer** if a project only names the variable that holds its host, and that variable wasn't set where the agent worked: `host: <%= ENV['DB_HOST'] %>` in Rails, `os.environ.get('DB_HOST')` in Django, and the same with Knex, Sequelize, Drizzle and Phoenix. Then `RAILS_ENV=production rails db:drop` went through. Now such a database has no label and counts as production. A command that asks for production is also refused if no file says where that is, as in a new project of Rails or Phoenix
 - **SQLite: a row that your app wrote could get lost** if that happened in the moment in which Rowcomb wrote to the same file, for a roll back or a change by hand, and somebody looked at the page meanwhile. On macOS and Linux, looking at the file took away the protection of the write
 - **PostgreSQL behind a pooler,** such as PgBouncer, or the pooled addresses of hosting companies: settings that Rowcomb made for itself stayed on a connection that your app got next, among them a limit of 10 seconds for waiting on a lock, and for a moment an empty `search_path`. Now nothing that Rowcomb sets outlives its own transaction
 
