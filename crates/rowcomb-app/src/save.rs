@@ -56,6 +56,11 @@ fn as_json(of: Kind, kind: &str, v: &str) -> String {
         "double",
         "float",
         "number",
+        "hugeint",
+        "uhugeint",
+        "ubigint",
+        "usmallint",
+        "utinyint",
     ]) && !has(&["interval"])
         && !inside.contains("[]");
     if numeric && is_number(v) {

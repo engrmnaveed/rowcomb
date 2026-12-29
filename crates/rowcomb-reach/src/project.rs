@@ -70,8 +70,8 @@ impl Tool {
             return None;
         }
         let kind = self.kind?;
-        if kind == Kind::Sqlite {
-            return database.map(|d| Address::file(&d));
+        if kind.is_file() {
+            return database.map(|d| Address::file_of(kind, &d));
         }
         if let Some(name) = missing {
             let why = match name.trim_start_matches("${").trim_end_matches('}') {
@@ -176,6 +176,13 @@ pub fn is_sqlite(path: &Path) -> bool {
         Head::Is(start) => start.starts_with(b"SQLite format 3\0"),
         Head::Unread(bytes) => bytes >= 512 && bytes % 512 == 0,
         Head::None => false,
+    }
+}
+/// Which kind of database a file holds, by how it begins.
+pub fn kind_of(path: &Path) -> Option<Kind> {
+    match head_of(path) {
+        Head::Is(start) if start[8..12] == *b"DUCK" => Some(Kind::DuckDb),
+        _ => is_sqlite(path).then_some(Kind::Sqlite),
     }
 }
 /// How a file begins that may be a database.
@@ -402,8 +409,11 @@ impl Project {
         let ends = |all: &[&str]| all.iter().any(|e| name.ends_with(e));
         // Beside the databases of Cloudflare's workers lies what their tool keeps for itself.
         let kept = file.contains(".wrangler/") && (!file.contains("/d1/") || name.starts_with("metadata"));
-        if ends(&[".db", ".sqlite", ".sqlite3", ".db3"]) && !kept && is_sqlite(path) {
-            let address = Address::file(&file);
+        if ends(&[".db", ".sqlite", ".sqlite3", ".db3", ".duckdb", ".ddb"])
+            && !kept
+            && let Some(kind) = kind_of(path)
+        {
+            let address = Address::file_of(kind, &file);
             return self.finds.push(Find { address, file, name: String::new(), stage: None, service: None });
         }
         let wanted = |p: &mut Self, f: fn(&mut Self, &str, &str)| {
@@ -547,7 +557,7 @@ impl Project {
         let by_settings =
             [("POSTGRES_PASSWORD", Kind::Postgres), ("MYSQL_ROOT_PASSWORD", Kind::MySql), ("MARIADB_ROOT_PASSWORD", Kind::MySql)];
         let given = || by_settings.iter().find(|(n, _)| built && env.contains_key(*n)).map(|b| b.1);
-        let Some(kind) = Kind::from_word(&image).or_else(given).filter(|k| !helper && !client && *k != Kind::Sqlite) else {
+        let Some(kind) = Kind::from_word(&image).or_else(given).filter(|k| !helper && !client && !k.is_file()) else {
             // An app names the databases that it uses.
             for (name, address) in databases_in(&env) {
                 self.add(address, file.to_string(), &format!("{service}.{name}"), None);
@@ -992,7 +1002,7 @@ pub fn databases_in(vars: &Vars) -> Vec<(String, Address)> {
             .or_else(|| if name.contains("ConnectionStrings") || name.contains("CONNECTION_STRING") { words(value, None) } else { None });
         // `file:` is used for much more than databases.
         if let Some(mut a) = address
-            && (a.kind != Kind::Sqlite || !value.starts_with("file:") || name.contains("DATABASE") || name.contains("DB"))
+            && (!a.kind.is_file() || !value.starts_with("file:") || name.contains("DATABASE") || name.contains("DB"))
         {
             // Programs for MongoDB often keep the name of the database apart. Two different ones say nothing.
             if a.kind == Kind::Mongo && a.database.is_empty() {

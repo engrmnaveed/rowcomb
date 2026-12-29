@@ -161,7 +161,7 @@ impl App {
         let given = a.login().1;
         let password = match given {
             Some(p) => Some(p),
-            None if a.kind == Kind::Sqlite => None,
+            None if a.kind.is_file() => None,
             None => {
                 let who = a.user.clone().map_or(String::new(), |u| format!(" of {u}"));
                 secret(&format!("Password{who} for {} (Enter if there is none): ", a.shown()))
@@ -196,7 +196,7 @@ impl App {
                 format!("It is {}", d.label.map_or("", |l| l.word()))
             }
         );
-        if a.kind == Kind::Sqlite || crate::data::OPENED.contains(&a.kind) {
+        if a.kind.is_file() || crate::data::OPENED.contains(&a.kind) {
             // It stays added when it can't be opened now. A server may be off, or its certificate not accepted yet.
             match self.open(&d) {
                 Ok(mut db) => {

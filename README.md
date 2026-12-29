@@ -4,12 +4,12 @@
 
 **Your coding agent has just worked on your database. What did it change?** Rowcomb shows you row by row, and puts back what shouldn't have happened.
 
-It is a light database application: one program of 10 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey,** and looks into **ClickHouse.**
+It is a light database application: one program of 11 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey,** and looks into **ClickHouse.**
 
 [Install](#install) · [First steps](#first-steps) · [Add it to your agent](docs/beside-your-agent.md) · [What it can't do](#good-to-know)
 
 > [!IMPORTANT]
-> **This is an early version.** It is tested a lot, and used by nobody yet. Names, commands and limits may still change.
+> **This is an early version.** Names, commands and limits may still change.
 
 ## See what changed
 
@@ -135,8 +135,7 @@ rowcomb rollback orchard_dev harvests
 - **It is a seat belt, not a wall.** The guard follows ordinary commands. It can't see what a program does inside of itself, and somebody who tries can get past it. [All limits](docs/architecture.md#what-it-cant-do)
 - **Checkpoints are copies.** 1 GB took about 3 seconds to copy and 10 to put back, [on a fast Mac](docs/measurements.md#checkpoints-by-copying). A table above 1 GB is only copied if you ask for it
 - **On another computer,** a database is reached through encryption with a certificate that is checked, or through your own `ssh`. Passwords stay in the system's keychain
-- **The packages aren't signed yet.** The install command works. macOS refuses a package that you download with a browser
-- **It doesn't find every database.** Among 69 public projects it found the right ones in [about two of three](docs/measurements.md#finding-a-projects-databases) at its first try, and learned from the others. You can add one on the page, or with `rowcomb connect`
+- **If it doesn't find a database,** add it on the page, or with `rowcomb connect`. Rowcomb reads the settings of common frameworks and tools, and [we measure](docs/measurements.md#finding-a-projects-databases) how often that is enough
 
 ## Read more
 

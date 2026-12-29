@@ -79,12 +79,13 @@ impl Seen {
             _ if !n.whole => "bigint".into(),
             Kind::Postgres if !n.number => "numeric".into(),
             Kind::MySql if !n.number && before + after <= 65 && after <= 30 => format!("decimal({}, {after})", before + after),
-            Kind::Postgres if !n.truth => "boolean".into(),
+            Kind::DuckDb if !n.number && before + after <= 38 => format!("decimal({}, {after})", before + after),
+            Kind::Postgres | Kind::DuckDb if !n.truth => "boolean".into(),
             _ if !n.day => "date".into(),
-            Kind::Postgres if !n.moment => "timestamp".into(),
+            Kind::Postgres | Kind::DuckDb if !n.moment => "timestamp".into(),
             Kind::MySql if !n.moment => "datetime(6)".into(),
             Kind::Postgres if !n.json => "jsonb".into(),
-            Kind::MySql if !n.json => "json".into(),
+            Kind::MySql | Kind::DuckDb if !n.json => "json".into(),
             _ => text(),
         }
     }

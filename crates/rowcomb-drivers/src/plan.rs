@@ -388,6 +388,54 @@ pub(crate) fn mongodb(said: &Value, measured: bool, text: String) -> Plan {
 }
 
 /// ClickHouse: `explain json = 1, indexes = 1`.
+/// DuckDB tells its plan as JSON, with everything about a step as a list of words. Each step says how long it took by itself.
+pub(crate) fn duck(text: &str, run: bool) -> Result<Plan> {
+    fn step(v: &Value) -> Step {
+        let about = v["extra_info"].as_object();
+        let of = |n: &str| about.and_then(|a| a.get(n));
+        let shown = |v: &Value| match v {
+            Value::Array(all) => all.iter().filter_map(word).collect::<Vec<_>>().join(", "),
+            v => word(v).unwrap_or_default(),
+        };
+        let steps: Vec<Step> = v["children"].as_array().into_iter().flatten().map(step).collect();
+        let table = of("Table").and_then(word);
+        let own = ["Table", "Type", "Estimated Cardinality", "Projections"];
+        let kind = of("Type").and_then(word);
+        // Only its own name for the outermost steps, which hold the answer and nothing else.
+        let time = v["timing"].as_f64().map(|t| t * 1000.0 + steps.iter().filter_map(|s| s.time).sum::<f64>());
+        Step {
+            // `SEQ_SCAN`
+            what: {
+                let name = word(&v["name"]).unwrap_or_default().trim().replace('_', " ").to_lowercase();
+                name[..1.min(name.len())].to_uppercase() + name.get(1..).unwrap_or("")
+            },
+            whole: table.is_some() && kind.as_deref() == Some("Sequential Scan") && of("Filters").is_none(),
+            // Without the name of the database in front, which is always the same.
+            on: table.map(|t| t.split_once('.').map_or(t.clone(), |t| t.1.trim_start_matches("main.").to_string())),
+            more: about
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| !own.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), shown(v)))
+                .filter(|(_, v)| !v.is_empty())
+                .collect(),
+            guess: of("Estimated Cardinality").and_then(word).and_then(|n| n.parse().ok()),
+            rows: v["rows_scanned"].as_f64().filter(|_| of("Filters").is_none()).or(v["intermediate_rows"].as_f64()),
+            time,
+            steps,
+            ..Step::default()
+        }
+    }
+    let all = read(text)?;
+    let top = if run { &all["operator"] } else { &all };
+    let mut steps: Vec<Step> = top.as_array().into_iter().flatten().map(step).collect();
+    // What collects the answer and what measures are no steps of the question.
+    while run && steps.len() == 1 && ["result collector", "explain analyze"].contains(&steps[0].what.to_lowercase().as_str()) {
+        steps = steps.remove(0).steps;
+    }
+    Ok(Plan::new(steps, run, all["query"]["total_time"].as_f64().map(|t| t * 1000.0), text.into()))
+}
+
 pub(crate) fn clickhouse(text: &str) -> Result<Plan> {
     fn step(v: &Value) -> Step {
         let what = word(&v["Node Type"]).unwrap_or_default();

@@ -24,21 +24,22 @@ impl App {
     }
 
     /// Files of this project that have checkpoints and are gone.
-    pub(crate) fn lost(&self) -> Vec<String> {
+    pub(crate) fn lost(&self) -> Vec<address::Address> {
         let top = crate::top_of(&self.folder);
         let all = std::fs::read_dir(self.places.state.join("checkpoints")).into_iter().flatten().flatten();
         let one = |e: std::fs::DirEntry| {
             let about: Value = serde_json::from_slice(&std::fs::read(e.path().join("file.json")).ok()?).ok()?;
             let file = about["file"].as_str().filter(|_| about["folder"] == json!(top))?;
-            (!top.join(file).exists()).then(|| file.to_string())
+            let kind = about["kind"].as_str().and_then(address::Kind::from_word).unwrap_or(address::Kind::Sqlite);
+            (!top.join(file).exists()).then(|| address::Address::file_of(kind, file))
         };
         all.filter_map(one).collect()
     }
 
     /// Whether this database may have checkpoints. Rolling back is for development.
     pub fn remembers(&self, d: &Database) -> Result<()> {
-        use address::Kind::{Mongo, MySql, Postgres, Redis, Sqlite};
-        if ![Postgres, MySql, Redis, Sqlite, Mongo].contains(&d.address.kind) {
+        use address::Kind::{DuckDb, Mongo, MySql, Postgres, Redis, Sqlite};
+        if ![Postgres, MySql, Redis, Sqlite, Mongo, DuckDb].contains(&d.address.kind) {
             return Err(match d.address.kind {
                 address::Kind::ClickHouse => {
                     "Rowcomb only looks at ClickHouse. Its rows have no key that names them, so nothing can be compared or rolled back"
@@ -75,7 +76,7 @@ impl App {
     /// Once a file is deleted, nothing else may say that there was one.
     pub(crate) fn write_file_name(&self, d: &Database, store: &Store) -> Result<()> {
         let address::At::File(file) = &d.address.at else { return Ok(()) };
-        let text = json!({"folder": crate::top_of(&self.folder), "file": file}).to_string();
+        let text = json!({"folder": crate::top_of(&self.folder), "file": file, "kind": d.address.kind.word()}).to_string();
         std::fs::write(store.folder().join("file.json"), text).map_err(|e| format!("The checkpoint can't be finished: {e}"))
     }
 

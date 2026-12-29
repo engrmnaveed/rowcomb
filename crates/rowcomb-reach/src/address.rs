@@ -14,6 +14,7 @@ pub enum Kind {
     Mongo,
     SqlServer,
     ClickHouse,
+    DuckDb,
     /// The project says that there is a database, but not which kind.
     Unknown,
 }
@@ -29,6 +30,7 @@ impl Kind {
             Kind::Mongo => "mongodb",
             Kind::SqlServer => "sqlserver",
             Kind::ClickHouse => "clickhouse",
+            Kind::DuckDb => "duckdb",
             Kind::Unknown => "unknown",
         }
     }
@@ -41,8 +43,13 @@ impl Kind {
             Kind::Mongo => 27017,
             Kind::SqlServer => 1433,
             Kind::ClickHouse => 8123,
-            Kind::Sqlite | Kind::Unknown => 0,
+            Kind::Sqlite | Kind::DuckDb | Kind::Unknown => 0,
         }
+    }
+
+    /// Whether its databases are files and not servers.
+    pub fn is_file(self) -> bool {
+        matches!(self, Kind::Sqlite | Kind::DuckDb)
     }
 
     /// From a word that a project uses, such as the start of an address, a driver's name or a container's image.
@@ -58,6 +65,7 @@ impl Kind {
             _ if has(&["mongo"]) => Kind::Mongo,
             _ if has(&["sqlserver", "sqlsrv", "mssql"]) => Kind::SqlServer,
             _ if has(&["clickhouse"]) => Kind::ClickHouse,
+            _ if has(&["duckdb"]) => Kind::DuckDb,
             _ => return None,
         })
     }
@@ -140,9 +148,9 @@ impl Address {
         }
         let kind = Kind::from_word(&plain).filter(|_| {
             // `redis-cache:6379` is a host and a port, and `mysql:8` an image. An address has slashes.
-            rest.starts_with("//") || text.starts_with("jdbc:") || plain.starts_with("sqlite")
+            rest.starts_with("//") || text.starts_with("jdbc:") || plain.starts_with("sqlite") || plain == "duckdb"
         })?;
-        if kind == Kind::Sqlite {
+        if kind.is_file() {
             return Some(Address { kind, at: file(rest), database: String::new(), user: None, whole });
         }
         let rest = rest.strip_prefix("//")?;
@@ -242,8 +250,13 @@ impl Address {
         Address { kind, at, database: database.to_string(), user: user.map(String::from), whole: Secret::new(whole) }
     }
 
+    /// A file whose name says which kind of database it is, as far as a name can.
     pub fn file(path: &str) -> Address {
-        Address { kind: Kind::Sqlite, at: file(path), database: String::new(), user: None, whole: Secret::new(path) }
+        let ends = [".duckdb", ".ddb"].iter().any(|e| path.to_ascii_lowercase().ends_with(e));
+        Address::file_of(if ends { Kind::DuckDb } else { Kind::Sqlite }, path)
+    }
+    pub fn file_of(kind: Kind, path: &str) -> Address {
+        Address { kind, at: file(path), database: String::new(), user: None, whole: Secret::new(path) }
     }
 
     /// Whether the network says which servers it means, as with `mongodb+srv`.

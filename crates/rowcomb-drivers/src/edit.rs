@@ -49,6 +49,60 @@ pub(crate) fn is_about_rows(statement: &str) -> bool {
     ["insert", "update", "delete", "replace", "merge", "with"].contains(&first.as_str())
 }
 
+/// The statement without its end, if it is one and no more. This is for a program that would take several, one after the other, and run each
+/// of them at once: then one could make final what is only tried. When in doubt, it says no.
+pub(crate) fn only_one(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    if text.lines().any(|l| l.trim_start().starts_with('.')) {
+        return Err("A line that begins with a dot is a command for DuckDB's own program, and not a statement".into());
+    }
+    let several = || Err("Only one statement at a time".to_string());
+    let open = || Err("Something in it was opened and isn't closed: a quote or a comment".to_string());
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        let rest = &text[i..];
+        i += match c {
+            '-' if rest.starts_with("--") => rest.find('\n').unwrap_or(rest.len()),
+            '/' if rest.starts_with("/*") => match rest[2..].find("*/") {
+                // A comment inside of a comment ends somewhere else for some.
+                Some(e) if !rest[2..2 + e].contains("/*") => e + 4,
+                _ => return open(),
+            },
+            // `e'it\'s'` knows a backslash, and `'\'` doesn't. Which of them it is depends on what stands before.
+            '\'' | '"' => {
+                let escapes = c == '\'' && text[..i].ends_with(['e', 'E']);
+                let mut all = rest[1..].char_indices();
+                let end = loop {
+                    match all.next() {
+                        Some((_, '\\')) if escapes => drop(all.next()),
+                        Some((e, x)) if x == c => break e,
+                        Some(_) => {}
+                        None => return open(),
+                    }
+                };
+                end + 2
+            }
+            // `$$ … $$` and `$a$ … $a$`
+            '$' => match rest[1..].find('$').filter(|e| rest[1..1 + e].chars().all(|c| c.is_alphanumeric() || c == '_')) {
+                Some(e) => {
+                    let mark = &rest[..e + 2];
+                    match rest[mark.len()..].find(mark) {
+                        Some(end) => end + 2 * mark.len(),
+                        None => return open(),
+                    }
+                }
+                None => 1,
+            },
+            ';' => {
+                let more = rest[1..].lines().map(|l| l.split("--").next().unwrap_or("").trim()).any(|l| !l.is_empty());
+                return if more { several() } else { Ok(&text[..i]) };
+            }
+            c => c.len_utf8(),
+        };
+    }
+    if text.is_empty() { Err("There is no statement".into()) } else { Ok(text) }
+}
+
 pub const NOT_THE_SAME: &str = "Somebody has changed this row since you looked, so nothing was written. Look at it again";
 
 /// Checks what every database would misunderstand in its own way.
@@ -152,7 +206,36 @@ pub(crate) fn misfit(row: u64, why: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::is_about_rows;
+    use super::{is_about_rows, only_one};
+
+    #[test]
+    fn one_statement_is_one() {
+        for (text, one) in [
+            ("select 1", "select 1"),
+            (" delete from a ; ", "delete from a"),
+            ("delete from a; -- all\n", "delete from a"),
+            ("select ';' as \";\" -- ;", "select ';' as \";\" -- ;"),
+            ("select $$;$$, $a$ $$ ; $a$", "select $$;$$, $a$ $$ ; $a$"),
+            ("select e'\\';' /* ; */", "select e'\\';' /* ; */"),
+            ("select '\\', 'Ä''s'", "select '\\', 'Ä''s'"),
+        ] {
+            assert_eq!(only_one(text).as_deref(), Ok(one), "{text}");
+        }
+        for text in [
+            "delete from a; commit",
+            "delete from a;; commit",
+            "select '\\'; commit; --'",
+            "select 1 /* /* */ '; */ ; commit; --'",
+            "select 'a",
+            "select 1 /*",
+            "select $$ ; commit",
+            "delete from a;\n.shell ls",
+            ".tables",
+            "",
+        ] {
+            assert!(only_one(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn what_mysql_runs_in_a_comment_is_no_comment() {

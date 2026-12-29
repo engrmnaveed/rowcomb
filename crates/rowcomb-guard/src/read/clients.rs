@@ -133,6 +133,11 @@ fn read(name: &str, all: &[String]) -> Option<(Kind, Options)> {
         "sqlite3" | "litecli" => {
             (Kind::Sqlite, Options::plain(all, &["-cmd", "-init", "-separator", "-newline", "-nullvalue", "-maxsize", "-mmap", "-vfs"]))
         }
+        "duckdb" => {
+            let valued =
+                ["-cmd", "-c", "-s", "-f", "-init", "-separator", "-newline", "-nullvalue", "-storage-version", "-format-file", "-manual"];
+            (Kind::DuckDb, Options::plain(all, &valued))
+        }
         "redis-cli" | "valkey-cli" => (Kind::Redis, with(&["-h", "-p", "-s", "-u", "-n", "-a", "-r", "-i", "-d", "-D"], &REDIS)),
         "mongosh" | "mongo" => (Kind::Mongo, with(&["-u", "-p", "-f"], &MONGO)),
         "sqlcmd" => (
@@ -171,6 +176,9 @@ impl Walk<'_> {
         } else {
             let names = ["-c", "--command", "-e", "--execute", "-Q", "-q", "--query", "-cmd", "--init-command"];
             let mut texts = o.values(&names);
+            if kind == Kind::DuckDb {
+                texts.extend(o.values(&["-s"]));
+            }
             texts.extend(o.values(&["--eval"]).into_iter().map(|t| if kind == Kind::Redis { file(&t) } else { t }));
             for f in o.values(&["-f", "--file", "-i", "-init", "--queries-file"]) {
                 texts.push(if f == "-" { input.clone().unwrap_or_default() } else { file(&f) });
@@ -178,7 +186,7 @@ impl Walk<'_> {
             texts
         };
         match kind {
-            Kind::Sqlite if !alone.is_empty() => texts.extend(alone.drain(1..)),
+            k if k.is_file() && !alone.is_empty() => texts.extend(alone.drain(1..)),
             Kind::Redis => texts.push(std::mem::take(&mut alone).join(" ")),
             Kind::Mongo => {
                 let (files, others): (Vec<_>, Vec<_>) = alone.into_iter().partition(|w| w.ends_with(".js"));
@@ -226,7 +234,7 @@ impl Walk<'_> {
             .filter(|_| kind != Kind::Mongo && kind != Kind::Redis)
             .or(alone.first().cloned())
             .or(o.value(&["-u"]).filter(|_| kind == Kind::Redis));
-        let mut host = o.value(&["-h", "--host", "-S", "--socket", "-s"]);
+        let mut host = o.value(&["-h", "--host", "-S", "--socket", "-s"]).filter(|_| !kind.is_file());
         let mut port = o.value(if kind == Kind::MySql { &["-P", "--port"] } else { &["-p", "--port"] });
         if let Some((h, p)) = cluster.as_deref().and_then(|c| c.rsplit_once(':')) {
             (host, port) = (Some(h.to_string()), Some(p.to_string()));
@@ -259,7 +267,7 @@ impl Walk<'_> {
                 Aim::Address(format!("{word}://{a}"))
             }
             Some(a) if kind == Kind::Postgres && a.contains('=') => conninfo(&a, host, port),
-            Some(a) if kind == Kind::Sqlite => {
+            Some(a) if kind.is_file() => {
                 Aim::Parts { kind, host: None, port: None, database: self.path(&a, around).to_string_lossy().into_owned() }
             }
             Some(a) if a.contains('$') => Aim::Address(a),

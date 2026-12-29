@@ -3,6 +3,7 @@
 //! A driver never decides what may be done. It also never puts a password into an error, and whatever only reads is kept from writing by
 //! the database itself, not by a look at the text.
 pub mod clickhouse;
+pub mod duck;
 pub mod edit;
 pub mod lines;
 pub mod mongo;

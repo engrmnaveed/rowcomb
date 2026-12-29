@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 type Pairs = Vec<(String, String)>;
 
 /// Words in the path of a setting that say that it is about a database.
-const ABOUT: [&str; 22] = [
+const ABOUT: [&str; 23] = [
     "database",
     "databases",
     "db",
@@ -32,9 +32,10 @@ const ABOUT: [&str; 22] = [
     "sqlite",
     "sqlite3",
     "clickhouse",
+    "duckdb",
     "mssql",
 ];
-const SCHEMES: [&str; 14] = [
+const SCHEMES: [&str; 15] = [
     "postgres://",
     "postgresql://",
     "postgresql+",
@@ -49,6 +50,7 @@ const SCHEMES: [&str; 14] = [
     "rediss://",
     "sqlite://",
     "clickhouse://",
+    "duckdb://",
 ];
 
 /// Folders that hold tests, examples and texts for people.
@@ -219,7 +221,9 @@ fn is_for_people(address: &str) -> bool {
     let host = address.split("://").nth(1).unwrap_or("").rsplit('@').next().unwrap_or("").split([':', '/', '?']).next().unwrap_or("");
     address.contains(['<', '>', '*', ' '])
         || address.contains("...")
-        || ["host", "hostname", "server", "your-host", "example.com", ""].contains(&host) && !address.starts_with("sqlite")
+        || ["host", "hostname", "server", "your-host", "example.com", ""].contains(&host)
+            && !address.starts_with("sqlite")
+            && !address.starts_with("duckdb")
 }
 
 impl Project {
@@ -279,7 +283,7 @@ impl Project {
             let above = path.rsplit_once('.').map_or("", |p| p.0);
             let by_name = |p: &str| words(p).iter().rev().find_map(|w| Kind::from_word(w).filter(|_| ABOUT.contains(&w.as_str())));
             let kind = says(own).or_else(|| by_name(path)).or_else(|| groups.get(above).filter(|_| named).and_then(says));
-            if kind == Some(Kind::Sqlite) {
+            if kind.is_some_and(Kind::is_file) {
                 let at = of(&["path", "file", "filename", "storage", "dbpath", "database", "dbname", "name"])
                     .filter(|f| !f.contains(":memory:"));
                 if let Some(database) = at.filter(|_| named || path.is_empty()) {
@@ -404,13 +408,13 @@ impl Project {
         let own = around(text, at).filter(|b| ["database", "storage", "filename"].iter().any(|n| written_in_code(b, n).is_some()));
         let of = |names: &[&str]| names.iter().find_map(|n| plain_in(own.unwrap_or(text), n)).filter(|v| !v.is_empty());
         let given = text.split_once("new Sequelize(").and_then(|(_, t)| code_value(t.split(',').next()?));
-        let database = if kind == Kind::Sqlite { of(&["database", "storage", "filename"]) } else { of(&["database"]).or(given) };
+        let database = if kind.is_file() { of(&["database", "storage", "filename"]) } else { of(&["database"]).or(given) };
         if database.as_ref().is_none_or(|d| d.contains(":memory:")) {
             return;
         }
         // One that is said, but not in a way that can be read, isn't this computer.
         let is_said = written_in_code(own.unwrap_or(text), "host").is_some_and(|w| !["", "undefined", "null", "None"].contains(&w.trim()));
-        let host = of(&["host"]).or(is_said.then(|| "${}".into())).or(Some("localhost".into())).filter(|_| kind != Kind::Sqlite);
+        let host = of(&["host"]).or(is_said.then(|| "${}".into())).or(Some("localhost".into())).filter(|_| !kind.is_file());
         let (user, password) = (of(&["username", "user"]), of(&["password"]));
         self.clear(Tool { kind: Some(kind), host, port: of(&["port"]), database, user, password, ..tool }, "database");
     }

@@ -16,7 +16,7 @@ use crate::{
 use rowcomb_reach::{
     Reach,
     address::{Address, At, Kind},
-    project::{is_sqlite, is_worth_a_look, top_of},
+    project::{is_worth_a_look, kind_of, top_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -393,7 +393,7 @@ impl Walk<'_> {
         // Most of what is deleted has nothing to do with a database, and then nobody has to wait for a look at the project.
         let may_matter = |p: &PathBuf| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            name.contains(['*', '?']) || p.is_dir() && is_worth_a_look(&name) || is_sqlite(p)
+            name.contains(['*', '?']) || p.is_dir() && is_worth_a_look(&name) || kind_of(p).is_some()
         };
         let all: Vec<PathBuf> = all.into_iter().filter(may_matter).collect();
         if !all.is_empty() {

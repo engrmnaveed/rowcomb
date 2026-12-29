@@ -6,7 +6,7 @@ use rowcomb_reach::{
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
     listening::Listening,
-    project::{Project, Tool, databases_in, is_sqlite, stage_of},
+    project::{Project, Tool, databases_in, kind_of, stage_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -71,11 +71,10 @@ impl Hit {
                 Aim::Address(t) => {
                     Address::read(t).is_some_and(|a| matches!(a.at, At::Host(..)) && a.servers().iter().all(|(h, _)| far(h)))
                 }
-                Aim::Parts { kind, host: Some(h), .. } => {
-                    *kind != Kind::Sqlite && without_group(*kind, h).split(',').all(|h| far(h.trim()))
-                }
+                Aim::Parts { kind, host: Some(h), .. } => !kind.is_file() && without_group(*kind, h).split(',').all(|h| far(h.trim())),
                 Aim::Files(gone) => {
-                    let is_one = |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3"].iter().any(|x| e == *x));
+                    let is_one =
+                        |g: &PathBuf| g.extension().is_some_and(|e| ["db", "sqlite", "sqlite3", "duckdb", "ddb"].iter().any(|x| e == *x));
                     if !gone.iter().any(is_one) {
                         return vec![];
                     }
@@ -99,7 +98,7 @@ impl Hit {
             };
         }
         if let Aim::Parts { kind, host, port, database } = &self.aim {
-            if *kind == Kind::Sqlite {
+            if kind.is_file() {
                 return on(&file_of(Path::new(database), reach));
             }
             return self.client(*kind, host.clone(), port.clone(), &self.shell(database, reach), reach, here);
@@ -112,7 +111,7 @@ impl Hit {
                 .filter_map(|d| if let At::File(f) = &d.address.at { Some((d, plain_path(&top.join(f)))) } else { None });
             let known: Vec<_> = known.filter(|(_, f)| gone.iter().any(|g| covers(&plain_path(g), f))).collect();
             // One that no setting names is a database all the same.
-            let others = gone.iter().filter(|g| is_sqlite(g) && !known.iter().any(|(_, f)| *f == plain_path(g)));
+            let others = gone.iter().filter(|g| kind_of(g).is_some() && !known.iter().any(|(_, f)| *f == plain_path(g)));
             let others = others.map(|g| Landing::On(Box::new(reach.of(&file_of(g, reach), here, false))));
             return known.iter().map(|(d, _)| Landing::On(Box::new((*d).clone()))).chain(others).collect();
         }

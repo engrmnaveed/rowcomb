@@ -15,6 +15,32 @@ use std::{
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// DuckDB's own program, for tests whose names begin with `with_duckdb`. `scripts/duckdb.sh` fetches it into this folder.
+pub fn duckdb() -> std::path::PathBuf {
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/duckdb").join(if cfg!(windows) {
+        "duckdb.exe"
+    } else {
+        "duckdb"
+    });
+    let program = std::env::var_os("ROWCOMB_DUCKDB").map_or(own, Into::into);
+    assert!(program.is_file(), "these tests need DuckDB's own program: scripts/duckdb.sh");
+    program
+}
+/// Runs statements on a file with that program, as any other program would, and returns what it prints. An error is an error.
+pub fn duck(file: &std::path::Path, sql: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    let mut c = Command::new(duckdb());
+    c.args(["-no-init", "-batch", "-no-agent", "-bail", "-list", "-noheader"]).arg(file).env("TZ", "UTC");
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input = c.stdin.take().unwrap();
+    let sql = sql.to_string();
+    let told = std::thread::spawn(move || drop(input.write_all(sql.as_bytes())));
+    let out = c.wait_with_output().unwrap();
+    told.join().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end().to_string();
+    if out.status.success() { Ok(text(&out.stdout)) } else { Err(text(&out.stderr)) }
+}
+
 /// Runs Docker and returns what it prints. A test can't go on without it, so a failure ends it.
 pub fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).stdin(Stdio::null()).output().expect("these tests need Docker");
