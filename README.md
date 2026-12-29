@@ -4,7 +4,7 @@
 
 **Your coding agent has just worked on your database. What did it change?** Rowcomb shows you row by row, and puts back what shouldn't have happened.
 
-It is a light database application: one program of 10 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey.**
+It is a light database application: one program of 10 MB that opens a page beside your agent's chat, or in your browser. It works with **PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey,** and looks into **ClickHouse.**
 
 [Install](#install) · [First steps](#first-steps) · [Add it to your agent](docs/beside-your-agent.md) · [What it can't do](#good-to-know)
 

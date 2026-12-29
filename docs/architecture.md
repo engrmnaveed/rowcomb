@@ -1,6 +1,6 @@
 # Rowcomb architecture
 
-*December 27, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, MongoDB, Redis and Valkey. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
+*December 29, 2026. This describes what is built, for PostgreSQL, SQLite, MySQL, MariaDB, MongoDB, Redis, Valkey and ClickHouse. The downloaded parts come later. How fast checkpoints are [has been measured](measurements.md). When a part is built, its section changes from plan to fact in the same pull request.*
 
 ## The design in short
 
@@ -28,7 +28,7 @@ flowchart TD
     GUARD --> REACH
     MEMORY --> DRIVERS
     APP --> DRIVERS["drivers<br/>one per family, behind one small set of questions"]
-    DRIVERS -. pipes .-> PARTS["downloaded parts<br/>SQL Server, DuckDB, ClickHouse"]
+    DRIVERS -. pipes .-> PARTS["downloaded parts<br/>DuckDB"]
 ```
 
 Each part becomes a crate named `rowcomb-<part>` when its first code is written, not before.
@@ -185,6 +185,14 @@ A checkpoint is a copy of each table's rows at one moment, sorted by key, with t
 - **Encryption** needs an address that begins with `rediss://`, because Redis can't offer it on the same port
 - **Not covered:** the time to live of single fields in a hash, functions, users and settings. Checkpoints need version 7 or newer
 
+### ClickHouse
+
+Rowcomb only looks at it. Its tables have no key that names a single row, and nothing can be taken back in one step, so there are no checkpoints, no comparing and no changes by hand.
+
+- **It speaks HTTP,** at 8123, or at 8443 with encryption. The ports of its own programs are others. Rowcomb doesn't guess the right one from the wrong one, because another port of this computer can lead somewhere else
+- **Reading only:** each request says `readonly=1`, and the server refuses to write, to change a setting, to read a file and to reach another server. It would still end the queries of others with `kill query`. So the server first has to accept a question as a part of another one, which only something that reads can be
+- **Rows are counted from the start,** as in a view. An answer that would never end stops at the server after the rows that are shown
+
 ## The page, and how its port is protected
 
 The page is part of the program: TypeScript, one small library for drawing, and a grid of our own that draws only the rows in view. Rows come in windows by key, never by counting from the start, so a table is never loaded whole.
@@ -213,6 +221,15 @@ The page is part of the program: TypeScript, one small library for drawing, and 
 - **Staging and production are never changed from the page,** because an agent may be able to press its buttons. `rowcomb change <database>` opens a sitting in the user's own terminal: it begins with typing the name of the database, asks before each statement, and ends with an empty line. The guard refuses that command when an agent runs it
 
 [A test](../crates/rowcomb-app/tests/change.rs) does this in every family of databases.
+
+## Files, out and in
+
+- **Saving** writes every row that a table or a filter shows, in the order of the page. It goes through the table in windows, inside of one moment where the database can hold one, so [ten million rows](../crates/rowcomb/tests/limits.rs) need no more memory than ten thousand. A file only has its name once it is whole
+- **CSV and JSON as others read them.** In CSV, nothing between two commas is NULL, and `""` is an empty text. JSON keeps every digit of a number, and writes MongoDB's own types as Extended JSON
+- **Bringing in** reads the whole file once before anything is written: which columns it has, how many rows, and which types would hold all of them. The person sees that, and the statement that makes a new table, and can change it
+- **All of it, or nothing.** A checkpoint comes first, and then everything is written in one step. If a row doesn't fit, its number is named, and not even a new table is left. A MongoDB that stands alone has no such step, so there what was written is taken out again, and never a document that somebody else has put there
+- **The proof is the round trip:** a table with every type goes out and comes back, and [the database itself says](../crates/rowcomb-app/tests/bring.rs) that it is the same. One thing gets lost, because CSV can't say it: which type a value has in a column of SQLite that has none. JSON can
+- **From the page,** a file comes in parts, because a browser doesn't say where it is. It lies in Rowcomb's own folder until the window closes
 
 ## Servers on other computers
 
@@ -245,11 +262,12 @@ These are targets, except where a measurement is named. Each gets a test with th
 
 | What | Limit | Test |
 |---|---|---|
-| The program, with the five built-in families and the page | 30 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
+| The program, with all built-in families and the page | 30 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
 | Memory of the page's server | 50 MB | [Yes](../page/test/whole.mjs), after work with a million rows |
 | Memory with a table of 10 million rows open | 100 MB | [Measured](measurements.md) |
 | From Enter to the first rows of a local table | 1 second | [Yes](../page/test/whole.mjs), with a million rows |
 | The next window of rows while scrolling, locally | 50 milliseconds | [Yes](../page/test/whole.mjs), with a million rows |
+| Memory while ten million rows go to a file | 100 MB | [Yes](../crates/rowcomb/tests/limits.rs) |
 | The guard's answer | 50 milliseconds | [Yes](../crates/rowcomb/tests/limits.rs): 2 on a Mac, or 8 when it reads a project |
 | A checkpoint of 1 GB, and its roll back, with 4 GB of memory | A minute each | [Measured](measurements.md): 3 and 10 seconds |
 | Seeing that nothing changed | 2 seconds per GB | [Measured](measurements.md): 0.3 seconds |

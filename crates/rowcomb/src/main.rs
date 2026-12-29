@@ -16,7 +16,7 @@ use std::{
 
 const HELP: &str = "Rowcomb: a light database application that remembers what changed
 
-This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey.
+This is an early version. It works with PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Valkey, and looks into ClickHouse.
 Where it is heading: https://github.com/engrmnaveed/rowcomb
 
 Usage: rowcomb [command]
