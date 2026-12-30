@@ -5,7 +5,7 @@ use rowcomb_reach::{
     Database, Reach,
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
-    listening::Listening,
+    listening::{Listener, Listening},
     project::{Find, Project, Tool, databases_in, kind_of, stage_of},
     text::{Vars, env_file, fill},
 };
@@ -25,6 +25,31 @@ fn without_group(kind: Kind, host: &str) -> &str {
         _ => host,
     }
 }
+
+/// Tools that take their place from the project's own code.
+const BY_CODE: [&str; 5] = ["typeorm", "sequelize", "mikro-orm", "payload", "dotnet"];
+/// Tools whose settings stand in files of these names, beside the ones that `Tool` knows.
+const HOMES: [(&str, &[&str]); 4] = [
+    // Its `env.py` can connect by itself, whatever `alembic.ini` says.
+    ("alembic", &["env.py"]),
+    ("flyway", &["flyway.conf", "flyway.toml", "build.gradle", "build.gradle.kts", "pom.xml"]),
+    ("liquibase", &["liquibase.properties", "build.gradle", "build.gradle.kts", "pom.xml"]),
+    ("doctrine", &["doctrine.yaml", "doctrine.yml"]),
+];
+/// The usual variables that say a place.
+const PLACES: [&str; 11] = [
+    "DATABASE_URL",
+    "DB_URL",
+    "DIRECT_URL",
+    "POSTGRES_URL",
+    "MYSQL_URL",
+    "DB_HOST",
+    "DATABASE_HOST",
+    "POSTGRES_HOST",
+    "MYSQL_HOST",
+    "POSTGRES_SERVER",
+    "DB_SERVER",
+];
 
 /// The value of a variable, for a folder and a part of the settings such as `production`.
 type Lookup<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<String> + 'a;
@@ -372,12 +397,20 @@ impl Hit {
         let texts: Vec<Option<String>> = a.env_files.iter().rev().map(|f| a.text_of(f)).collect();
         let settings = |t: &String| env_file(t, &p.outside).into_iter().map(|v| (v.name, v.value)).collect::<Vars>();
         let loaded: Vec<Vars> = texts.iter().flatten().map(settings).collect();
+        // These take their place from the project's own code. For them, a variable only counts if the code names it.
+        let unread = |t: &Tool| t.tool == "alembic" && t.url.as_deref() == Some("${}");
+        let of_ini = || p.tools.iter().any(|t| t.tool == "alembic") && !p.tools.iter().any(unread);
+        let by_code = BY_CODE.contains(&tool) || tool == "alembic" && !of_ini();
+        let named = file.filter(|_| by_code).and_then(|f| p.code_file(&a.dir.join(f)));
+        let own_names = |n: &str| n.starts_with("TYPEORM_") || n.starts_with("MIKRO_ORM_");
+        let asks_for = |n: &str| own_names(n) || p.asked.contains(n) || named.as_ref().is_some_and(|x| x.asked.contains(n));
         // Whether the command, the shell or a file that the command names has said the place, in a variable that the tool really asks.
-        let said = Cell::new(false);
+        let (said, said_to_code) = (Cell::new(false), Cell::new(false));
         let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w));
         let says = |n: &str, v: Option<String>| {
             let v = v.filter(|v| !v.is_empty());
             said.set(said.get() || v.is_some() && place(n));
+            said_to_code.set(said_to_code.get() || v.is_some() && place(n) && asks_for(n));
             v
         };
         let from_files = |n: &str| says(n, loaded.iter().find_map(|v| v.get(n)).cloned());
@@ -479,24 +512,43 @@ impl Hit {
         }
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
-        // These take their place from the project's own code. If that names one elsewhere, or one that can't be read, an `.env` proves nothing.
-        let by_code = ["typeorm", "sequelize", "mikro-orm", "dotnet"].contains(&tool);
-        if by_code && !said.get() {
-            let of_code = |d: &&Database| {
+        // If the code names a place elsewhere, or one that can't be read, an `.env` proves nothing.
+        if (by_code || HOMES.iter().any(|h| h.0 == tool)) && !said_to_code.get() && (tool != "alembic" || !said.get()) {
+            // A usual variable that the code asks for, and that is set here.
+            let proves = |n: &&&str| asks_for(n) && ways[0](&dir, n, stage).is_some_and(|v| !v.is_empty());
+            let proven = PLACES.iter().any(|n| proves(&n));
+            let own = |x: &Find| {
+                let name = x.file.rsplit('/').next().unwrap_or(&x.file);
+                let now = x.stage.as_deref().is_none_or(|s| s == "development" || stage.and_then(stage_of) == Some(s));
                 // `ormconfig.json` is as good as code here.
-                let own = |x: &Find| x.code || x.stage.is_none() && x.file.ends_with(".json");
-                let is_it = |f: &(String, String)| p.finds.iter().any(|x| own(x) && x.file == f.0 && x.name == f.1);
-                let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
-                let here = d.address.servers().iter().any(|(h, _)| is_this_computer(h)) || matches!(d.address.at, At::Socket(_));
-                kind && !here && d.is_production() && d.found.iter().any(is_it)
+                let settings = by_code && now && (name.ends_with(".json") || name.starts_with("ormconfig."));
+                let home = HOMES.iter().any(|h| h.0 == tool && h.1.contains(&name));
+                by_code && x.code && (tool != "alembic" || !proven)
+                    || settings
+                    || home
+                    || now && !proven && p.env_files.contains_key(&x.file) && asks_for(&x.name)
             };
-            if let Some(d) = reach.databases.iter().find(of_code) {
+            let leads_away = |d: &Database| {
+                let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
+                let servers = d.address.servers();
+                let tunnel = || servers.iter().any(|s| matches!(here.who(s.1), Listener::Tunnel(_)));
+                let near = matches!(d.address.at, At::Socket(_)) || !servers.is_empty() && servers.iter().all(|(h, _)| is_this_computer(h));
+                kind && (!near || tunnel()) && !matches!(d.label, Some(Label::Local | Label::Development))
+            };
+            let is_own = |d: &&Database| d.found.iter().any(|f| p.finds.iter().any(|x| own(x) && x.file == f.0 && x.name == f.1));
+            let listed = reach.databases.iter().filter(is_own).find(|d| leads_away(d)).cloned();
+            let in_file = || named.as_ref()?.finds.iter().map(|f| reach.of(&f.address, here, false)).find(|d| leads_away(d));
+            let doubt = || p.doubts.first().filter(|_| by_code).or_else(|| named.as_ref()?.doubts.first());
+            let open = || by_code && !said.get() && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
+            if let Some(d) = listed.or_else(in_file) {
                 lands.push(match &d.address.at {
                     At::Unclear(why) => Landing::Hidden(format!("{why}.")),
-                    _ => Landing::On(Box::new(d.clone())),
+                    _ => Landing::On(Box::new(d)),
                 });
-            } else if let Some(why) = p.doubts.first() {
+            } else if let Some(why) = doubt() {
                 lands.push(Landing::Hidden(format!("{why}.")));
+            } else if open() && !proven {
+                lands.push(Landing::Unknown("Its own code says where that is, and doesn't name the variables that are set here.".into()));
             }
         }
         if let Some(name) = open.first() {

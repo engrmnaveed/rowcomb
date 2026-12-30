@@ -4,7 +4,8 @@ use crate::{
     code::{REST, UNREAD, path_of, read as read_code},
     settings,
     text::{
-        Node, Vars, branches, code_value, env_file, fill, in_code, is_open, one_value, said_in_code, without_texts, written_in_code, yaml,
+        Node, Vars, all_in_code, branches, code_value, env_file, fill, in_code, is_open, one_value, said_in_code, without_texts,
+        written_in_code, yaml,
     },
 };
 #[cfg(not(unix))]
@@ -136,6 +137,8 @@ pub struct Project {
     compose_files: Vec<(String, Vec<(String, Node)>)>,
     /// Files whose code connects to a database at a place that can't be read, with a sentence for people.
     pub doubts: Vec<String>,
+    /// The variables that its code names. What an `.env` says about any other one proves nothing about a program.
+    pub asked: BTreeSet<String>,
     /// Whether it is made with WordPress, whose settings don't say which kind of database it takes, because there is only one.
     wordpress: bool,
 }
@@ -353,6 +356,16 @@ pub fn look(folder: &Path, outside: &Vars) -> Project {
 }
 
 impl Project {
+    /// What a file of code says that a command names, wherever it lies.
+    pub fn code_file(&self, path: &Path) -> Option<Project> {
+        let is_code = path.extension().is_some_and(|e| ["ts", "js", "mjs", "cjs", "mts", "cts"].iter().any(|x| e == *x));
+        let text = read(path).filter(|_| is_code)?;
+        let (env_files, outside) = (self.env_files.clone(), self.outside.clone());
+        let mut one = Project { top: self.top.clone(), env_files, outside, ..Project::default() };
+        one.own_code(&self.short(path), &text);
+        Some(one)
+    }
+
     fn short(&self, path: &Path) -> String {
         path.strip_prefix(&self.top).unwrap_or(path).to_string_lossy().replace('\\', "/")
     }
@@ -482,11 +495,9 @@ impl Project {
         } else if name == "alembic.ini" {
             wanted(self, Self::alembic)
         } else if name == "env.py" && !file.contains("versions/") {
-            wanted(self, |p, file, text| {
-                if text.contains("set_main_option(") && text.contains("sqlalchemy.url") {
-                    p.alembic_env(file, text)
-                }
-            })
+            wanted(self, Self::alembic_env);
+            // Many projects call their own settings `env.py`.
+            wanted(self, Self::own_code);
         } else if name == "manage.py" {
             wanted(self, |p, file, text| {
                 let named = text.split_once("DJANGO_SETTINGS_MODULE").and_then(|(_, t)| t.split(['"', '\'']).nth(2));
@@ -895,12 +906,22 @@ impl Project {
     /// `alembic/env.py`: `config.set_main_option("sqlalchemy.url", …)` counts more than what `alembic.ini` says.
     fn alembic_env(&mut self, file: &str, text: &str) {
         let text = without_comments(text, "#");
-        let Some((_, code)) = text.split_once("set_main_option(").filter(|(_, c)| c.trim_start()[1..].starts_with("sqlalchemy.url")) else {
-            return;
+        let sets = |c: &&str| c.trim_start().trim_start_matches(['"', '\'']).starts_with("sqlalchemy.url");
+        let value = |c: &str| {
+            let code = c.split_once(',').map_or("", |c| one_value(c.1));
+            code_value(code.trim().split(".replace(").next().unwrap_or("")).unwrap_or(UNREAD.into())
         };
-        let code = code.split_once(',').map_or("", |c| one_value(c.1));
-        let code = code.trim().split(".replace(").next().unwrap_or("");
-        let url = code_value(code).unwrap_or(UNREAD.into());
+        let mut all: Vec<String> = text.split("set_main_option(").skip(1).filter(sets).map(value).collect();
+        all.dedup();
+        // If it is set several times, something decides between them.
+        let url = match &all[..] {
+            [] => return,
+            [one] => one.clone(),
+            _ => {
+                self.doubt(file);
+                UNREAD.into()
+            }
+        };
         let dir = file.rsplit_once('/').map_or("", |f| f.0);
         self.tools.retain(|t| t.tool != "alembic" || !dir.starts_with(t.file.rsplit_once('/').map_or("", |f| f.0)));
         self.tool(Tool { tool: "alembic", file: file.into(), url: Some(url), ..Tool::default() }, "sqlalchemy.url");
@@ -1268,7 +1289,21 @@ fn with_places(value: &str, known: &dyn Fn(&str) -> Option<String>, here: &dyn F
 }
 /// `config({ path: ".env.production" })` decides which file the variables come from. `${}` if it depends on something.
 pub(crate) fn env_file_of(text: &str) -> Option<String> {
-    let code = written_in_code(text, "path").filter(|c| c.contains(".env") && !c.contains("process.env"))?;
+    // `const path = require("path")` often stands above it.
+    let code = all_in_code(text, "path").take(20).find(|c| c.contains(".env") && !c.contains("process.env"));
+    let code = code.or_else(|| Some(one_value(text.split_once("loadEnvFile(")?.1)).filter(|c| c.contains(".env")))?;
+    // `path.join(__dirname, "../.env.live")`: only texts and the folder that the code lies in.
+    let mut parts: Vec<&str> = code.split(['"', '\'', '`']).collect();
+    let last = if parts.len() % 2 == 1 && parts.len() > 1 { parts.swap_remove(parts.len() - 2) } else { "" };
+    let rest = code.replace(last, "");
+    let known = ["path", "join", "resolve", "__dirname", "process", "cwd", "import", "meta", "dirname", "url"];
+    let own = |w: &str| w.is_empty() || w.bytes().all(|b| b == b'.') || known.contains(&w);
+    if code.contains('(')
+        && !last.is_empty()
+        && rest.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').flat_map(|w| w.split('.')).all(own)
+    {
+        return Some(last.trim_start_matches("./").to_string()).filter(|n| n != ".env");
+    }
     Some(code_value(code).filter(|v| !v.contains('$')).unwrap_or(UNREAD.into()))
 }
 /// Whether something is filled in from elsewhere behind the address, which then counts more.

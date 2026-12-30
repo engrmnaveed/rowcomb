@@ -457,6 +457,10 @@ fn behind<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
         Some(one_value(after.strip_prefix(':').or(after.strip_prefix('='))?.trim_start()))
     })
 }
+/// All of them, whether they can be read or not.
+pub fn all_in_code<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    behind(code, name)
+}
 /// The first of them, whether it can be read or not.
 pub fn written_in_code<'a>(code: &'a str, name: &'a str) -> Option<&'a str> {
     behind(code, name).next()

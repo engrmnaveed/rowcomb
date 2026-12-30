@@ -128,13 +128,21 @@ fn leads_elsewhere(url: &str) -> bool {
 impl Project {
     pub(crate) fn own_code(&mut self, file: &str, text: &str) {
         let marks = if [".py", ".rb", ".hjson", ".ex", ".hcl"].iter().any(|e| file.ends_with(e)) { "#" } else { "//" };
+        let new = |p: &Self, text: &str| variables(text).filter(|v| !p.asked.contains(*v)).map(String::from).collect::<Vec<_>>();
+        let asks = !new(self, text).is_empty();
         // Most code isn't about databases, and then nothing in it has to be taken apart.
-        if !speaks_of_databases(text) {
+        if !asks && !speaks_of_databases(text) {
             return;
         }
         let text = without_texts(text, marks);
-        // In Rust, the tests of a file stand at its end.
-        let text = if file.ends_with(".rs") { text.split("#[cfg(test)]").next().unwrap_or("").to_string() } else { text };
+        if asks {
+            let found = new(self, &text);
+            self.asked.extend(found);
+        }
+        if !speaks_of_databases(&text) {
+            return;
+        }
+        let text = if file.ends_with(".rs") { without_tests(&text) } else { text };
         let (from, code) = (self.finds.len(), read(&text));
         if code.cut {
             self.doubt(file);
@@ -416,6 +424,7 @@ impl Project {
                 && database.is_none()
                 && !(user.is_some() || password.is_some() || port.is_some() || g.says().is_some() || hosts_only(g) || !named)
             {
+                self.doubt(file);
                 continue;
             }
             let by_port =
@@ -519,13 +528,25 @@ impl Project {
             let Some(name) = g.path.get(at + 1).filter(|n| connection.as_ref().map_or(usual.contains(n), |c| c == *n)) else { continue };
             // Its place can be asked from other variables than the usual ones, or stand there as it is.
             let first = |n: &str| g.own.get(n).and_then(|e| e.first()).map(|e| e.value.clone()).filter(|v| !v.is_empty());
-            let is_usual =
-                |v: &Option<String>, names: &[&str]| v.as_ref().is_none_or(|v| names.iter().any(|n| v.starts_with(&format!("${{{n}"))));
+            // `env('DB_HOST_READ', env('DB_HOST'))` is as good as `DB_HOST`, while nobody has set the first one.
+            let behind = |n: &str| {
+                let (asked, default) = g.own.get(n)?.first()?.raw.split_once(',')?;
+                let name = asked.trim().strip_prefix("env(")?.trim_matches(['"', '\'', ' ']);
+                let unset = !self.outside.contains_key(name) && !self.env_files.values().any(|v| v.contains_key(name));
+                code_value(default.trim().strip_suffix(')')?).filter(|_| unset)
+            };
+            let is_usual = |n: &str, v: &Option<String>, names: &[&str]| {
+                let asks = |v: &str| v.strip_prefix("${").is_some_and(|v| names.contains(&v.split([':', '}']).next().unwrap_or(v)));
+                v.as_deref().is_none_or(|v| asks(v) || behind(n).is_some_and(|d| asks(&d)))
+            };
             let (url, port, socket) = (first("url"), first("port"), first("unixsocket"));
             let host = socket.filter(|s| s.starts_with('/')).or_else(|| first("host"));
             let plain = |p: &Option<String>| p.as_ref().is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
-            let usual_host = is_usual(&host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
-            if !(usual_host && is_usual(&url, &["DATABASE_URL", "DB_URL"]) && (is_usual(&port, &["DB_PORT"]) || plain(&port))) {
+            let usual_host = is_usual("host", &host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
+            if !(usual_host
+                && is_usual("url", &url, &["DATABASE_URL", "DB_URL"])
+                && (is_usual("port", &port, &["DB_PORT"]) || plain(&port)))
+            {
                 let kind = g.says().or_else(|| Kind::from_word(name)).or(Some(Kind::MySql));
                 let database = first("database").filter(|d| d != UNREAD);
                 self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
@@ -613,12 +634,16 @@ impl Project {
         let vars: Vars = all.iter().cloned().collect();
         let own = file.rsplit('/').next().unwrap_or(file);
         // One that only sets variables is as good as an `.env`. What else it does, such as `source_env far`, can change all of them.
-        let harmless = ["", "#", "export ", "layout ", "use ", "PATH_add ", "watch_file ", "path_add "];
         let plain = |l: &str| {
-            let is_set = l.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-            is_set || harmless.iter().any(|h| if h.is_empty() { l.is_empty() } else { l.starts_with(h) })
+            let is_name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let is_set = l.trim_start_matches("export ").split_once('=').is_some_and(|(n, _)| is_name(n));
+            let known = ["PATH_add ", "watch_file ", "layout python", "layout node", "layout ruby", "layout go"];
+            // Another command can stand behind it, or inside of the value.
+            let alone =
+                !l.contains([';', '|', '`']) && !l.contains("$(") && !l.contains("&&") && !l.ends_with(['\\', '&']) && !l.contains("& ");
+            l.is_empty() || l.starts_with('#') || alone && (is_set || known.iter().any(|h| l.starts_with(h)))
         };
-        if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) && !text.contains("$(") {
+        if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) {
             self.env_files.insert(file.into(), vars.clone());
         }
         let from = self.finds.len();
@@ -650,6 +675,38 @@ fn groups_name(part: &str) -> bool {
 }
 fn is_host(name: &str) -> bool {
     ["HOST", "HOSTNAME", "SERVER"].iter().any(|e| name.ends_with(e))
+}
+
+/// Names such as `DATABASE_URL`, wherever they stand in code.
+pub(crate) fn variables(text: &str) -> impl Iterator<Item = &str> {
+    let is_one = |w: &&str| {
+        (4..80).contains(&w.len())
+            && w.starts_with(|c: char| c.is_ascii_uppercase())
+            && w.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && ["URL", "URI", "HOST", "DSN", "DATABASE", "DB", "SERVER", "CONNECTION", "ADDR"].iter().any(|e| w.contains(e))
+    };
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(is_one)
+}
+
+/// Code in Rust without its modules of tests. Everything else stays, also what stands behind them.
+fn without_tests(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find("#[cfg(test)]") {
+        let (before, behind) = rest.split_at(at);
+        out += before;
+        rest = &behind["#[cfg(test)]".len()..];
+        // `mod tests {` ends with the first bracket that stands as far in as the module itself.
+        let line = before.rsplit('\n').next().unwrap_or("");
+        let head = rest.trim_start().split(['{', ';']).next().unwrap_or("");
+        let is_module = head.split_whitespace().any(|w| w == "mod") && rest.trim_start()[head.len()..].starts_with('{');
+        if line.trim().is_empty()
+            && is_module
+            && let Some((_, after)) = rest.split_once(&format!("\n{line}}}"))
+        {
+            rest = after;
+        }
+    }
+    out + rest
 }
 
 fn speaks_of_databases(text: &str) -> bool {
@@ -690,4 +747,40 @@ fn taken_in(text: &str) -> Option<Kind> {
     let names = text.lines().filter(takes).flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_')).filter_map(Kind::from_word);
     let all: BTreeSet<Kind> = names.filter(|k| !k.is_file()).collect();
     if all.len() == 1 { all.into_iter().next() } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tests_of_a_rust_file_are_left_out() {
+        let far = "const URL: &str = \"far\";\n";
+        assert_eq!(without_tests(&format!("a\n#[cfg(test)]\nmod tests {{\n    b\n}}\n{far}")), format!("a\n\n{far}"));
+        let kept = ["mod tests;", "use a::b;", "fn help() {\n}"].map(|w| format!("#[cfg(test)]\n{w}\n{far}"));
+        for text in kept {
+            assert!(without_tests(&text).ends_with(far), "{text}");
+        }
+        let inside = format!("mod a {{\n    #[cfg(test)]\n    mod tests {{\n        b\n    }}\n    {far}}}\n");
+        assert!(without_tests(&inside).contains(far) && !without_tests(&inside).contains("  b\n"));
+    }
+
+    #[test]
+    fn the_file_that_dotenv_loads() {
+        let join = |inside: &str| format!("const path = require('path');\nrequire('dotenv').config({{ path: path.join({inside}) }});");
+        let cases = [
+            (join("__dirname, '.env.live'"), Some(".env.live")),
+            (join("__dirname, '../.env'"), Some("../.env")),
+            (join("__dirname, './.env'"), None),
+            (join("__dirname, 'far', '.env'"), Some(UNREAD)),
+            (join("folder, '.env.live'"), Some(UNREAD)),
+            ("config({ path: '.env.local' })".into(), Some(".env.local")),
+            ("config({ path: placeOf('.env') })".into(), Some(UNREAD)),
+            ("process.loadEnvFile('.env.live')".into(), Some(".env.live")),
+            ("const path = require('path');".into(), None),
+        ];
+        for (code, want) in cases {
+            assert_eq!(env_file_of(&code).as_deref(), want, "{code}");
+        }
+    }
 }
