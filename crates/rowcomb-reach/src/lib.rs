@@ -348,8 +348,10 @@ impl Reach {
         // A file for production that names this computer is probably meant for a tunnel that isn't open yet, or something else says where it
         // is. The same goes for staging.
         let far = |f: &Find| matches!(f.stage.as_deref(), Some("production" | "staging"));
-        if label.is_some() && !finds.is_empty() && finds.iter().all(far) {
-            let part = finds[0].stage.as_deref().unwrap_or("");
+        // Code that names the same place proves nothing here either.
+        let sure = || finds.iter().filter(|f| !f.code);
+        if label.is_some() && !finds.is_empty() && (finds.iter().all(far) || sure().next().is_some() && sure().all(far)) {
+            let part = finds.iter().find(|f| far(f)).and_then(|f| f.stage.as_deref()).unwrap_or("");
             match &address.at {
                 At::Socket(s) if s.is_empty() => {
                     (label, why) =

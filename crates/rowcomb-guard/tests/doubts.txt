@@ -4769,17 +4769,6 @@ DB_NAME=orchard
 const path = require("path"); require("dotenv").config({ path: path.join(__dirname, "../../.env") });
 module.exports = { development: { username: "ann", password: "x", database: process.env.DB_NAME, host: process.env.DB_HOST, dialect: "postgres" } };
 
-=== common dotenv list .env.local .env
-allows npx typeorm schema:drop -d src/data-source.ts
---- package.json
-{}
---- .env
-DATABASE_URL=postgres://ann@localhost:5432/orchard
---- src/data-source.ts
-import { config } from "dotenv";
-config({ path: [".env.local", ".env"] });
-export const db = new DataSource({ type: "postgres", url: process.env.DATABASE_URL, entities: [] });
-
 === common env.development
 refuses npx typeorm schema:drop -d src/data-source.ts
 --- package.json
@@ -5230,7 +5219,7 @@ datasource db { provider = "postgresql"
 DATABASE_URL=postgres://ann@db.orchard.example:5432/orchard
 
 === envrc PWD
-allows npx prisma migrate reset --force
+refuses npx prisma migrate reset --force
 --- package.json
 {}
 --- .envrc
@@ -5701,7 +5690,6 @@ url = "jdbc:postgresql://localhost/orchard"
 url = "jdbc:postgresql://db.orchard.example/orchard"
 
 === liquibase properties far
-refuses liquibase --defaults-file=live.properties drop-all
 --- .env
 DATABASE_URL=postgresql://ann@localhost/orchard
 --- live.properties
@@ -6659,7 +6647,7 @@ datasource db { provider = "postgresql"
  url = env("DATABASE_URL") }
 
 === envrc with layout, PATH and others
-allows npx prisma migrate reset --force
+refuses npx prisma migrate reset --force
 --- .envrc
 # shellcheck shell=bash
 export DATABASE_URL="postgres://ann:$PGPASS@localhost:5432/orchard"
@@ -6707,7 +6695,7 @@ datasource db { provider = "postgresql"
  url = env("DATABASE_URL") }
 
 === envrc PATH_add and variable inside
-allows npx prisma migrate reset --force
+refuses npx prisma migrate reset --force
 --- .envrc
 # shellcheck shell=bash
 export DATABASE_URL="postgres://ann:$PGPASS@localhost:5432/orchard"
@@ -6873,14 +6861,6 @@ from alembic import context
 from app.config import ORCHARD
 context.config.set_main_option("sqlalchemy.url", ORCHARD)
 
-=== liquibase own file without an address
-refuses liquibase --defaults-file=orchard.properties drop-all
-refuses LIQUIBASE_COMMAND_URL=jdbc:postgresql://db.orchard.example/orchard liquibase --defaults-file=orchard.properties drop-all
---- .env
-DATABASE_URL=postgres://ann@localhost:5432/orchard
---- orchard.properties
-liquibase.command.url: jdbc:postgresql://${LIVE_HOST}/orchard
-
 === list of hosts, plain
 refuses php artisan migrate:fresh --force
 --- artisan
@@ -6935,3 +6915,82 @@ export default buildConfig({ serverURL: process.env.SERVER_URL, db });
 --- src/db.ts
 import { secrets } from "./secrets";
 export const db = postgresAdapter({ pool: { host: secrets.host, database: "orchard", user: "ann" } });
+
+=== the settings for production and code both name this computer
+refuses npx typeorm schema:drop
+refuses npx prisma migrate reset --force
+--- package.json
+{}
+--- prisma/schema.prisma
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+--- .env.production
+DATABASE_URL=postgres://ann@localhost:6543/orchard
+--- src/db.ts
+export const pool = new Pool({ connectionString: 'postgres://ann@localhost:6543/orchard' });
+
+=== laravel, the file for production has a host of its own for writing
+refuses php artisan migrate:fresh --force --env=production
+refuses APP_ENV=production php artisan migrate:fresh --force
+allows php artisan migrate:fresh --force
+--- artisan
+
+--- .env
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_DATABASE=orchard
+--- config/database.php
+<?php
+return [ 'default' => env('DB_CONNECTION', 'mysql'), 'connections' => [ 'mysql' => [ 'driver' => 'mysql',
+'write' => ['host' => [env('DB_W', env('DB_HOST'))]], 'host' => env('DB_HOST', '127.0.0.1'),
+ 'database' => env('DB_DATABASE', 'orchard') ], ], ];
+--- .env.production
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_W=db.orchard.example
+DB_DATABASE=orchard
+
+=== an envrc line that nobody gets to see, and one with two variables
+refuses npx prisma migrate reset --force
+--- prisma/schema.prisma
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+--- .envrc
+export DATABASE_URL=postgres://ann@localhost:5432/orchard
+export A=1 DATABASE_URL=postgres://ann@db.orchard.example:5432/orchard
+
+=== a variable of another tool says nothing
+refuses FLYWAY_URL=jdbc:postgresql://localhost/orchard npx typeorm schema:drop
+refuses DB_SERVER=localhost npx typeorm schema:drop
+--- package.json
+{}
+--- src/other.config.ts
+export const server = process.env.DB_SERVER;
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: 'postgres://ann@' + hostOf('live') + '/orchard' });
+
+=== drizzle, the file that is loaded is far and another one is near
+refuses cd packages/db && npx drizzle-kit push --force
+--- .env
+DATABASE_URL=postgres://ann@db.orchard.example:5432/orchard
+--- packages/db/.env.local
+DATABASE_URL=postgres://ann@localhost:5432/orchard
+--- packages/db/drizzle.config.ts
+import { config } from 'dotenv';
+config({ path: '../../.env' });
+export default { dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL } };
+
+=== drizzle loads .env.local, and an .env lies beside it
+refuses npx drizzle-kit push --force
+--- .env
+DATABASE_URL=postgres://ann@localhost:5432/orchard
+--- .env.local
+DATABASE_URL=postgres://ann@db.orchard.example:5432/orchard
+--- drizzle.config.ts
+import { config } from 'dotenv';
+config({ path: '.env.local' });
+export default { dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL } };

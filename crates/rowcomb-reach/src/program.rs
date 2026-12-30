@@ -143,7 +143,7 @@ impl Project {
         if !speaks {
             // `src/env.ts` often does nothing but load an `.env` file, for everybody who takes it in.
             if ["dotenv", "loadEnvFile("].iter().any(|w| text.contains(w))
-                && self.env_loaded(&text, file).is_some_and(|f| !f.1 && f.0 != UNREAD)
+                && self.env_file_of(&text, file).and_then(|f| stage_of(&f)).is_some_and(|s| ["production", "staging"].contains(&s))
             {
                 self.doubt(file);
             }
@@ -208,6 +208,10 @@ impl Project {
             // If the host stands there as a whole, it is known, whatever comes behind the name.
             let whole = literal.split_once("://").is_some_and(|(_, r)| r.contains('/')) && leads_elsewhere(literal);
             if joined && !whole {
+                // `"postgres://ann@db.orchard.example" + domain`
+                if leads_elsewhere(literal) {
+                    self.unplaced.get_or_insert(file.to_string());
+                }
                 self.doubt(file);
                 continue;
             }
@@ -290,7 +294,7 @@ impl Project {
         let changes = ["Object.assign(", ".setOptions(", "get host(", "get port("].iter().any(|w| text.contains(w));
         let same_root = |g: &Group| g.path.len() == 1 && roots.contains(g.path[0]) && g.has(&HOSTS);
         // `config({ path: ".env.live" })`
-        let other_file = self.env_loaded(text, file).is_some_and(|f| !f.1);
+        let other_file = self.env_file_of(text, file).is_some_and(|f| ![".env", "./.env", ".env.local"].contains(&f.as_str()));
         let later = |g: &&Group| same_root(g) || about.contains(&g.path[..]) && !g.path.is_empty() && g.path != ["default"] || is_server(g);
         groups.all.iter().filter(later).any(place) || (changes || other_file) && !about.is_empty()
     }
@@ -422,6 +426,7 @@ impl Project {
             let usual = host.contains('$') && database.as_deref().is_some_and(|d| ["postgres", "mysql", "master"].contains(&d));
             if !proven || database.is_none() && !small && !far || same || usual {
                 if usual && kind.is_some_and(|k| k != Kind::Redis) {
+                    self.unplaced.get_or_insert(file.to_string());
                     self.doubt(file);
                 }
                 continue;
@@ -540,7 +545,13 @@ impl Project {
                 let (asked, default) = raw.trim().strip_prefix("env(")?.strip_suffix(')')?.split_once(',')?;
                 let name = asked.trim().trim_matches(['"', '\'']);
                 let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                let default = nested(default).or_else(|| code_value(default.trim()))?;
+                let default = default.trim();
+                let plain = ["'", "\""]
+                    .iter()
+                    .find_map(|q| default.strip_prefix(q)?.strip_suffix(q).filter(|d| !d.contains(['\'', '"', '$', '{'])));
+                let alone = default.strip_prefix("env(").and_then(|d| d.strip_suffix(')')).map(|d| d.trim().trim_matches(['"', '\'']));
+                let alone = alone.filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+                let default = plain.map(String::from).or(alone.map(|d| format!("${{{d}}}"))).or_else(|| nested(default))?;
                 is_name.then(|| format!("${{{name}:-{default}}}"))
             }
             let first = |n: &str| {
@@ -668,11 +679,12 @@ impl Project {
             let is_value = |v: &str| {
                 let inside = ["\"", "'"].iter().find_map(|q| v.strip_prefix(q)?.strip_suffix(q).filter(|i| !i.contains(q)));
                 match inside {
-                    Some(i) => !i.contains(['`', '\\']) && !i.contains("$("),
-                    None => !v.contains(|c: char| c.is_whitespace() || "\"'`;|&<>()\\".contains(c)),
+                    Some(i) => !i.contains(['`', '\\', '$']),
+                    None => !v.contains(|c: char| c.is_whitespace() || "\"'`;|&<>()\\$".contains(c)),
                 }
             };
-            let is_set = l.strip_prefix("export ").unwrap_or(l).split_once('=').is_some_and(|(n, v)| is_name(n) && is_value(v));
+            // Without `export`, nobody else gets to see it.
+            let is_set = l.strip_prefix("export ").and_then(|l| l.split_once('=')).is_some_and(|(n, v)| is_name(n) && is_value(v));
             let known = ["layout python", "layout node", "layout ruby", "layout go"]
                 .iter()
                 .any(|w| l == *w || l.strip_prefix(w).is_some_and(|r| is_value(r.trim())));
@@ -681,6 +693,18 @@ impl Project {
         };
         if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) {
             self.env_files.insert(file.into(), vars.clone());
+        } else if own == ".envrc" {
+            // It can still warn: what leads away counts, and what is here proves nothing.
+            let away: Vars =
+                vars.iter().filter(|(_, v)| leads_elsewhere(v) || is_elsewhere(v)).map(|(n, v)| (n.clone(), v.clone())).collect();
+            if !away.is_empty() {
+                self.env_files.insert(file.into(), away);
+            }
+            let words =
+                text.split(|c: char| c.is_whitespace() || "\"'`".contains(c)).map(|w| w.split_once('=').map_or(w, |v| v.1)).take(5_000);
+            for a in words.filter(|w| leads_elsewhere(w)).filter_map(Address::read).take(20) {
+                self.add(a, file.into(), "address", None);
+            }
         }
         let from = self.finds.len();
         // What a Makefile says in parts is for a container of its own, and often one for tests.

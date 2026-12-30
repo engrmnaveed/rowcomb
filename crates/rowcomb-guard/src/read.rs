@@ -1367,7 +1367,6 @@ impl Walk<'_> {
         match name {
             "dotnet-ef" => valued.push("--connection"),
             "alembic" => valued.extend(["-n", "--name"]),
-            "liquibase" => valued.extend(["--defaults-file", "--defaultsFile"]),
             "console" => valued.push("--connection"),
             _ => {}
         }
@@ -1405,8 +1404,7 @@ impl Walk<'_> {
             let connection = o.value(&["--database"]).filter(|c| r.tool == "laravel" && !usual.contains(&c.as_str()));
             let file = o
                 .value(&["--schema", "--config", "-c", "-configFiles", "--configFiles", "--knexfile", "--dataSource"])
-                .or(o.value(&["-d"]).filter(|_| r.tool == "typeorm"))
-                .or(o.value(&["--defaults-file", "--defaultsFile"]).filter(|_| r.tool == "liquibase"));
+                .or(o.value(&["-d"]).filter(|_| r.tool == "typeorm"));
             let aim = match given {
                 _ if far => Aim::Hidden("It works on another computer.".into()),
                 Some(url) => Aim::Address(url),

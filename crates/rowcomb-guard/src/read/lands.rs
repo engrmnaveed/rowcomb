@@ -391,8 +391,7 @@ impl Hit {
         // The command sets the address itself, and to something that can't be seen here. Then no other address counts.
         let about = |n: &str| {
             let any = |all: &[&str]| all.iter().any(|w| n.contains(w));
-            any(&["DATABASE", "DB_", "POSTGRES", "PG", "MYSQL", "MONGO", "REDIS", "DSN", "FLYWAY", "LIQUIBASE", "ORM_"])
-                && !any(&["PASS", "PWD", "USER", "SECRET", "KEY"])
+            any(&["DATABASE", "DB_", "POSTGRES", "PG", "MYSQL", "MONGO", "REDIS", "DSN"]) && !any(&["PASS", "PWD", "USER", "SECRET", "KEY"])
         };
         if let Some((n, _)) = a.set.iter().find(|(n, v)| v.starts_with('$') && about(n)) {
             return vec![Landing::Hidden(format!("{n} is set to something that can't be seen here."))];
@@ -426,11 +425,13 @@ impl Hit {
         let asks_for = |n: &str| own_names(n) || alone.map_or(&p.asked, |x| &x.asked).contains(n);
         // Whether the command, the shell or a file that the command names has said the place, in a variable that the tool really asks.
         let (said, said_to_code) = (Cell::new(false), Cell::new(false));
-        let place = |n: &str| about(n) && PLACE.iter().any(|w| n.contains(w));
+        let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w));
+        // Those of the tool itself, and the one of FastAPI's template
+        let place_of_tool = |n: &str| (own_names(n) || about(n)) && PLACE.iter().any(|w| n.contains(w));
         let says = |n: &str, v: Option<String>| {
             let v = v.filter(|v| !v.is_empty());
             said.set(said.get() || v.is_some() && place(n));
-            said_to_code.set(said_to_code.get() || v.is_some() && place(n) && asks_for(n));
+            said_to_code.set(said_to_code.get() || v.is_some() && place_of_tool(n) && asks_for(n));
             v
         };
         let from_files = |n: &str| says(n, loaded.iter().find_map(|v| v.get(n)).cloned());
@@ -493,16 +494,21 @@ impl Hit {
             for t in &tools {
                 let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
                 let own = t.env_file.as_ref().and_then(|f| {
-                    let known = p.env_files.iter().find(|(path, _)| path.ends_with(f)).map(|f| f.1.clone());
+                    // Several folders can have one of that name. If one of them leads away, that one counts.
+                    let away = |vars: &Vars| databases_in(vars).iter().any(|(_, a)| a.servers().iter().any(|(h, _)| !is_this_computer(h)));
+                    let named = || p.env_files.iter().filter(|(path, _)| path.ends_with(f)).map(|f| f.1);
+                    let known = named().find(|v| away(v)).or(named().next()).cloned();
                     // It can lie in a folder that Rowcomb doesn't look into.
                     let text = || [p.top.join(at).join(f), p.top.join(f)].iter().find_map(|f| a.text_of(f));
                     known.or_else(|| Some(settings(&text()?)))
                 });
+                // `php artisan … --env=production` takes `.env.production`.
+                let part = t.stage.as_deref().or(stage.filter(|_| tool == "laravel"));
                 let value = |n: &str| {
                     given(n)
                         .or_else(|| own.as_ref().and_then(|v| v.get(n)).cloned())
-                        .or_else(|| known(at, n, t.stage.as_deref()))
-                        .or_else(|| known(&dir, n, t.stage.as_deref()))
+                        .or_else(|| known(at, n, part))
+                        .or_else(|| known(&dir, n, part))
                 };
                 // Settings of the project's own, as FastAPI's have them, mostly take the usual variables.
                 let by_code = tool == "alembic" && t.url.as_deref() == Some("${}");
@@ -516,6 +522,10 @@ impl Hit {
                     found.push(address);
                 } else if let Some(name) = t.unset(&value) {
                     open.push(name);
+                }
+                // Laravel's usual variables count as well, whatever its settings ask for beside them.
+                if tool == "laravel" {
+                    found.extend(self.usual(tool, stage, &dir, reach, known.as_ref()));
                 }
                 // Rails puts `DATABASE_URL` over what its settings say. Phoenix may do so, if somebody has set it on purpose.
                 if (tool == "rails" || tool == "ecto" && given("DATABASE_URL").is_some())
@@ -532,11 +542,15 @@ impl Hit {
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
         // If the code names a place elsewhere, or one that can't be read, an `.env` proves nothing.
+        // Only what the lookups above have really asked for. The questions below don't count.
+        let (said, said_to_code) = (said.get(), said_to_code.get());
         if by_code || HOMES.iter().any(|h| h.0 == tool) {
-            let answered = said_to_code.get();
+            // What only the wider list knows never answers for tools that read their place in code.
+            let answered = said_to_code && (said || !BY_CODE.contains(&tool));
             // A usual variable that the code asks for, and that is set here.
             let proves = |n: &&&str| asks_for(n) && ways[0](&dir, n, stage).is_some_and(|v| !v.is_empty());
-            let proven = PLACES.iter().any(|n| proves(&n));
+            // .NET asks for none of them.
+            let proven = tool != "dotnet" && PLACES.iter().any(|n| proves(&n));
             // Alembic's own code is `env.py`, and what stands elsewhere is only a hint.
             let hints = tool == "alembic" && proven;
             let own = |x: &Find| {
@@ -561,11 +575,11 @@ impl Hit {
             // What the command itself says leaves no doubt, unless `env.py` chooses between several places.
             let doubt = || match tool {
                 "alembic" => p.doubts.iter().find(|d| d.contains("env.py says")),
-                _ if !by_code || said.get() => None,
+                _ if !by_code || said => None,
                 _ => p.doubts.first().or_else(|| named.as_ref()?.doubts.first()),
             };
             // Nobody has read that the code asks for what the `.env` says.
-            let open = || by_code && !said.get() && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
+            let open = || by_code && !said && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
             let away = if answered { None } else { listed().or_else(in_file) };
             if let Some(d) = away {
                 lands.push(match &d.address.at {
@@ -603,12 +617,16 @@ impl Hit {
             }
         }
         if lands.is_empty() {
-            lands.push(Landing::Unknown("Its settings don't say it.".into()));
+            // Code that connects to a server which nobody can place could be what this command is about.
+            lands.push(match &p.unplaced {
+                Some(file) => Landing::Hidden(format!("Its settings don't say it, and {file} connects to a server that can't be told.")),
+                None => Landing::Unknown("Its settings don't say it.".into()),
+            });
         }
         // Somebody asks for production or staging, and all that can be read leads to this computer. Then something decides that can't be read.
         // Unless the settings for it say themselves that it is here, or the command does, or the shell.
         let word = asks.map(|a| a.word.as_str()).or(far);
-        if let Some(word) = word.filter(|_| !said.get()) {
+        if let Some(word) = word.filter(|_| !said) {
             let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
             let own = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.hint.as_deref(), Some("production" | "staging")));
             let unknown = |l: &Landing| matches!(l, Landing::Unknown(_));
