@@ -2,7 +2,9 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
-## Next
+## 0.3.1
+
+**Please update if you rely on the guard.** 0.3.0 can let a command through that destroys a database on another computer.
 
 - **The guard let commands through where only your project's code knows the place.** It took a database for one on this computer if the code works out the host or the port, changes it later, or takes it from elsewhere: `host: hostOf(region)`, `if (isProd) db.host = …`, `{ ...rest, database: 'orchard' }`. That goes for code, and for the settings of Rails, Django, Knex, Drizzle, Prisma, Phoenix, WordPress, Laravel, Alembic and Sequelize. An `.env` that names a local database hid it from TypeORM and its like. Now the guard says that it doesn't know where this leads, and refuses
 - **A database that only your project's code names has no label at first,** and is treated like production, also if the code says `localhost`. Code can lead somewhere else while it runs. If it is yours alone, say so once in your own terminal: `rowcomb label orchard development`. Nothing changes for databases in an `.env`, a compose file or other settings, or if the command itself names the place
