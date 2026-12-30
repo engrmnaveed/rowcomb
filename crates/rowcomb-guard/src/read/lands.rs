@@ -565,7 +565,8 @@ impl Hit {
             };
             // Nobody has read that the code asks for what the `.env` says.
             let open = || by_code && !said.get() && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
-            if let Some(d) = Some(()).filter(|_| !answered).and_then(|_| listed().or_else(in_file)) {
+            let away = if answered { None } else { listed().or_else(in_file) };
+            if let Some(d) = away {
                 lands.push(match &d.address.at {
                     At::Unclear(why) => Landing::Hidden(format!("{why}.")),
                     _ => Landing::On(Box::new(d)),
