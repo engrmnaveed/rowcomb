@@ -27,6 +27,8 @@ pub(crate) struct Code {
     pub entries: Vec<Entry>,
     /// For each bracket, the one that it stands in. The first is the file itself.
     pub above: Vec<usize>,
+    /// Whether something lies too deep, or behind too much else, to be read.
+    pub cut: bool,
 }
 
 /// What can't be read.
@@ -36,8 +38,8 @@ pub(crate) const REST: &str = "…";
 /// The part of a path that stands for a condition or a loop. What it holds is only true sometimes.
 pub(crate) const SOMETIMES: &str = "if";
 /// So many settings are in no file that somebody has written by hand, and so many brackets aren't open at the same time.
-const MOST: usize = 50_000;
-const DEEP: usize = 24;
+const MOST: usize = 100_000;
+const DEEP: usize = 40;
 const LONGEST: usize = 1_000;
 /// How far back a name is looked for.
 const BACK: usize = 200;
@@ -104,6 +106,7 @@ impl Found {
 pub(crate) fn read(code: &str) -> Code {
     let mut found = Found::default();
     let mut above = vec![0];
+    let mut cut = false;
     let mut open = vec![Open { id: 0, path: Rc::default(), inside: Inside::Block, from: 0, count: 0, before: 0 }];
     let mut quote: Option<char> = None;
     // The end of the last thing that is no space, and whether a line has ended since.
@@ -124,6 +127,7 @@ pub(crate) fn read(code: &str) -> Code {
             continue;
         }
         if found.all.len() >= MOST {
+            cut = true;
             break;
         }
         // Only now it can be seen whether the line before was a whole one.
@@ -150,6 +154,7 @@ pub(crate) fn read(code: &str) -> Code {
             '"' | '\'' | '`' => quote = Some(c),
             '(' | '[' | '{' => {
                 let head = tail(&code[here.from..i], BACK).trim_end();
+                cut |= deep == DEEP;
                 let inside = match c {
                     _ if deep >= DEEP || here.inside == Inside::Name => Inside::Name,
                     // `$db['default']` and `process.env["X"]` go on with the name. So does `string[]`, but not `return [`.
@@ -161,7 +166,16 @@ pub(crate) fn read(code: &str) -> Code {
                 let mut path = Rc::default();
                 if matches!(inside, Inside::Block | Inside::Call) {
                     let mut names_so_far = here.path.to_vec();
-                    let (sometimes, head) = condition(last_line(head));
+                    let line = last_line(head);
+                    let (sometimes, head) = condition(line);
+                    // `if prod {` in Go, Rust and Swift: all of it is the condition. What a function is called says nothing about its inside.
+                    let bare = |w: &str| {
+                        line.trim_start_matches(['}', ' '])
+                            .strip_prefix(w)
+                            .is_some_and(|r| r.starts_with(' ') && !r.trim_start().starts_with('('))
+                    };
+                    let is_condition = ["if", "for", "while", "switch", "match", "else if"].iter().any(|w| bare(w));
+                    let head = if c == '{' && (takes_parameters(line) || is_condition) { "" } else { head };
                     let names = names_in(head);
                     names_so_far.extend(sometimes.then(|| SOMETIMES.to_string()));
                     // `export default { … }`, `return [ … ]`
@@ -222,7 +236,7 @@ pub(crate) fn read(code: &str) -> Code {
     for e in entries.iter_mut().filter(|e| e.value.starts_with('=')) {
         e.value = found.meant(&e.value[1..]);
     }
-    Code { entries, above }
+    Code { entries, above, cut }
 }
 
 /// The last part of a text, however long that is.

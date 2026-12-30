@@ -84,7 +84,8 @@ fn is_aside(file: &str) -> bool {
         (2..=3).contains(&main.len()) && d.len() <= 7 && d.chars().all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_')
     };
     let mut parts = folders.split('/');
-    if parts.any(|d| d == "lang") && parts.next().is_some_and(is_language) {
+    let is_config = ["config.", "database.", "settings."].iter().any(|w| name.starts_with(w));
+    if parts.any(|d| d == "lang") && parts.next().is_some_and(is_language) && name.ends_with(".php") && !is_config {
         return true;
     }
     let part = |w: &str| name.to_lowercase().split('.').any(|p| p == w);
@@ -357,7 +358,7 @@ impl Project {
             Shape::Sections => self.pairs(file, &sections(text)),
             // Each document in a file is for itself.
             Shape::Yaml => {
-                for one in yaml(text).iter().take(50) {
+                for one in yaml(text).iter().take(5_000) {
                     let mut all = vec![];
                     one.flat("", &mut all);
                     self.pairs(file, &all);
@@ -456,14 +457,24 @@ impl Project {
         }
     }
     /// The same as `tool`, but only if it leads somewhere. What is filled in by a program of the project's own says nothing.
+    /// Notes that a file connects to something that can't be read.
+    pub(crate) fn doubt(&mut self, file: &str) {
+        let text = format!("The code in {file} says where its database is, and Rowcomb doesn't run that");
+        if !self.doubts.contains(&text) && self.doubts.len() < 20 {
+            self.doubts.push(text);
+        }
+    }
     pub(crate) fn clear(&mut self, tool: Tool, name: &str) {
         let dir = tool.file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         let leads = tool.address(&|n| self.variable(&dir, n, tool.stage.as_deref()));
         // With a name of its own, it is worth to be shown although nobody can say where it is.
         let named = |a: &Address| !a.database.is_empty() && !tool.database.as_deref().unwrap_or("").contains("${");
         let open = |a: &Address| matches!(a.at, At::Unclear(_)) && !named(a) || a.shown().contains(['$', '{', '%']);
-        if leads.is_some_and(|a| !open(&a)) {
-            self.tool(tool, name);
+        match leads {
+            Some(a) if !open(&a) => self.tool(tool, name),
+            // Nothing that could be shown, but the guard has to know that there is something.
+            Some(a) if matches!(a.at, At::Unclear(_)) && !a.kind.is_file() && a.kind != Kind::Redis => self.doubt(&tool.file),
+            _ => {}
         }
     }
 
@@ -521,26 +532,34 @@ impl Project {
 
     /// `define( 'DB_NAME', 'orchard' );`
     pub(crate) fn wordpress(&mut self, file: &str, text: &str) {
+        // `define( 'DB_HOST', … )`, `Define ("DB_HOST", …)`
+        let starts: Vec<usize> = text.to_ascii_lowercase().match_indices("define").map(|(i, w)| i + w.len()).take(500).collect();
         let all_of = |name: &str| {
-            let is_it = |t: &&str| t.trim_start().strip_prefix(['\'', '"']).is_some_and(|t| t.starts_with(name));
-            let value = |t: &str| {
-                let code = t.split_once(',')?.1.split([';', '\n']).next()?;
-                Some(
-                    code_value(code.trim().trim_end_matches(')'))
-                        .or_else(|| code_value(code.trim().strip_suffix(')')?))
-                        .unwrap_or(UNREAD.into()),
-                )
+            let value = |i: &usize| {
+                let inside = text[*i..].trim_start().strip_prefix('(')?.trim_start();
+                let rest = inside.strip_prefix(['\'', '"'])?.strip_prefix(name)?.strip_prefix(['\'', '"'])?;
+                let code = rest.trim_start().strip_prefix(',')?.split([';', '\n']).next()?.trim();
+                let known = code_value(code.trim_end_matches(')')).or_else(|| code_value(code.strip_suffix(')')?));
+                Some(known.unwrap_or(UNREAD.into()))
             };
-            let mut all: Vec<String> = text.split("define(").skip(1).take(200).filter(is_it).filter_map(value).collect();
+            let mut all: Vec<String> = starts.iter().filter_map(value).collect();
             all.dedup();
             all
         };
         let of = |name: &str| all_of(name).into_iter().find(|v| !v.is_empty() && v != UNREAD);
         // As it comes, before somebody has filled it in.
-        let Some(database) = of("DB_NAME").filter(|n| n != "database_name_here") else { return };
+        if of("DB_NAME").is_some_and(|n| n == "database_name_here") {
+            return;
+        }
+        let database = of("DB_NAME").unwrap_or_default();
         let mut hosts = all_of("DB_HOST");
-        if hosts.is_empty() {
-            hosts.push(if text.contains("DB_HOST") { UNREAD.into() } else { "localhost".into() });
+        // Another file can have said it before: `require 'local.php'`, `defined('DB_HOST') || define(…)`.
+        let elsewhere =
+            text.lines().any(|l| (l.contains("require") || l.contains("include")) && l.contains(".php") && !l.contains("wp-settings.php"));
+        if hosts.is_empty() && (text.contains("DB_HOST") || elsewhere || !database.is_empty()) {
+            hosts.push(if text.contains("DB_HOST") || elsewhere { UNREAD.into() } else { "localhost".into() });
+        } else if text.contains("defined") && elsewhere && !hosts.iter().any(|h| h == UNREAD) {
+            hosts.push(UNREAD.into());
         }
         for host in hosts {
             // `localhost:3307`, or the path of a socket behind the colon.

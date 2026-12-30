@@ -19,6 +19,17 @@ impl Listening for Ports {
 
 #[test]
 fn what_leaves_a_doubt_is_refused() {
+    ask_all(&|_| None);
+}
+
+/// An `.env` that names a database of this computer proves nothing about tools that take their place from the project's code.
+#[test]
+fn an_env_file_does_not_take_the_doubt_away() {
+    let env = "DATABASE_URL=postgres://ann@localhost:5432/orchard\nDB_HOST=localhost\n";
+    ask_all(&|case| case.contains("\nalso beside an .env\n").then_some(env));
+}
+
+fn ask_all(more: &dyn Fn(&str) -> Option<&'static str>) {
     // Git on Windows can give the lines another end.
     let all = include_str!("doubts.txt").replace("\r\n", "\n");
     let (mut wrong, mut asked) = (vec![], 0);
@@ -26,6 +37,10 @@ fn what_leaves_a_doubt_is_refused() {
         let mut parts = case.split("\n--- ");
         let head = parts.next().unwrap();
         let name = head.lines().next().unwrap();
+        let env = more(case);
+        if env.is_none() && more("\nalso beside an .env\n").is_some() {
+            continue;
+        }
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(".git")).unwrap();
         for part in parts {
@@ -33,6 +48,9 @@ fn what_leaves_a_doubt_is_refused() {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, format!("{text}\n")).unwrap();
+        }
+        if let Some(text) = env {
+            fs::write(dir.path().join(".env"), text).unwrap();
         }
         let shell: Vars = [("HOME".to_string(), dir.path().join("home").to_string_lossy().into_owned())].into();
         let own = Own { settings: dir.path().join("home/.config/rowcomb"), state: dir.path().join("home/.local/state/rowcomb") };
@@ -50,6 +68,6 @@ fn what_leaves_a_doubt_is_refused() {
             }
         }
     }
-    assert!(asked > 100, "{asked}");
+    assert!(asked > 80, "{asked}");
     assert!(wrong.is_empty(), "{} of {asked}:\n{}", wrong.len(), wrong.join("\n"));
 }

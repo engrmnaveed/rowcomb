@@ -134,6 +134,17 @@ impl Node {
             })
         })
     }
+    /// Every value of this name: its own, or else those that `<<` takes over.
+    pub fn all_of(&self, name: &str) -> Vec<&Node> {
+        let own: Vec<&Node> = self.map().iter().filter(|(k, _)| k == name).map(|(_, v)| v).collect();
+        if !own.is_empty() {
+            return own;
+        }
+        let taken = self.map().iter().filter(|(k, _)| k == "<<").map(|(_, v)| v);
+        taken
+            .flat_map(|v| if let Node::List(l) = v { l.iter().flat_map(|n| n.all_of(name)).take(1).collect() } else { v.all_of(name) })
+            .collect()
+    }
     pub fn text(&self) -> Option<&str> {
         if let Node::Text(t) = self { Some(t) } else { None }
     }
@@ -276,9 +287,16 @@ const TURNS: [&str; 11] = [
 /// It has one only if everything in the expression is understood. `"localhost" + domain` has none, and neither has `hostOf(region) || "localhost"`:
 /// nobody may take a part of it for the whole.
 pub fn code_value(code: &str) -> Option<String> {
-    let code = plain_end(code);
-    if let Some(inside) = turned(code) {
-        return code_value(inside);
+    let mut code = plain_end(code);
+    // Nobody writes longer ones, and each bracket around it makes us read it again.
+    if code.len() > 5_000 {
+        return None;
+    }
+    for _ in 0..5 {
+        match turned(code) {
+            Some(inside) => code = plain_end(inside),
+            None => break,
+        }
     }
     match code.chars().next()? {
         '`' => {

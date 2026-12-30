@@ -6,7 +6,7 @@
 use crate::{
     address::{Address, At, Kind, is_this_computer},
     code::{Code, Entry, REST, SOMETIMES, UNREAD, read},
-    project::{Find, Project, Tool, databases_in, stage_of, words as semicolons},
+    project::{Find, Project, Tool, databases_in, env_file_of, stage_of, words as semicolons},
     settings::{ABOUT, HOSTS, SAY_KIND, SCHEMES, is_for_people, plain, upper, without_scheme},
     text::{ASKS, Vars, code_value, fill, without_texts},
 };
@@ -134,12 +134,33 @@ impl Project {
         }
         let text = without_texts(text, marks);
         let (from, code) = (self.finds.len(), read(&text));
+        if code.cut {
+            self.doubt(file);
+        }
         self.addresses_in_code(file, &text, &code);
         self.groups_in_code(file, &text, &code);
         self.chosen(from, file, &code.entries);
         // Looser kinds of JSON hold settings and do nothing.
         let program = ![".hjson", ".json5", ".jsonc"].iter().any(|e| file.ends_with(e));
         self.finds[from..].iter_mut().for_each(|f| f.code = program);
+    }
+
+    /// Addresses of servers elsewhere in the settings of a tool, whatever stands around them, if its own reader hasn't seen them.
+    pub(crate) fn far_addresses(&mut self, file: &str, text: &str) {
+        let (from, doubts) = (self.finds.len(), self.doubts.clone());
+        let text = without_texts(text, "//");
+        self.addresses_in_code(file, &text, &read(&text));
+        let known: Vec<Address> = self.finds[..from].iter().map(|f| f.address.clone()).collect();
+        let is_new = |a: &Address| {
+            a.servers().iter().any(|(h, _)| is_elsewhere(h)) && !known.iter().any(|k| k.at == a.at && k.database == a.database)
+        };
+        let mut i = 0;
+        self.finds.retain(|f| {
+            i += 1;
+            i <= from || is_new(&f.address)
+        });
+        // The tool's own reader has judged the rest.
+        self.doubts = doubts;
     }
 
     /// Addresses in code that sets up a database. A variable that the code asks for first counts more than the address behind it.
@@ -149,6 +170,9 @@ impl Project {
         // Those that only stand in for a variable, however the code asks for it.
         let behind: HashMap<&str, &str> =
             code.entries.iter().filter_map(|e| Some((e.value.strip_suffix('}')?.split_once(":-")?.1, e.value.as_str()))).collect();
+        let unread: BTreeSet<&str> = code.entries.iter().filter(|e| e.value == UNREAD).map(|e| e.name.as_str()).collect();
+        // The same address under the same name says nothing new.
+        let mut seen: BTreeSet<(&str, String)> = BTreeSet::new();
         let mut starts: Vec<usize> = SCHEMES.iter().flat_map(|s| text.match_indices(s).map(|(i, _)| i)).collect();
         starts.sort();
         starts.dedup();
@@ -163,7 +187,11 @@ impl Project {
             let end = (i + literal.len() + 1).min(text.len());
             // `"jdbc:mysql://localhost:" + port`
             let next = text[end..].trim_start_matches([' ', '\n', '\t']);
-            if next.starts_with(['+', '%', '~']) || next.starts_with("<>") || next.starts_with(". ") || next.starts_with(".$") {
+            let joined = next.starts_with(['+', '%', '~']) || next.starts_with("<>") || next.starts_with(". ") || next.starts_with(".$");
+            // If the host stands there as a whole, it is known, whatever comes behind the name.
+            let whole = literal.split_once("://").is_some_and(|(_, r)| r.contains('/')) && leads_elsewhere(literal);
+            if joined && !whole {
+                self.doubt(file);
                 continue;
             }
             let mut from = i.saturating_sub(160);
@@ -179,6 +207,10 @@ impl Project {
             // What stands there for people to read.
             if FOR_PEOPLE.contains(&own.to_lowercase().as_str()) {
                 continue;
+            }
+            // `let url = "…"; if (isProd) url = urlOf(region)`
+            if !own.is_empty() && unread.contains(own) {
+                self.doubt(file);
             }
             let asked = asks.and_then(|at| {
                 // The question can go over several lines.
@@ -199,14 +231,18 @@ impl Project {
                 }
                 None => literal.to_string(),
             };
+            if !seen.insert((literal, url.clone())) {
+                continue;
+            }
             // What only the running program knows, such as `${host}`.
             if url.contains("://") && !url.split("${").skip(1).any(|v| v.starts_with(|c: char| !c.is_ascii_uppercase())) {
                 self.clear(Tool { url: Some(url), ..tool.clone() }, "address");
             }
         }
         for quoted in text.split(['"', '`', '\'']).skip(1).step_by(2) {
-            let is_one =
-                quoted.contains("dbname=") || quoted.contains("@tcp(") || quoted.contains("Server=") && quoted.contains("Database=");
+            let is_one = quoted.contains("dbname=")
+                || quoted.contains("@tcp(")
+                || ["Server=", "Host="].iter().any(|h| quoted.contains(h)) && quoted.contains("Database=");
             if is_one
                 && !quoted.contains(['%', '$', '{'])
                 && let Some(a) = without_scheme(quoted).or_else(|| semicolons(quoted, None))
@@ -217,8 +253,36 @@ impl Project {
         self.finds[first..].iter_mut().for_each(|f| f.code = true);
     }
 
+    /// Whether the code connects to a database whose place it says in a way that can't be read, beside one that can or without any.
+    fn has_doubts(&self, file: &str, text: &str, groups: &Groups) -> bool {
+        let dir = file.rsplit_once('/').map_or("", |f| f.0);
+        let is_open = |e: &&Entry| fill(&e.value, &|n| self.variable(dir, n, None)).contains('$');
+        let is_server = |g: &Group| g.says().is_some_and(|k| !k.is_file() && k != Kind::Redis);
+        // Everything that is about a server for a database: `db`, and later `db.host = …`.
+        let about: BTreeSet<&[&str]> = groups.all.iter().filter(|g| g.has(&NAMES) || is_server(g)).map(|g| &g.path[..]).collect();
+        let roots: BTreeSet<&str> = about.iter().filter_map(|p| p.first().copied()).filter(|r| *r != "default").collect();
+        let place = |g: &Group| {
+            let own = |names: &[&str]| names.iter().filter_map(|n| g.own.get(*n)).flatten().any(is_open);
+            let ports = || g.own.get("port").is_some_and(|p| p.iter().any(|e| e.value != p[0].value || e.value == UNREAD));
+            let rest = || g.has(&[""]) && (is_server(g) || g.has(&NAMES) && g.has(&HOSTS));
+            // `db.port = 6543`, later than the rest.
+            let changed = || !g.has(&NAMES) && !is_server(g) && g.has(&["port"]) && about.contains(&g.path[..]);
+            own(&HOSTS) || own(&WHOLE) || ports() || rest() || changed()
+        };
+        // What takes an object and changes it, or decides a value only when somebody asks for it.
+        let changes = ["Object.assign(", ".setOptions(", "get host(", "get port("].iter().any(|w| text.contains(w));
+        let same_root = |g: &Group| g.path.len() == 1 && roots.contains(g.path[0]) && g.has(&HOSTS);
+        // `config({ path: ".env.live" })`
+        let other_file = env_file_of(text).is_some_and(|f| ![".env", "./.env", ".env.local"].contains(&f.as_str()));
+        let later = |g: &&Group| same_root(g) || about.contains(&g.path[..]) && !g.path.is_empty() && g.path != ["default"] || is_server(g);
+        groups.all.iter().filter(later).any(place) || (changes || other_file) && !about.is_empty()
+    }
+
     fn groups_in_code(&mut self, file: &str, text: &str, code: &Code) {
         let groups = Groups::new(code);
+        if self.has_doubts(file, text, &groups) {
+            self.doubt(file);
+        }
         let by_file = taken_in(text).or(file.ends_with(".php").then_some(Kind::MySql));
         // What lies inside of a group: `{ client: "mssql", connection: { host: …, options: { database: … } } }`
         let mut below: HashMap<usize, String> = HashMap::new();
@@ -309,12 +373,15 @@ impl Project {
         let filled =
             g.own.get("").into_iter().flatten().filter_map(|e| groups.by_path.get(&vec![e.raw.trim_start_matches(['.', '*', '$'])]));
         let filled: Vec<&Entry> = filled.flat_map(|a| HOSTS.iter().filter_map(|h| groups.all[*a].own.get(*h))).flatten().copied().collect();
-        let mut seen: Vec<&str> = vec![];
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         for e in HOSTS.iter().filter_map(|h| g.own.get(*h)).flatten().copied().chain(filled) {
-            if e.value.is_empty() || e.value == "null" || seen.contains(&e.value.as_str()) {
+            if e.value.is_empty() || e.value == "null" || !seen.insert(&e.value) {
                 continue;
             }
-            seen.push(&e.value);
+            if seen.len() > 200 {
+                self.doubt(file);
+                break;
+            }
             // `127.0.0.1:5432`
             let split =
                 e.value.rsplit_once(':').filter(|(h, p)| !h.is_empty() && !h.contains([':', '$']) && p.bytes().all(|b| b.is_ascii_digit()));
@@ -334,9 +401,12 @@ impl Project {
             let small = matches!(kind, Some(Kind::Redis | Kind::Mongo));
             let proven = kind.is_some() || named && database.is_some();
             // `host: "required"` is a rule for a form, and the database that every server has says nothing about one that can't be read.
-            let same = database.as_ref() == Some(&host);
+            let same = ["required", "string", "nullable", "host", "hostname"].contains(&host.to_lowercase().as_str());
             let usual = host.contains('$') && database.as_deref().is_some_and(|d| ["postgres", "mysql", "master"].contains(&d));
             if !proven || database.is_none() && !small && !far || same || usual {
+                if usual && kind.is_some_and(|k| k != Kind::Redis) {
+                    self.doubt(file);
+                }
                 continue;
             }
             let by_port =
@@ -424,11 +494,27 @@ impl Project {
         if !self.top.join(dir).join("artisan").exists() {
             return;
         }
-        let connection = self.variable(dir, "DB_CONNECTION", None);
+        let written = groups.all.iter().find_map(|g| g.own.get("default")?.first()).map(|e| e.value.clone());
+        let written = written.map(|w| fill(&w, &|n| self.variable(dir, n, None))).filter(|w| !w.contains('$'));
+        let connection = written.or_else(|| self.variable(dir, "DB_CONNECTION", None));
         let usual = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
         for g in &groups.all {
             let Some(at) = g.path.iter().position(|p| *p == "connections") else { continue };
             let Some(name) = g.path.get(at + 1).filter(|n| connection.as_ref().map_or(usual.contains(n), |c| c == *n)) else { continue };
+            // Its place can be asked from other variables than the usual ones, or stand there as it is.
+            let first = |n: &str| g.own.get(n).and_then(|e| e.first()).map(|e| e.value.clone()).filter(|v| !v.is_empty());
+            let is_usual =
+                |v: &Option<String>, names: &[&str]| v.as_ref().is_none_or(|v| names.iter().any(|n| v.starts_with(&format!("${{{n}"))));
+            let (url, port, socket) = (first("url"), first("port"), first("unixsocket"));
+            let host = socket.filter(|s| s.starts_with('/')).or_else(|| first("host"));
+            let plain = |p: &Option<String>| p.as_ref().is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
+            let usual_host = is_usual(&host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
+            if !(usual_host && is_usual(&url, &["DATABASE_URL", "DB_URL"]) && (is_usual(&port, &["DB_PORT"]) || plain(&port))) {
+                let kind = g.says().or_else(|| Kind::from_word(name)).or(Some(Kind::MySql));
+                let database = first("database").filter(|d| d != UNREAD);
+                self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
+                continue;
+            }
             // A host that isn't asked from `.env` counts for its commands, whatever `.env` says.
             for e in ["host", "read", "write"].iter().filter_map(|h| g.own.get(*h)).flatten() {
                 let default = e.value.split_once(":-").map_or("", |v| v.1.trim_end_matches('}'));
@@ -510,22 +596,28 @@ impl Project {
         }
         let vars: Vars = all.iter().cloned().collect();
         let own = file.rsplit('/').next().unwrap_or(file);
-        if own == ".envrc" && all.len() == vars.len() {
+        // One that only sets variables is as good as an `.env`. What else it does, such as `source_env far`, can change all of them.
+        let harmless = ["", "#", "export ", "layout ", "use ", "PATH_add ", "watch_file ", "path_add "];
+        let plain = |l: &str| {
+            let is_set = l.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            is_set || harmless.iter().any(|h| if h.is_empty() { l.is_empty() } else { l.starts_with(h) })
+        };
+        if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) && !text.contains("$(") {
             self.env_files.insert(file.into(), vars.clone());
         }
         let from = self.finds.len();
         // What a Makefile says in parts is for a container of its own, and often one for tests.
         let whole = |v: &str| !own.to_lowercase().ends_with("file") || v.contains("://");
-        for (i, (name, value)) in all.iter().enumerate().filter(|(_, (_, v))| whole(v)) {
-            // The last one counts, but one that leads elsewhere is never hidden behind it.
-            let is_last = !all[i + 1..].iter().any(|(n, _)| n == name);
-            if !is_last && !leads_elsewhere(value) && !is_elsewhere(value) {
-                continue;
-            }
+        let mut found = databases_in(&vars);
+        found.retain(|(n, _)| vars.get(n).is_some_and(|v| whole(v)));
+        // The last value of a name counts, but one that leads elsewhere is never hidden behind it.
+        let hidden = all.iter().filter(|(n, v)| vars.get(n) != Some(v) && (leads_elsewhere(v) || is_elsewhere(v)) && whole(v));
+        for (name, value) in hidden.take(20) {
             let set: Vars = vars.clone().into_iter().chain([(name.clone(), value.clone())]).collect();
-            for (_, a) in databases_in(&set).into_iter().filter(|(n, a)| n == name && !a.shown().contains(['$', '…'])) {
-                self.add(a, file.into(), name, None);
-            }
+            found.extend(databases_in(&set).into_iter().filter(|(n, _)| n == name));
+        }
+        for (name, a) in found.into_iter().filter(|(_, a)| !a.shown().contains(['$', '…'])) {
+            self.add(a, file.into(), &name, None);
         }
         // A file that only holds values is no program.
         let program = !own.ends_with(".env") || all.len() != vars.len();

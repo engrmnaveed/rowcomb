@@ -408,10 +408,12 @@ impl Reach {
     /// Gives every database a short name, and makes equal ones different.
     fn name(&mut self) {
         let plain: Vec<String> = self.databases.iter().map(plain_name).collect();
-        let mut taken: Vec<String> = vec![];
+        let mut often: BTreeMap<&str, usize> = BTreeMap::new();
+        plain.iter().for_each(|p| *often.entry(p).or_default() += 1);
+        let mut taken: BTreeSet<String> = BTreeSet::new();
         for (i, d) in self.databases.iter_mut().enumerate() {
             let mut name = plain[i].clone();
-            if plain.iter().filter(|p| **p == name).count() > 1 {
+            if often[plain[i].as_str()] > 1 {
                 name = match &d.address.at {
                     At::Host(h, p) => format!("{name}@{h}:{p}"),
                     At::File(f) => f.clone(),
@@ -421,7 +423,7 @@ impl Reach {
             while taken.contains(&name) {
                 name.push('+');
             }
-            taken.push(name.clone());
+            taken.insert(name.clone());
             d.name = name;
         }
     }
