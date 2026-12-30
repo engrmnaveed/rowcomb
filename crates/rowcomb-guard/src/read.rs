@@ -1418,7 +1418,7 @@ impl Walk<'_> {
                     Aim::Hidden(format!("The section {n} of its settings says where that is."))
                 }
                 None if let Some(c) = o.value(&["--connection"]).filter(|c| r.tool == "doctrine" && c != "default") => {
-                    Aim::Nothing(format!("The connection {c} stands in settings that Rowcomb doesn't read."))
+                    Aim::Hidden(format!("The connection {c} stands in settings that Rowcomb doesn't read."))
                 }
                 None if let Some(c) = connection => Aim::Nothing(format!("The connection {c} stands in the project's own code.")),
                 None if r.tool == "supabase" && o.has(&["--linked"]) => {

@@ -6,7 +6,7 @@ use rowcomb_reach::{
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
     listening::{Listener, Listening},
-    project::{Find, Project, Tool, address_of, databases_in, from_top, kind_of, stage_of},
+    project::{Find, Project, Tool, address_of, databases_in, kind_of, stage_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -36,6 +36,8 @@ const HOMES: [(&str, &[&str]); 4] = [
     ("liquibase", &["liquibase.properties", "build.gradle", "build.gradle.kts", "pom.xml"]),
     ("doctrine", &["doctrine.yaml", "doctrine.yml"]),
 ];
+/// What the names of variables have in them that say a place.
+const PLACE: [&str; 5] = ["URL", "URI", "HOST", "DSN", "SERVER"];
 /// The usual variables that say a place.
 const PLACES: [&str; 11] = [
     "DATABASE_URL",
@@ -411,14 +413,20 @@ impl Hit {
         };
         let files = file.map_or(usual.to_vec(), |f| vec![f]);
         let named = files.iter().filter(|_| by_code).find_map(|f| p.code_file(&a.dir.join(f)));
-        // If the command names the file and that speaks of a database, no other file can vouch for a variable.
-        let alone = named.as_ref().filter(|x| !x.asked.is_empty() || !x.finds.is_empty() || !x.doubts.is_empty());
         // Those that the tools ask for by themselves.
-        let own_names = |n: &str| ["TYPEORM_", "MIKRO_ORM_", "FLYWAY_", "LIQUIBASE_"].iter().any(|w| n.starts_with(w));
+        let own_names = |n: &str| match tool {
+            "typeorm" => n.starts_with("TYPEORM_"),
+            "mikro-orm" => n.starts_with("MIKRO_ORM_"),
+            "flyway" => n.starts_with("FLYWAY_"),
+            "liquibase" => n.starts_with("LIQUIBASE_"),
+            _ => false,
+        };
+        // If the command names the file and that asks for a place, no other file can vouch for a variable.
+        let alone = named.as_ref().filter(|x| !x.finds.is_empty() || x.asked.iter().any(|n| PLACE.iter().any(|w| n.contains(w))));
         let asks_for = |n: &str| own_names(n) || alone.map_or(&p.asked, |x| &x.asked).contains(n);
         // Whether the command, the shell or a file that the command names has said the place, in a variable that the tool really asks.
         let (said, said_to_code) = (Cell::new(false), Cell::new(false));
-        let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN", "SERVER"].iter().any(|w| n.contains(w));
+        let place = |n: &str| about(n) && PLACE.iter().any(|w| n.contains(w));
         let says = |n: &str, v: Option<String>| {
             let v = v.filter(|v| !v.is_empty());
             said.set(said.get() || v.is_some() && place(n));
@@ -485,14 +493,9 @@ impl Hit {
             for t in &tools {
                 let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
                 let own = t.env_file.as_ref().and_then(|f| {
-                    // With a `/` in front, it is known where it lies. Otherwise it is looked for where the program is most likely started.
-                    let places = match f.strip_prefix('/') {
-                        Some(f) => vec![f.to_string()],
-                        None => [dir.as_str(), at, ""].iter().filter_map(|d| from_top(d, f)).collect(),
-                    };
-                    let known = places.iter().find_map(|f| p.env_files.get(f)).cloned();
+                    let known = p.env_files.iter().find(|(path, _)| path.ends_with(f)).map(|f| f.1.clone());
                     // It can lie in a folder that Rowcomb doesn't look into.
-                    let text = || places.iter().find_map(|f| a.text_of(&p.top.join(f)));
+                    let text = || [p.top.join(at).join(f), p.top.join(f)].iter().find_map(|f| a.text_of(f));
                     known.or_else(|| Some(settings(&text()?)))
                 });
                 let value = |n: &str| {
@@ -535,17 +538,15 @@ impl Hit {
             let proves = |n: &&&str| asks_for(n) && ways[0](&dir, n, stage).is_some_and(|v| !v.is_empty());
             let proven = PLACES.iter().any(|n| proves(&n));
             // Alembic's own code is `env.py`, and what stands elsewhere is only a hint.
-            let hints = tool == "alembic" && (proven || said.get());
+            let hints = tool == "alembic" && proven;
             let own = |x: &Find| {
                 let name = x.file.rsplit('/').next().unwrap_or(&x.file);
                 let now = x.stage.as_deref().is_none_or(|s| s == "development" || stage.and_then(stage_of) == Some(s));
                 // `ormconfig.json` is as good as code here.
                 let settings = by_code && now && (name.ends_with(".json") || name.starts_with("ormconfig."));
                 let home = HOMES.iter().any(|h| h.0 == tool && h.1.contains(&name));
-                // An `.env` that the code loads by its name is a part of it.
-                let loaded = by_code && (p.loads.contains(&x.file) || alone.is_some_and(|n| n.loads.contains(&x.file)));
                 let asked = || now && !proven && p.env_files.contains_key(&x.file) && asks_for(&x.name);
-                home || settings || !hints && (by_code && x.code || loaded || asked())
+                home || settings || !hints && (by_code && x.code || asked())
             };
             let leads_away = |d: &Database| {
                 let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
@@ -561,7 +562,7 @@ impl Hit {
             let doubt = || match tool {
                 "alembic" => p.doubts.iter().find(|d| d.contains("env.py says")),
                 _ if !by_code || said.get() => None,
-                _ => alone.map_or(&p.doubts, |x| &x.doubts).first(),
+                _ => p.doubts.first().or_else(|| named.as_ref()?.doubts.first()),
             };
             // Nobody has read that the code asks for what the `.env` says.
             let open = || by_code && !said.get() && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
@@ -581,7 +582,11 @@ impl Hit {
         for (n, v) in a.set.iter().filter(|(n, _)| by_code && own_names(n) || tool == "dotnet" && n.starts_with("ConnectionStrings__")) {
             let place = || n.ends_with("HOST").then(|| Address::from_parts(Kind::Unknown, v, None, "", None, None));
             if let Some(address) = address_of(v).or_else(place) {
-                lands.push(Landing::On(Box::new(reach.of(&address, here, false))));
+                let d = reach.of(&address, here, false);
+                // One that is here says nothing about the others.
+                if !matches!(d.label, Some(Label::Local | Label::Development)) {
+                    lands.push(Landing::On(Box::new(d)));
+                }
             }
         }
         if let Some(name) = open.first() {

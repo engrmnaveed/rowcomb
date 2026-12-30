@@ -6,7 +6,7 @@
 use crate::{
     address::{Address, At, Kind, is_this_computer},
     code::{Code, Entry, REST, SOMETIMES, UNREAD, read},
-    project::{Find, Project, Tool, databases_in, env_files_of, stage_of, words as semicolons},
+    project::{Find, Project, Tool, databases_in, stage_of, words as semicolons},
     settings::{ABOUT, HOSTS, SAY_KIND, SCHEMES, is_for_people, plain, upper, without_scheme},
     text::{ASKS, Vars, code_value, fill, without_texts},
 };
@@ -141,15 +141,13 @@ impl Project {
             self.asked.extend(found);
         }
         if !speaks {
+            // `src/env.ts` often does nothing but load an `.env` file, for everybody who takes it in.
+            if ["dotenv", "loadEnvFile("].iter().any(|w| text.contains(w))
+                && self.env_loaded(&text, file).is_some_and(|f| !f.1 && f.0 != UNREAD)
+            {
+                self.doubt(file);
+            }
             return;
-        }
-        for path in env_files_of(&text, file) {
-            // Nobody knows where the program is started, or whether it runs from a folder such as `dist`. Then it can be any file of that name.
-            let same_name = |f: &&String| f.rsplit('/').next() == path.rsplit('/').next();
-            let exact = path.strip_prefix('/').filter(|p| self.env_files.contains_key(*p));
-            let found: Vec<String> =
-                exact.map_or_else(|| self.env_files.keys().filter(same_name).cloned().collect(), |p| vec![p.to_string()]);
-            self.loads.extend(found);
         }
         let text = if file.ends_with(".rs") { without_tests(&text) } else { text };
         let (from, code) = (self.finds.len(), read(&text));
@@ -291,7 +289,8 @@ impl Project {
         // What takes an object and changes it, or decides a value only when somebody asks for it.
         let changes = ["Object.assign(", ".setOptions(", "get host(", "get port("].iter().any(|w| text.contains(w));
         let same_root = |g: &Group| g.path.len() == 1 && roots.contains(g.path[0]) && g.has(&HOSTS);
-        let other_file = env_files_of(text, file).iter().any(|f| f == UNREAD);
+        // `config({ path: ".env.live" })`
+        let other_file = self.env_loaded(text, file).is_some_and(|f| !f.1);
         let later = |g: &&Group| same_root(g) || about.contains(&g.path[..]) && !g.path.is_empty() && g.path != ["default"] || is_server(g);
         groups.all.iter().filter(later).any(place) || (changes || other_file) && !about.is_empty()
     }
@@ -553,15 +552,30 @@ impl Project {
                 v.as_deref().is_none_or(|v| asks(v) && v.matches("${").count() == 1)
             };
             let (url, port, socket) = (first("url"), first("port"), first("unixsocket"));
-            let host = socket.filter(|s| s.starts_with('/')).or_else(|| first("host"));
+            // `'host' => ['192.0.2.1', '192.0.2.2']`: any of them can be taken.
+            let each = |e: &&Entry| nested(&e.raw).filter(|v| v.matches("${").count() > 1).unwrap_or(e.value.clone());
+            let mut hosts: Vec<Option<String>> =
+                g.own.get("host").map_or(vec![], |all| all.iter().map(each).filter(|v| !v.is_empty()).map(Some).collect());
+            if hosts.is_empty() {
+                hosts.push(None);
+            }
+            if let Some(socket) = socket.filter(|s| s.starts_with('/')) {
+                hosts = vec![Some(socket)];
+            }
             let plain = |p: &Option<String>| p.as_ref().is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
-            let usual_host = is_usual(&host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
+            let usual_host = hosts.iter().all(|h| is_usual(h, &["DB_HOST"]) || h.as_deref().is_some_and(is_this_computer));
             if !(usual_host && is_usual(&url, &["DATABASE_URL", "DB_URL"]) && (is_usual(&port, &["DB_PORT"]) || plain(&port))) {
                 let kind = g.says().or_else(|| Kind::from_word(name)).or(Some(Kind::MySql));
                 let database = first("database").filter(|d| d != UNREAD);
                 // Without `DATABASE_URL`, Laravel takes the parts.
-                let url = url.map(|u| if u.contains(":-") || u == UNREAD { u } else { u.replace('}', ":-}") });
-                self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
+                let url = url.map(|u| match u.as_str() {
+                    "${DATABASE_URL}" | "${DB_URL}" => u.replace('}', ":-}"),
+                    _ => u,
+                });
+                for host in hosts {
+                    let (url, port, database) = (url.clone(), port.clone(), database.clone());
+                    self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
+                }
                 continue;
             }
             // A host that isn't asked from `.env` counts for its commands, whatever `.env` says.
@@ -647,6 +661,8 @@ impl Project {
         let own = file.rsplit('/').next().unwrap_or(file);
         // One that only sets variables is as good as an `.env`. What else it does, such as `source_env far`, can change all of them.
         let plain = |l: &str| {
+            // A remark behind the value
+            let l = l.split_once(" #").map_or(l, |c| c.0.trim_end());
             let is_name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             // One single word or text. Everything else can be another command, or another variable.
             let is_value = |v: &str| {
@@ -657,9 +673,11 @@ impl Project {
                 }
             };
             let is_set = l.strip_prefix("export ").unwrap_or(l).split_once('=').is_some_and(|(n, v)| is_name(n) && is_value(v));
-            let known = ["layout python", "layout node", "layout ruby", "layout go"];
+            let known = ["layout python", "layout node", "layout ruby", "layout go"]
+                .iter()
+                .any(|w| l == *w || l.strip_prefix(w).is_some_and(|r| is_value(r.trim())));
             let adds = ["PATH_add ", "watch_file "].iter().any(|w| l.strip_prefix(w).is_some_and(is_value));
-            l.is_empty() || l.starts_with('#') || is_set || adds || known.contains(&l)
+            l.is_empty() || l.starts_with('#') || is_set || adds || known
         };
         if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) {
             self.env_files.insert(file.into(), vars.clone());
@@ -782,29 +800,5 @@ mod tests {
         }
         let inside = format!("mod a {{\n    #[cfg(test)]\n    mod tests {{\n        b\n    }}\n    {far}}}\n");
         assert!(without_tests(&inside).contains(far) && !without_tests(&inside).contains("  b\n"));
-    }
-
-    #[test]
-    fn the_files_that_dotenv_loads() {
-        let join = |inside: &str| format!("const path = require('path');\nrequire('dotenv').config({{ path: path.join({inside}) }});");
-        let cases: Vec<(String, &[&str])> = vec![
-            (join("__dirname, '.env.live'"), &["/app/config/.env.live"]),
-            (join("__dirname, '.env'"), &["/app/config/.env"]),
-            (join("__dirname, '../.env'"), &["/app/.env"]),
-            (join("__dirname, '..', '..', '.env'"), &["/.env"]),
-            (join("__dirname, '../../../.env'"), &[UNREAD]),
-            (join("import.meta.dirname, '.env'"), &["/app/config/.env"]),
-            (join("process.cwd(), '.env.local'"), &[".env.local"]),
-            (join("process.cwd(), '.env'"), &[]),
-            (join("folder, '.env'"), &[UNREAD]),
-            ("config({ path: '.env.local' }); config({ path: '.env.live', override: true })".into(), &[".env.local", ".env.live"]),
-            ("config({ path: ['.env.local', '.env'] })".into(), &[".env.local"]),
-            ("config({ path: placeOf('.env') })".into(), &[UNREAD]),
-            ("process.loadEnvFile('.env.live')".into(), &[".env.live"]),
-            ("const path = require('path');".into(), &[]),
-        ];
-        for (code, want) in cases {
-            assert_eq!(env_files_of(&code, "app/config/data-source.ts"), want, "{code}");
-        }
     }
 }
