@@ -279,7 +279,22 @@ fn odd_files_are_read_to_their_end() {
     let (engines, quotes, stars) =
         ("{".to_string() + &"ENGINE ".repeat(100_000), "\"/*".repeat(100_000), "/* a */\n".repeat(20_000) + &"x".repeat(700_000));
     Orchard::new(&[("orchard/settings.py", &engines), ("src/config.ts", &quotes), ("src/database.ts", &stars)]).look(&Ports(vec![]));
-    assert!(begin.elapsed().as_secs() < 10, "{:?}", begin.elapsed());
+    // What once made a reader go back to the beginning again and again, or call itself too often.
+    let many = |text: &str| text.repeat(300_000 / text.len());
+    let import = "import mysql from 'mysql2';\n";
+    Orchard::new(&[
+        ("src/database.ts", &format!("{import}{}{{ host: 1 }}", many("else "))),
+        ("config/database.ts", &format!("{import}x = 1{}", many("\n"))),
+        ("src/config/database.ts", &format!("{import}x={}", many("f()+"))),
+        ("src/main/resources/beans.xml", &many("<!-- a tree -->\n<bean/>\n")),
+        (".env", &format!("A='\n{}", many("x\n"))),
+        ("config/app.env", &format!("A='\n{}", many("A=1\n"))),
+        ("config/dev.exs", &many("config :o, O.Repo, hostname: h, url: u, port: p, database: d\n")),
+        ("site/settings.py", &many("env.db(a)\n")),
+        ("knexfile.js", &format!("module.exports = {{ development: {{ {} }} }}", many("connectionString: f((,"))),
+    ])
+    .look(&Ports(vec![]));
+    assert!(begin.elapsed().as_secs() < 20, "{:?}", begin.elapsed());
 }
 
 /// Settings that a project has given a shape of its own, and what looks like some and is none.
@@ -288,6 +303,8 @@ fn settings_of_no_tool_in_particular() {
     type Found = [(&'static str, &'static str, &'static str)];
     let local: &Found = &[("orchard", "postgresql://localhost:5432/orchard", "local")];
     let mysql: &Found = &[("orchard", "mysql://localhost:3306/orchard", "local")];
+    // Code can lead somewhere else while it runs. So what only code says is listed, and gets no label by itself.
+    let by_code: &Found = &[("orchard", "postgresql://localhost:5432/orchard", "none")];
     let cases: &[(&str, &str, &Found)] = &[
         (
             "wp-config.php",
@@ -338,24 +355,28 @@ fn settings_of_no_tool_in_particular() {
         (
             "src/data-source.ts",
             "// host: 'no.example'\nexport const AppDataSource = new DataSource({\n  type: 'postgres',\n  host: process.env.DB_HOST || 'localhost',\n  port: 5432,\n  username: 'ann',\n  database: 'orchard',\n});\n",
-            local,
+            by_code,
         ),
         (
             "app/config.py",
             "import os\nclass Settings(BaseSettings):\n    app_name: str = 'orchard'\n    database_url: str = \"postgresql+asyncpg://ann:s3cret@localhost:5432/orchard\"\n",
-            local,
+            by_code,
         ),
         (
             "app.py",
             "app = Flask(__name__)\napp.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(\n    'NOT_SET', 'postgresql://localhost/orchard')\n",
-            local,
+            by_code,
         ),
-        ("config/database.go", "dsn := \"host=localhost user=ann password=s3cret dbname=orchard port=5432 sslmode=disable\"\n", local),
-        ("db.go", "db, err := sql.Open(\"mysql\", \"ann:s3cret@tcp(localhost:3306)/orchard?parseTime=true\")\n", mysql),
+        ("config/database.go", "dsn := \"host=localhost user=ann password=s3cret dbname=orchard port=5432 sslmode=disable\"\n", by_code),
+        (
+            "db.go",
+            "db, err := sql.Open(\"mysql\", \"ann:s3cret@tcp(localhost:3306)/orchard?parseTime=true\")\n",
+            &[("orchard", "mysql://localhost:3306/orchard", "none")],
+        ),
         (
             "src/db.js",
             "const url = process.env.MONGO_URL ?? 'mongodb://localhost:27017/orchard';\nmongoose.connect(url);\n",
-            &[("orchard", "mongodb://localhost:27017/orchard", "local")],
+            &[("orchard", "mongodb://localhost:27017/orchard", "none")],
         ),
         ("config/global_settings.yml", "db_host: localhost\ndb_name: orchard\ndb_port: 5432\nsmtp_host: mail.example\n", local),
         ("config/global.yml", "redis_host: localhost\nredis_port: 6379\n", &[("redis", "redis://localhost:6379", "local")]),
@@ -372,7 +393,7 @@ fn settings_of_no_tool_in_particular() {
         (
             "crates/utils/src/settings/structs.rs",
             "/// Such as `postgresql:///x`\npub struct Settings {\n  #[default(\"postgres://ann:s3cret@localhost:5432/orchard\")]\n  connection: String,\n}\n",
-            local,
+            by_code,
         ),
         (
             "sentry/sentry.conf.py",

@@ -2,7 +2,7 @@
 use rowcomb_guard::{Answer, Own, Verdict, judge};
 use rowcomb_reach::{
     Reach,
-    labels::Labels,
+    labels::{Label, Labels, Said},
     listening::{Listener, Listening},
     text::Vars,
 };
@@ -1048,7 +1048,22 @@ fn a_place_that_depends_on_something_is_not_guessed() {
     };
     own("process.env.DB_HOST").refuses(&["npx typeorm schema:drop"]);
     own("configService.get('DB_HOST')").refuses(&["npx typeorm schema:drop"]);
-    own("process.env.DB_HOST || 'localhost'").allows(&["npx typeorm schema:drop"]);
+    // Code can lead somewhere else while it runs, so it alone doesn't prove that this is the database on this computer.
+    let here = "process.env.DB_HOST || 'localhost'";
+    own(here).refuses(&["npx typeorm schema:drop"]);
+    // The user can say it once, as `rowcomb label orchard development` does.
+    let o = own(here);
+    let known = Reach::look(o.0.path(), &Vars::new(), Labels::default(), &[], &[], &Ports).databases.remove(0);
+    let said = Said { label: Label::Development, rows: false, copies: false, behind: None };
+    let labels = Labels([(known.identity, said)].into());
+    let look = |d: &std::path::Path| Ok(Reach::look(d, &Vars::new(), labels.clone(), &[], &[], &Ports));
+    let places = Own { settings: o.0.path().join("home/settings"), state: o.0.path().join("home/state") };
+    assert_eq!(judge("npx typeorm schema:drop", o.0.path(), &places, &Vars::new(), &look, &Ports).answer, Answer::Allow);
+    // A command that names the place says it, and so does an `.env`.
+    own(here).allows(&["psql -h localhost orchard -c 'DROP TABLE trees'", "dropdb -h localhost orchard"]);
+    let text = format!("export default {{ database: {{ type: 'postgres', host: {here}, database: 'orchard' }} }};\n");
+    let env = "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=orchard\nDB_USER=ann\n";
+    Orchard::new(&[("package.json", "{}"), ("src/config.ts", &text), (".env", env)]).allows(&["npx typeorm schema:drop"]);
     // A star in a comment begins nothing.
     let comment = "// everything under /api/* needs a login\nexport const url = 'postgres://ann@db.orchard.example:5432/orchard';\n";
     Orchard::new(&[("package.json", "{}"), ("src/config.ts", comment)]).refuses(&["npx typeorm schema:drop"]);

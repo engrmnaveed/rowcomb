@@ -137,7 +137,12 @@ fn a_place_that_only_the_code_knows_is_never_this_computer() {
     let later = "import { Pool } from 'pg';\nconst db = { host: 'localhost', user: 'ann', database: 'orchard' };\nif (isProd) db.host = 'db.orchard.example';\nexport const pool = new Pool(db);\n";
     let found = look(&[("src/config/database.ts", later)]);
     assert!(found.contains(&("postgresql://db.orchard.example:5432/orchard".into(), None)), "{found:?}");
-    assert!(found.contains(&("postgresql://localhost:5432/orchard".into(), Some(Label::Local))), "{found:?}");
+    // Code alone never proves that a database is on this computer. An `.env` that names the same one does.
+    let plain = "import { Pool } from 'pg';\nexport const pool = new Pool({ host: 'localhost', user: 'ann', database: 'orchard' });\n";
+    let here = "postgresql://localhost:5432/orchard".to_string();
+    assert_eq!(look(&[("src/config/database.ts", plain)]), [(here.clone(), None)]);
+    let both = look(&[("src/config/database.ts", plain), (".env", "DATABASE_URL=postgres://ann@localhost:5432/orchard\n")]);
+    assert_eq!(both, [(here, Some(Label::Local))]);
     // A port that is no usual one counts, also in Elixir.
     let elixir = "import Config\nconfig :orchard, Orchard.Repo,\n  hostname: \"localhost\",\n  port: 5433,\n  database: \"orchard\"\n";
     assert_eq!(look(&[("config/dev.exs", elixir)]), [("postgresql://localhost:5433/orchard".into(), Some(Label::Local))]);

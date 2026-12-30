@@ -107,7 +107,9 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 
 **One reader takes code apart, whatever the language.** Brackets inside of brackets, with names in front of values, look much the same in JavaScript, Python, PHP, Ruby, Java and Go. So `mysql.createPool({ host: "localhost" })` is a setting `host` in a part called `mysql.createPool`. [The setups that it has to understand](../crates/rowcomb-reach/tests/setups.txt) are a test.
 
-**What can't be read stays unread.** `host: hostOf(region)`, a port that the code works out, `...rest`, or the parameter of a function: nobody knows where that leads without running it. It never becomes the usual port or this computer, also not in a file for development. [Another test](../crates/rowcomb-reach/tests/setups.rs) asks this in many forms.
+**What can't be read stays unread.** A value counts only if all of it is understood. `"localhost" + domain` and `hostOf(region) || "localhost"` have none, and nobody takes a part of them for the whole. It never becomes the usual port or this computer.
+
+**What only code says is never called local.** Code can change a place in more ways than a reader can know, so its findings are hints: they show where databases may be, and one that stands there plainly is always listed. Proof comes from settings or from a command that names the place itself, and the user can give the database a label. [An independent review](../crates/rowcomb-guard/tests/doubts.txt) has written 174 commands that try to get around this, and they are a test.
 
 **A password found in a project stays in its file.** It is read at the moment of connecting, and no copy is kept.
 

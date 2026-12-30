@@ -6,6 +6,7 @@ pub mod address;
 mod code;
 pub mod labels;
 pub mod listening;
+mod program;
 pub mod project;
 mod settings;
 pub mod text;
@@ -16,7 +17,7 @@ use listening::{Listener, Listening};
 use project::{Find, Project, identity};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
 };
 use text::Vars;
@@ -117,10 +118,24 @@ impl Reach {
         let mut project = project::look(folder, outside);
         for a in added {
             let stage = project::stage_of(&a.name).map(String::from);
-            project.finds.push(Find { address: a.address.clone(), file: BY_HAND.into(), name: a.name.clone(), stage, service: None });
+            project.finds.push(Find {
+                address: a.address.clone(),
+                file: BY_HAND.into(),
+                name: a.name.clone(),
+                stage,
+                service: None,
+                code: false,
+            });
         }
         for file in lost {
-            project.finds.push(Find { address: file.clone(), file: BY_CHECKPOINT.into(), name: String::new(), stage: None, service: None });
+            project.finds.push(Find {
+                address: file.clone(),
+                file: BY_CHECKPOINT.into(),
+                name: String::new(),
+                stage: None,
+                service: None,
+                code: false,
+            });
         }
         let top = project.top.clone();
         project.finds.iter_mut().for_each(|f| f.address = as_it_is(&f.address, &top));
@@ -132,6 +147,7 @@ impl Reach {
         let hosts = services.iter().filter(|s| !s.0.contains('.')).map(|(n, p)| (n.clone(), *p)).collect();
         let mut reach = Reach { project, databases: vec![], services, hosts, labels, asked: RefCell::default() };
         let mut groups: Vec<(String, Vec<Find>)> = vec![];
+        let mut at: BTreeMap<String, usize> = BTreeMap::new();
         for f in reach.project.finds.clone() {
             // What nobody can read is never the same as something else.
             let id = if let At::Unclear(_) = f.address.at {
@@ -139,14 +155,17 @@ impl Reach {
             } else {
                 known_as(&f.address, &reach.hosts, &reach.project.top)
             };
-            match groups.iter_mut().find(|g| g.0 == id) {
-                Some(g) => g.1.push(f),
-                None => groups.push((id, vec![f])),
+            match at.get(&id) {
+                Some(i) => groups[*i].1.push(f),
+                None => {
+                    at.insert(id.clone(), groups.len());
+                    groups.push((id, vec![f]));
+                }
             }
         }
         // Settings that name a server without a database add nothing, if the same server is known with one.
         let server = |f: &Find| identity(&Address { database: String::new(), ..f.address.clone() }, &reach.hosts);
-        let named: Vec<String> = groups.iter().filter(|g| !g.1[0].address.database.is_empty()).map(|g| server(&g.1[0])).collect();
+        let named: BTreeSet<String> = groups.iter().filter(|g| !g.1[0].address.database.is_empty()).map(|g| server(&g.1[0])).collect();
         groups.retain(|g| !g.1[0].address.database.is_empty() || g.1.iter().any(|f| f.service.is_some()) || !named.contains(&g.0));
         for (id, finds) in groups {
             // What the user has added by hand is what they want to use.
@@ -185,6 +204,13 @@ impl Reach {
         if !matches!(address.at, At::Unclear(_))
             && let Some(d) = self.databases.iter().find(|d| d.identity == id)
         {
+            // Whoever names the place says where it is, although the project's code alone doesn't prove it.
+            let known = self.finds_of(d);
+            if d.label.is_none() && known.iter().any(|f| f.code) {
+                let sure: Vec<Find> = known.into_iter().filter(|f| !f.code).collect();
+                let one = self.judge(address.clone(), &id, &sure, here, inside || here.in_container());
+                return Database { name: d.name.clone(), found: d.found.clone(), ..one };
+            }
             return if inside { self.from_inside(d, here) } else { d.clone() };
         }
         let mut one = self.judge(address.clone(), &id, &[], here, inside || here.in_container());
@@ -192,10 +218,15 @@ impl Reach {
         one
     }
 
+    /// Every place in the project that leads to it.
+    fn finds_of(&self, d: &Database) -> Vec<Find> {
+        let same = |f: &&Find| known_as(&f.address, &self.hosts, &self.project.top) == d.identity;
+        self.project.finds.iter().filter(same).cloned().collect()
+    }
+
     /// The same database as a container of the project sees it.
     pub fn from_inside(&self, d: &Database, here: &dyn Listening) -> Database {
-        let same = |f: &&Find| known_as(&f.address, &self.hosts, &self.project.top) == d.identity;
-        let finds: Vec<Find> = self.project.finds.iter().filter(same).cloned().collect();
+        let finds = self.finds_of(d);
         Database { name: d.name.clone(), ..self.judge(d.address.clone(), &d.identity, &finds, here, true) }
     }
 
@@ -342,6 +373,11 @@ impl Reach {
                 }
                 _ => {}
             }
+        }
+        // Code can lead somewhere else while it runs, and nobody can see that by reading it.
+        if label.is_some() && !address.kind.is_file() && !finds.is_empty() && finds.iter().all(|f| f.code) {
+            let why_not = "Only the project's own code names it, and code can lead somewhere else while it runs. If it is yours alone, call it development";
+            (label, why) = (None, why_not.to_string());
         }
         // Then, what the user has said. It was about whoever listened then. For somebody else it only counts if it is stricter than what can
         // be seen, and what it allowed is over.

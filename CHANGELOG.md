@@ -4,7 +4,8 @@ What people notice, version by version. Everything else is in the pull requests.
 
 ## Next
 
-- **The guard took a database for one on this computer** if the project's own code works out the host or the port, or takes the settings from elsewhere: `host: hostOf(region)` in the development part of a Knex, Drizzle, Rails or Phoenix project, `port: portOf(region)` in any of them and in Django, or `{ ...rest, database: 'orchard' }`. It was called local, and a command that destroys it was let through. Now Rowcomb says that it doesn't know where this leads, and treats it like production. If you know that it is yours alone, give it the label `local` once
+- **The guard let commands through where only your project's code knows the place.** It took a database for one on this computer if the code works out the host or the port, changes it later, or takes it from elsewhere: `host: hostOf(region)`, `if (isProd) db.host = …`, `{ ...rest, database: 'orchard' }`. That goes for code, and for the settings of Rails, Django, Knex, Drizzle, Phoenix, WordPress and Laravel. Now it says that it doesn't know where this leads, and refuses
+- **A database that only your project's code names has no label at first,** and is treated like production, also if the code says `localhost`. Code can lead somewhere else while it runs. If it is yours alone, say so once in your own terminal: `rowcomb label orchard development`. Nothing changes for databases in an `.env`, a compose file or other settings, or if the command itself names the place
 - **More databases are found by themselves,** also where the code names them: connection pools in JavaScript, Python and PHP, Sequelize, TypeORM, MikroORM, LoopBack, Keystone, Peewee, Tortoise, CodeIgniter, CakePHP, Yii, Drupal, Joomla, Magento, Moodle and other PHP applications, Mongoid, JDBC and R2DBC, Hibernate, Flyway, Liquibase, `web.config`, dbt, Airflow, Odoo, Streamlit, Rocket, Vapor, `.envrc`, `mise.toml` and Makefiles
 
 ## 0.3.0

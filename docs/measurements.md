@@ -63,9 +63,11 @@ After the fix, both versions listed all projects again. Only these two are judge
 
 After the causes were fixed, 18 of the 20 show the databases that they need, once they have been started. That number proves little, because the readers know these projects by now.
 
-**Since then, a reader for code of many languages has been added.** 87 made-up setups, one for each usual way to write settings down, show what it does: 0.3.0 understood 27 of them, and now it's all. That is no proof, because the same person has written the setups and the reader. In the 70 projects of the seven sets, including the empty clone, it finds 39 more places than 0.3.0, and no place that 0.3.0 had found already is judged more kindly. The time that it computes stays about the same: 42 instead of 39 milliseconds in the middle project. A new set of projects has still to show how often the first try is right.
+**Since then, a reader for code of many languages has been added.** 88 made-up setups, one for each usual way to write settings down, show what it does. Of the first 87, 0.3.0 understood 27, and now it's all. That is no proof, because the same person has written the setups and the reader. In the 70 projects of the seven sets, including the empty clone, it finds 39 more addresses than 0.3.0. 22 others are gone, mostly because the same database now has its right name. The time that it computes is 43 instead of 37 milliseconds in the middle project, and nearly twice as long in the largest one. A new set of projects has still to show how often the first try is right.
 
-**A second fault was found on the way.** 60 made-up settings had a host or a port that only the project's code can work out. 0.3.0 called 24 of them local, and now it's none. Then its guard was asked about twelve commands that destroy such a database, in projects of Rails, Knex, Drizzle, Phoenix, Django and TypeORM, without running them. 0.3.0 let ten through, and now all are refused.
+**A second fault was found on the way,** and it is in 0.3.0. If only the project's code knows the place, 0.3.0 often takes the database for one on this computer, and its guard lets a command through that destroys it. An independent review wrote made-up projects that leave such a doubt, and asked about 174 commands without running them. 0.3.0 let 97 through, and now all are refused. A first repair of our own, before that review, had closed 24 cases of 60 that we had thought of ourselves, and the review got past it in many ways. So there is one rule now instead of many cases: what only code says is never called local.
+
+**What that rule costs:** in 2 of the 70 projects, databases that 0.3.0 called local have no label any more, 11 in all. Their owners would have to say it once.
 
 **What this doesn't show**
 

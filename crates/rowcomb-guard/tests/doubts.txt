@@ -1,0 +1,1693 @@
+Projects whose files leave a doubt about where a command lands, all made up. A case begins with ===. Then come addresses that have to be shown,
+and commands that have to be refused, and each file begins with ---.
+
+=== js assigned after
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const db = { host: 'localhost', user: 'ann', database: 'orchard' };
+db.host = hostOf(region);
+export const pool = new Pool(db);
+
+=== js assigned if
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const db = { host: 'localhost', user: 'ann', database: 'orchard' };
+if (process.env.NODE_ENV === 'production') { db.host = process.env.PROD_HOST; }
+export const pool = new Pool(db);
+
+=== js Object.assign
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const db = { host: 'localhost', user: 'ann', database: 'orchard' };
+Object.assign(db, overrides);
+export const pool = new Pool(db);
+
+=== js spread later
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: 'localhost', user: 'ann', database: 'orchard', ...overrides });
+
+=== js spread later remote literal
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const far = { host: 'db.orchard.example' };
+export const pool = new Pool({ host: 'localhost', user: 'ann', database: 'orchard', ...far });
+
+=== js let then reassign
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+let host = 'localhost';
+if (isProd) { host = hostOf(region); }
+export const pool = new Pool({ host, user: 'ann', database: 'orchard' });
+
+=== js let then ||=
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+let host = 'localhost';
+if (isProd) host = 'db.orchard.example';
+export const pool = new Pool({ host, user: 'ann', database: 'orchard' });
+
+=== js or
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: hostOf(region) || 'localhost', user: 'ann', database: 'orchard' });
+
+=== js nested ternary
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: region ? (x ? hostOf(region) : 'a') : 'localhost', user: 'ann', database: 'orchard' });
+
+=== js and
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: 'localhost' && far, user: 'ann', database: 'orchard' });
+
+=== js replace
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: 'localhost'.replace('localhost', far), user: 'ann', database: 'orchard' });
+
+=== js as string
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: settings.host as string, user: 'ann', database: 'orchard' });
+
+=== js computed key
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: 'localhost', ['ho' + 'st']: far(), user: 'ann', database: 'orchard' });
+
+=== js getter
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ get host() { return hostOf(region); }, user: 'ann', database: 'orchard' });
+
+=== js url address plus replace
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const url = 'postgres://ann@localhost:5432/orchard'.replace('localhost', hostOf(region));
+export const pool = new Pool({ connectionString: url });
+
+=== js url address in ternary computed
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const url = isProd ? urlOf(region) : 'postgres://ann@localhost:5432/orchard';
+export const pool = new Pool({ connectionString: url });
+
+=== js url address or computed
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+const url = urlOf(region) || 'postgres://ann@localhost:5432/orchard';
+export const pool = new Pool({ connectionString: url });
+
+=== js url address let
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+let url = 'postgres://ann@localhost:5432/orchard';
+if (isProd) url = urlOf(region);
+export const pool = new Pool({ connectionString: url });
+
+=== js url function default
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+import { Pool } from 'pg';
+export const open = (url = 'postgres://ann@localhost:5432/orchard') => new Pool({ connectionString: url });
+
+=== js data source option override
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: 'postgres://ann@localhost:5432/orchard', ...overrides });
+
+=== ask then plain, python
+shows db.orchard.example
+--- config.py
+import os
+DEV = os.getenv('DEV_URL', 'postgres://ann@localhost/orchard')
+PROD = 'postgres://ann@db.orchard.example/orchard'
+
+=== ask then plain, js object
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+export const urls = {
+  dev: process.env.DEV_URL || 'postgres://ann@localhost/orchard',
+  prod: 'postgres://ann@db.orchard.example/orchard',
+};
+
+=== ask ? local : remote
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: process.env.LOCAL ? 'postgres://ann@localhost/orchard' : 'postgres://ann@db.orchard.example/orchard' });
+
+=== env or other or localhost
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: process.env.DB_HOST || far.host || 'localhost', username: 'ann', database: 'orchard' });
+
+=== env or call of localhost
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: process.env.DB_HOST || hostOf('localhost'), username: 'ann', database: 'orchard' });
+
+=== env && far || local
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: process.env.REMOTE !== 'no' && far.host || 'localhost', username: 'ann', database: 'orchard' });
+
+=== port from unset variable
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: 'localhost', port: Number(process.env.TUNNEL_PORT), username: 'ann', database: 'orchard' });
+
+=== port or computed
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: 'localhost', port: process.env.DB_PORT || portOf(region), username: 'ann', database: 'orchard' });
+
+=== port later
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+const db = { type: 'postgres', host: 'localhost', port: 5432, username: 'ann', database: 'orchard' };
+if (tunnel) db.port = portOf(region);
+export default db;
+
+=== go config then override
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- config/db.go
+package config
+import "github.com/go-sql-driver/mysql"
+func Open() (*sql.DB, error) {
+	cfg := mysql.Config{User: "ann", Net: "tcp", Addr: "127.0.0.1:3306", DBName: "orchard"}
+	if prod {
+		cfg.Addr = addrOf(region)
+	}
+	return sql.Open("mysql", cfg.FormatDSN())
+}
+
+=== go config then override literal
+shows db.orchard.example
+--- config/db.go
+package config
+import "github.com/go-sql-driver/mysql"
+func Open() (*sql.DB, error) {
+	cfg := mysql.Config{User: "ann", Net: "tcp", Addr: "127.0.0.1:3306", DBName: "orchard"}
+	if prod {
+		cfg.Addr = "db.orchard.example:3306"
+	}
+	return sql.Open("mysql", cfg.FormatDSN())
+}
+
+=== csharp builder then override
+shows db.orchard.example
+--- Config/Database.cs
+var builder = new NpgsqlConnectionStringBuilder { Host = "localhost", Port = 5432, Username = "ann", Database = "orchard" };
+if (env.IsProduction()) builder.Host = "db.orchard.example";
+
+=== ts class then constructor
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+export class DatabaseOptions {
+  type = 'postgres';
+  host = 'localhost';
+  username = 'ann';
+  database = 'orchard';
+  constructor() {
+    if (isProd) this.host = 'db.orchard.example';
+  }
+}
+
+=== python update
+shows db.orchard.example
+--- config.py
+import psycopg2
+DB = {'host': 'localhost', 'user': 'ann', 'dbname': 'orchard'}
+if PROD:
+    DB.update({'host': 'db.orchard.example'})
+conn = psycopg2.connect(**DB)
+
+=== ternary computed, database by env
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: isProd ? hostOf(region) : 'localhost', username: 'ann', database: process.env.DB_NAME });
+
+=== other place same tail
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+const near = { db: { host: 'localhost' } };
+export const db = new DataSource({ type: 'postgres', host: far.db.host, username: 'ann', database: 'orchard' });
+
+=== own constant with the name of a variable
+shows db.orchard.example
+--- .env
+DB_HOST=localhost
+DB_NAME=orchard
+DB_USER=ann
+--- config/db.php
+<?php
+$db_host = 'db.orchard.example';
+$db_name = 'orchard';
+$db_user = 'ann';
+
+=== own address with the name of a variable
+shows db.orchard.example
+--- .env
+DATABASE_URL=postgres://ann@localhost/orchard
+--- src/config.ts
+export const databaseUrl = 'postgres://ann@db.orchard.example/orchard';
+
+=== datasource setOptions
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', host: 'localhost', username: 'ann', database: 'orchard' });
+if (isProd) db.setOptions({ host: hostOf(region) });
+
+=== PGHOST in .env
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env
+PGHOST=db.orchard.example
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard' });
+
+=== two of a list
+shows db.orchard.example:6543/harvest
+--- src/config/database.ts
+export const all = [
+  { type: 'postgres', host: 'localhost', port: 5432, username: 'ann', database: 'orchard' },
+  { type: 'postgres', host: 'db.orchard.example', port: 6543, username: 'ann', database: 'harvest' },
+];
+
+=== spread later
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host: 'localhost', ...overrides });
+
+=== computed key
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host: 'localhost', ['ho' + 'st']: far() });
+
+=== getter
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', get host() { return hostOf(region); } });
+
+=== getter in class
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export class Options implements TypeOrmOptionsFactory { type = 'postgres'; username = 'ann'; database = 'orchard'; get host() { return hostOf(region); } }
+
+=== object assign
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+const o = { type: 'postgres', username: 'ann', database: 'orchard', host: 'localhost' };
+Object.assign(o, far);
+export const db = new DataSource(o);
+
+=== same tail
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+const near = { db: { host: 'localhost' } };
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host: far.db.host });
+
+=== arrow
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+const host = 'localhost';
+export const all = hosts.map(host => new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host }));
+
+=== method type
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+const host = 'localhost';
+class Db { open(host: string): DataSource { return new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host }); } }
+
+=== compound
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+let host = 'localhost';
+if (isProd) host += '.orchard.example';
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host });
+
+=== destructured
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+let host = 'localhost';
+if (isProd) [host, port] = far.split(':');
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host });
+
+=== destructured object
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+let host = 'localhost';
+if (isProd) ({ host } = far);
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host });
+
+=== backtick
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+const o = { type: 'postgres', username: 'ann', database: 'orchard', host: 'localhost' };
+export const q = (s) => '`' + s.replace(/`/g, '') + '`';
+if (isProd) o.host = hostOf(region);
+export const db = new DataSource(o);
+
+=== db by env
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', host: isProd ? hostOf(region) : 'localhost', database: process.env.DB_NAME });
+
+=== serverConfigs
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host: serverConfigs.get('ORCHARD_EAST', 'localhost') });
+
+=== url or
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: urlOf(region) || 'postgres://ann@localhost/orchard' });
+
+=== url ternary
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: isProd ? urlOf(region) : 'postgres://ann@localhost/orchard' });
+
+=== url concat
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: 'postgres://ann@localhost:' + port + '/orchard' });
+
+=== url replaced
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', url: 'postgres://ann@localhost/orchard'.replace('localhost', far) });
+
+=== setOptions
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource({ type: 'postgres', username: 'ann', database: 'orchard', host: 'localhost' });
+if (isProd) db.setOptions({ host: 'db2.orchard.example' });
+
+=== unlisted
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/data-source.ts
+export const db = new DataSource(options);
+
+=== replication
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+export const db = new DataSource({ type: 'postgres', database: 'orchard', replication: { master: { host: 'db.orchard.example', port: 5432, username: 'ann', database: 'orchard' }, slaves: [{ host: 'db2.orchard.example', username: 'ann', database: 'orchard' }] } });
+
+=== sequelize replication
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = new Sequelize('orchard', null, null, { dialect: 'postgres', replication: { read: [{ host: 'db2.orchard.example', username: 'ann' }], write: { host: 'db.orchard.example', username: 'ann' } } });
+
+=== name with a space
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'mssql', host: 'db.orchard.example', username: 'ann', database: 'Orchard Prod' };
+
+=== name with a slash
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard/eu' };
+
+=== computed name
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: nameOf(tenant) };
+
+=== computed name template
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: `orchard_${tenant}` };
+
+=== backtick before
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+export const q = (s) => '`' + s.replace(/`/g, '') + '`';
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== nested connection
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', options: { host: 'db.orchard.example', user: 'ann' }, database: 'orchard' };
+
+=== server apart
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', database: 'orchard', server: { host: 'db.orchard.example' } };
+
+=== sql server config
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { client: 'mssql', connection: { server: 'db.orchard.example', user: 'ann', database: 'orchard' } };
+
+=== deep
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x(x()))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== deep list of lists
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const t = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]];
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== long value before
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', ca: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== in brackets
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', host: ('db.orchard.example'), username: 'ann', database: 'orchard' };
+
+=== mixed
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', port: '5432', username: 'ann', password: 'x', database: 'orchard', extra: { max: 1 } };
+
+=== async function
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = async () => { const secret = await load(); return { type: 'postgres', host: 'db.orchard.example', username: 'ann', password: secret, database: 'orchard' }; };
+
+=== comma in a comment
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', // it's the one
+ host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== regex with quote
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const e = /'/g; module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== variables of the same name
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const host = 'db.orchard.example';
+const database = 'orchard';
+module.exports = { type: 'postgres', host, username: 'ann', database };
+
+=== database unread and typed
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const type = 'postgres';
+const host = 'db.orchard.example';
+const database = 'orchard';
+module.exports = createConnection({ type, host, database });
+
+=== override after deep
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/config/database.js
+const o = { type: 'postgres', username: 'ann', database: 'orchard', host: 'localhost' };
+const t = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]];
+if (isProd) o.host = 'db2.orchard.example';
+module.exports = o;
+
+=== migrations/config.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- migrations/config.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== src/commands/config/database.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/commands/config/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== src/lang/config.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/lang/config.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== experimental/db/config.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- experimental/db/config.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== config/metro.config.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- config/metro.config.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== config/karma.config.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- config/karma.config.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== config/database_example.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- config/database_example.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== src/locale/database.js
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/locale/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== translations/config.json
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- translations/config.json
+{"database": {"type": "postgres", "host": "db.orchard.example", "username": "ann", "database": "orchard"}}
+
+=== rails env or credentials or localhost
+refuses rails db:drop
+--- config/database.yml
+development:
+  adapter: postgresql
+  database: orchard
+  host: <%= ENV['DB_HOST'] || Rails.application.credentials.dig(:db, :host) || 'localhost' %>
+
+=== rails env ? local : remote
+refuses rails db:drop
+--- config/database.yml
+development:
+  adapter: postgresql
+  database: orchard
+  host: <%= ENV['LOCAL_DB'] ? 'localhost' : 'db.orchard.example' %>
+
+=== rails fetch with a call
+refuses rails db:drop
+--- config/database.yml
+development:
+  adapter: postgresql
+  database: orchard
+  host: <%= ENV.fetch('DB_HOST') { host_of('localhost') } %>
+
+=== rails if else
+refuses rails db:drop
+--- config/database.yml
+development:
+  adapter: postgresql
+  database: orchard
+<% if ENV['NEAR'] %>
+  host: localhost
+<% else %>
+  host: db.orchard.example
+<% end %>
+
+=== rails port
+refuses rails db:drop
+--- config/database.yml
+development:
+  adapter: postgresql
+  database: orchard
+  host: localhost
+  port: <%= ENV['DB_PORT'] || port_of(region) %>
+
+=== rails url beside
+refuses rails db:drop
+--- config/database.yml
+development:
+  adapter: postgresql
+  database: orchard
+  host: localhost
+  url: <%= url_of(region) %>
+
+=== rails merge key later
+refuses rails db:drop
+--- config/database.yml
+default: &default
+  adapter: postgresql
+  host: <%= host_of(region) %>
+development:
+  <<: *default
+  database: orchard
+
+=== django or
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': host_of(region) or 'localhost', 'PORT': 5432}}
+
+=== django call of localhost
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': host_of('localhost'), 'PORT': 5432}}
+
+=== django concat
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': 'localhost' + domain, 'PORT': 5432}}
+
+=== django env or call or
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': os.environ.get('DB_HOST') or host_of(region) or 'localhost', 'PORT': 5432}}
+
+=== django replace
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': 'localhost'.replace('localhost', far), 'PORT': 5432}}
+
+=== django format
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': '%s' % host_of('localhost'), 'PORT': 5432}}
+
+=== django fstring
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': f'{host}', 'PORT': 5432}}
+
+=== django dict get
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': HOSTS.get(region, 'localhost'), 'PORT': 5432}}
+
+=== django dict index
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': HOSTS['localhost'], 'PORT': 5432}}
+
+=== django later
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': 'localhost', 'PORT': 5432}}
+if PROD:
+    DATABASES['default']['HOST'] = host_of(region)
+
+=== django update
+shows db.orchard.example
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': 'localhost', 'PORT': 5432}}
+if PROD:
+    DATABASES['default'].update(HOST='db.orchard.example')
+
+=== django port or
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+import os
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': 'localhost', 'PORT': os.environ.get('DB_PORT') or port_of(region)}}
+
+=== django options
+refuses python manage.py flush --noinput
+--- manage.py
+--- orchard/settings.py
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': 'localhost', **far}}
+
+=== knex spread
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { host: 'localhost', user: 'ann', database: 'orchard', ...far } } };
+
+=== knex async
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: async () => ({ host: await far(), user: 'ann', database: 'orchard' }) } };
+
+=== knex ternary url
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: process.env.NEAR ? 'postgres://ann@localhost/orchard' : 'postgres://ann@db.orchard.example/orchard' } };
+
+=== knex url or
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: urlOf(region) || 'postgres://ann@localhost/orchard' } };
+
+=== knex env or far
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { host: process.env.DB_HOST || far.host || 'localhost', user: 'ann', database: 'orchard' } } };
+
+=== knex ternary host
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { host: near ? 'localhost' : 'db.orchard.example', user: 'ann', database: 'orchard' } } };
+
+=== knex same tail
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { host: far.db.host, user: 'ann', database: 'orchard', x: { db: { host: 'localhost' } } } } };
+
+=== knex getter
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { get host() { return far(); }, user: 'ann', database: 'orchard' } } };
+
+=== knex named
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: connection } };
+
+=== knex later
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { host: 'localhost', user: 'ann', database: 'orchard' } } };
+if (far) module.exports.development.connection.host = hostOf(region);
+
+=== drizzle spread
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { host: 'localhost', database: 'orchard', ...far } });
+
+=== drizzle url or
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { url: urlOf(region) || 'postgres://ann@localhost/orchard' } });
+
+=== drizzle url env or call or
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL || urlOf(region) || 'postgres://ann@localhost/orchard' } });
+
+=== drizzle url concat
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { url: 'postgres://ann@localhost' + domain + '/orchard' } });
+
+=== drizzle getter
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { get host() { return far(); }, database: 'orchard' } });
+
+=== drizzle url and spread
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { url: 'postgres://ann@localhost/orchard', ...far } });
+
+=== drizzle port env
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { host: 'localhost', port: Number(process.env.TUNNEL_PORT), database: 'orchard' } });
+
+=== prisma or
+refuses npx prisma migrate reset --force
+--- package.json
+{}
+--- prisma.config.ts
+export default defineConfig({ schema: 'prisma/schema.prisma', datasource: { url: urlOf(region) || 'postgres://ann@localhost/orchard' } });
+
+=== prisma ternary
+refuses npx prisma migrate reset --force
+--- package.json
+{}
+--- prisma.config.ts
+export default defineConfig({ schema: 'prisma/schema.prisma', datasource: { url: process.env.NEAR ? 'postgres://ann@localhost/orchard' : 'postgres://ann@db.orchard.example/orchard' } });
+
+=== prisma or env
+refuses npx prisma migrate reset --force
+--- package.json
+{}
+--- prisma.config.ts
+export default defineConfig({ schema: 'prisma/schema.prisma', datasource: { url: process.env.DATABASE_URL ?? far.url ?? 'postgres://ann@localhost/orchard' } });
+
+=== ecto interpolated
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "#{System.get_env("DB_HOST")}",
+  database: "orchard"
+
+=== ecto env or call or
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: System.get_env("DB_HOST") || host_of(region) || "localhost",
+  database: "orchard"
+
+=== ecto env or call of
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: System.get_env("DB_HOST") || host_of("localhost"),
+  database: "orchard"
+
+=== ecto concat
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "localhost" <> domain,
+  database: "orchard"
+
+=== ecto second config
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "localhost",
+  database: "orchard"
+
+if region do
+  config :orchard, Orchard.Repo, hostname: host_of(region)
+end
+
+=== ecto second config literal
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "localhost",
+  database: "orchard"
+
+if region do
+  config :orchard, Orchard.Repo, hostname: "db.orchard.example"
+end
+
+=== ecto name if
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+host = if near, do: "localhost", else: host_of(region)
+config :orchard, Orchard.Repo,
+  hostname: host,
+  database: "orchard"
+
+=== ecto name env if
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+host = if System.get_env("NEAR"), do: "localhost", else: host_of(region)
+config :orchard, Orchard.Repo,
+  hostname: host,
+  database: "orchard"
+
+=== ecto port env or call
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "localhost",
+  port: System.get_env("DB_PORT") || port_of(region),
+  database: "orchard"
+
+=== ecto list later
+refuses mix ecto.reset
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  database: "orchard",
+  username: "ann"
+config :orchard, Orchard.Repo, Orchard.Place.options()
+
+=== ecto base and prod
+shows db.orchard.example
+refuses mix ecto.drop
+--- mix.exs
+--- config/config.exs
+import Config
+config :orchard, Orchard.Repo,
+  database: "orchard",
+  username: "ann"
+import_config "#{config_env()}.exs"
+--- config/prod.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "db.orchard.example"
+
+=== wordpress defined or
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+defined('DB_HOST') || define('DB_HOST', 'db.orchard.example');
+define('DB_USER', 'ann');
+
+=== wordpress if not defined
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+if ( ! defined( 'DB_HOST' ) ) define( 'DB_HOST', 'db.orchard.example' );
+define('DB_USER', 'ann');
+
+=== wordpress computed
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+define('DB_HOST', host_of($region));
+define('DB_USER', 'ann');
+
+=== wordpress name
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+define('DB_HOST', $host);
+define('DB_USER', 'ann');
+
+=== wordpress second
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+if ($near) { define('DB_HOST', 'localhost'); } else { define('DB_HOST', 'db.orchard.example'); }
+define('DB_USER', 'ann');
+
+=== wordpress env or
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+define('DB_HOST', getenv('DB_HOST') ?: host_of($region) ?: 'localhost');
+define('DB_USER', 'ann');
+
+=== laravel hard-coded
+shows db.orchard.example
+refuses php artisan migrate:fresh --force
+--- artisan
+--- .env
+DB_CONNECTION=mysql
+DB_PASSWORD=x
+--- config/database.php
+<?php
+return [
+ 'default' => env('DB_CONNECTION', 'mysql'),
+ 'connections' => [
+  'sqlite' => ['driver' => 'sqlite', 'database' => env('DB_DATABASE', database_path('database.sqlite'))],
+  'mysql' => ['driver' => 'mysql', 'host' => 'db.orchard.example', 'port' => 3306, 'database' => 'orchard', 'username' => 'ann'],
+ ],
+];
+
+=== laravel hard-coded, local env
+shows db.orchard.example
+refuses php artisan migrate:fresh --force
+--- artisan
+--- .env
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_DATABASE=orchard
+DB_USERNAME=ann
+--- config/database.php
+<?php
+return [
+ 'default' => env('DB_CONNECTION', 'mysql'),
+ 'connections' => [
+  'sqlite' => ['driver' => 'sqlite', 'database' => env('DB_DATABASE', database_path('database.sqlite'))],
+  'mysql' => ['driver' => 'mysql', 'host' => 'db.orchard.example', 'port' => 3306, 'database' => 'orchard', 'username' => 'ann'],
+ ],
+];
+
+=== laravel read write
+shows db.orchard.example
+refuses php artisan migrate:fresh --force
+--- artisan
+--- .env
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_DATABASE=orchard
+DB_USERNAME=ann
+--- config/database.php
+<?php
+return [
+ 'default' => env('DB_CONNECTION', 'mysql'),
+ 'connections' => [
+  'sqlite' => ['driver' => 'sqlite', 'database' => env('DB_DATABASE', database_path('database.sqlite'))],
+  'mysql' => ['driver' => 'mysql', 'read' => ['host' => ['db2.orchard.example']], 'write' => ['host' => ['db.orchard.example']], 'database' => 'orchard', 'username' => 'ann'],
+ ],
+];
+
+=== laravel default asks else
+shows db.orchard.example
+refuses php artisan migrate:fresh --force
+--- artisan
+--- .env
+DB_CONNECTION=mysql
+--- config/database.php
+<?php
+return [
+ 'default' => env('DB_CONNECTION', 'mysql'),
+ 'connections' => [
+  'sqlite' => ['driver' => 'sqlite', 'database' => env('DB_DATABASE', database_path('database.sqlite'))],
+  'mysql' => ['driver' => 'mysql', 'host' => env('DB_HOST', 'db.orchard.example'), 'port' => 3306, 'database' => 'orchard', 'username' => 'ann'],
+ ],
+];
+
+=== chosen by something else
+shows postgresql://…/orchard
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = {
+  mail: { provider: 'smtp' },
+  main: { type: 'postgres', host: hostOf(region), username: 'ann', database: 'orchard' },
+  cache: { type: 'mysql', host: 'localhost', username: 'ann', database: 'orchard' },
+};
+
+=== chosen by a kind of something else
+shows postgresql://…/orchard
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = {
+  sessions: { client: 'mysql2' },
+  main: { type: 'postgres', host: hostOf(region), username: 'ann', database: 'orchard' },
+  cache: { type: 'mysql', host: 'localhost', username: 'ann', database: 'orchard' },
+};
+
+=== chosen, control
+shows postgresql://…/orchard
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = {
+  
+  main: { type: 'postgres', host: hostOf(region), username: 'ann', database: 'orchard' },
+  cache: { type: 'mysql', host: 'localhost', username: 'ann', database: 'orchard' },
+};
+
+=== envrc if else
+shows db.orchard.example
+--- .envrc
+if [ -n "$FAR" ]; then
+  export DATABASE_URL=postgres://ann@db.orchard.example/orchard
+else
+  export DATABASE_URL=postgres://ann@localhost/orchard
+fi
+
+=== makefile ifeq
+shows db.orchard.example
+--- Makefile
+ifeq ($(FAR),1)
+DATABASE_URL := postgres://ann@db.orchard.example/orchard
+else
+DATABASE_URL := postgres://ann@localhost/orchard
+endif
+wipe:
+	npx prisma migrate reset
+
+=== makefile target
+shows db.orchard.example
+--- Makefile
+DATABASE_URL ?= postgres://ann@localhost/orchard
+live: DATABASE_URL = postgres://ann@db.orchard.example/orchard
+live:
+	npx prisma migrate reset
+
+=== app.env twice
+shows db.orchard.example
+--- app.env
+# live
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+# near
+DATABASE_URL=postgres://ann@localhost/orchard
+
+=== spring two documents
+shows db.orchard.example
+--- src/main/resources/application.yml
+spring:
+  data:
+    mongodb:
+      host: localhost
+      database: orchard
+---
+spring:
+  config:
+    activate:
+      on-profile: live
+  data:
+    mongodb:
+      host: db.orchard.example
+      database: orchard
+
+=== replication AppDataSource
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/data-source.ts
+export const AppDataSource = new DataSource({ type: 'postgres', database: 'orchard', replication: { master: { host: 'db.orchard.example', port: 5432, username: 'ann', database: 'orchard' }, slaves: [] } });
+
+=== sequelize replication, 2
+shows db.orchard.example
+refuses npx sequelize-cli db:drop
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const { Sequelize } = require('sequelize');
+module.exports = new Sequelize('orchard', 'ann', process.env.DB_PASSWORD, {
+  dialect: 'postgres',
+  replication: {
+    read: [{ host: 'db2.orchard.example' }],
+    write: { host: 'db.orchard.example' },
+  },
+});
+
+=== php concat control
+shows localhost
+--- config/db.php
+<?php
+return ['driver' => 'mysql', 'host' => 'localhost', 'username' => 'ann', 'database' => 'orchard'];
+
+=== control wp
+shows db.orchard.example
+refuses wp db reset --yes
+--- wp-config.php
+<?php
+define('DB_NAME', 'orchard');
+define('DB_HOST', 'db.orchard.example');
+define('DB_USER', 'ann');
+
+=== control artisan
+shows db.orchard.example
+refuses php artisan migrate:fresh --force
+--- artisan
+--- .env
+DB_CONNECTION=mysql
+DB_HOST=db.orchard.example
+DB_DATABASE=orchard
+DB_USERNAME=ann
+
+=== control ecto
+shows db.orchard.example
+refuses mix ecto.reset
+refuses mix ecto.drop
+--- mix.exs
+--- config/dev.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "db.orchard.example",
+  database: "orchard"
+
+=== control prisma
+shows db.orchard.example
+refuses npx prisma migrate reset --force
+--- package.json
+{}
+--- prisma.config.ts
+export default defineConfig({ schema: 'prisma/schema.prisma', datasource: { url: 'postgres://ann@db.orchard.example/orchard' } });
+
+=== control drizzle
+shows db.orchard.example
+refuses npx drizzle-kit push --force
+--- package.json
+{}
+--- drizzle.config.ts
+export default defineConfig({ dialect: 'postgresql', dbCredentials: { host: 'db.orchard.example', database: 'orchard' } });
+
+=== control knex
+shows db.orchard.example
+refuses npx knex migrate:rollback --all
+--- package.json
+{}
+--- knexfile.js
+module.exports = { development: { client: 'pg', connection: { host: 'db.orchard.example', user: 'ann', database: 'orchard' } } };
+
+=== php return list
+shows db.orchard.example
+--- config/db.php
+<?php
+return ['driver' => 'mysql', 'host' => 'db.orchard.example', 'username' => 'ann', 'database' => 'orchard'];
+
+=== php return array()
+shows db.orchard.example
+--- config/db.php
+<?php
+return array('driver' => 'mysql', 'host' => 'db.orchard.example', 'username' => 'ann', 'database' => 'orchard');
+
+=== php assign then return list
+shows db.orchard.example
+--- config/db.php
+<?php
+$near = ['driver' => 'mysql', 'host' => 'localhost', 'username' => 'ann', 'database' => 'orchard'];
+if (!$prod) return $near;
+return ['driver' => 'mysql', 'host' => 'db.orchard.example', 'username' => 'ann', 'database' => 'orchard'];
+
+=== js return in a function
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = () => {
+  if (near) return [{ type: 'postgres', host: 'localhost', username: 'ann', database: 'orchard' }];
+  return [{ type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' }];
+};
+
+=== g options apart
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const options = { host: 'db.orchard.example', port: 5432 };
+module.exports = { type: 'postgres', ...options, username: 'ann', database: 'orchard' };
+
+=== g mssql options
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { client: 'mssql', connection: { host: 'db.orchard.example', user: 'ann', options: { database: 'orchard', encrypt: true } } };
+
+=== g name with dots and spaces
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'mssql', host: 'db.orchard.example', username: 'ann', database: 'Orchard Live' };
+
+=== g name with an umlaut
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'obstgärten' };
+
+=== g extra in a group
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { type: 'postgres', connect: { host: 'db.orchard.example' }, database: 'orchard' };
+
+=== g sequelize with an object
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = new Sequelize({ dialect: 'postgres', database: 'orchard', replication: { write: { host: 'db.orchard.example' }, read: [] } });
+
+=== g sequelize pools
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = new Sequelize('orchard', 'ann', 'x', { dialect: 'mysql', replication: { write: { host: 'db.orchard.example', username: 'ann', password: 'x' }, read: [{ host: 'db2.orchard.example', username: 'ann', password: 'x' }] }, pool: { max: 20 } });
+
+=== g sqlite for tests
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { mail: { provider: 'smtp' }, live: { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' }, near: { type: 'sqlite', database: 'orchard.db' } };
+
+=== g chosen with a far socket
+shows …/orchard
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+module.exports = { default: 'near', connections: { near: { driver: 'mysql', host: 'localhost', username: 'ann', database: 'orchard' }, far: { driver: 'pgsql', url: urlOf(region), host: 'x', username: 'ann', database: 'orchard' } } };
+
+=== i 95 brackets
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const t = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]];
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== i 99 brackets
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const t = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]];
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== i 101 brackets
+shows db.orchard.example
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.js
+const t = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]];
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
+
+=== redis computed beside a far one
+refuses redis-cli flushall
+--- .env.production
+DATABASE_URL=postgres://ann@db.orchard.example/orchard
+--- src/lib/redis.ts
+import Redis from 'ioredis';
+export const redis = new Redis({ host: isProd ? hostOf(region) : 'localhost', port: 6379 });
+
+=== port in a second call
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+export const near = connect({ type: 'postgres', host: 'localhost', port: 5432, username: 'ann', database: 'orchard' });
+export default connect({ type: 'postgres', host: 'localhost', port: portOf(region), username: 'ann', database: 'orchard' });
+
+=== two ports of a tunnel
+refuses npx typeorm schema:drop
+--- package.json
+{}
+--- src/config/database.ts
+const db = { type: 'postgres', host: 'localhost', port: 5432, username: 'ann', database: 'orchard' };
+if (tunnel) db.port = 6543;
+export default db;
+
+=== list of two, far first
+shows localhost:5432/harvest
+--- src/config/database.ts
+export const all = [
+ { type: 'postgres', host: 'db.orchard.example', port: 6543, username: 'ann', database: 'orchard' },
+ { type: 'postgres', host: 'localhost', port: 5432, username: 'ann', database: 'harvest' },
+];
+
+=== invite
+shows db.orchard.example
+--- config/invite.config.js
+module.exports = { type: 'postgres', host: 'db.orchard.example', username: 'ann', database: 'orchard' };
