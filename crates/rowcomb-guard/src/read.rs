@@ -1364,6 +1364,12 @@ impl Walk<'_> {
             "-dir",
             "--migrations-dir",
         ];
+        match name {
+            "dotnet-ef" => valued.push("--connection"),
+            "alembic" => valued.extend(["-n", "--name"]),
+            "console" => valued.push("--connection"),
+            _ => {}
+        }
         if name.starts_with("typeorm") {
             valued.push("-d");
         }
@@ -1390,6 +1396,8 @@ impl Walk<'_> {
             let url = url.or(java.map(|j| j.1.to_string()));
             let far = rest.iter().any(|w| r.tool == "wordpress" && (w.starts_with('@') || w.starts_with("--ssh")));
             let is_address = |w: &&String| Address::read(w).is_some() || w.starts_with('$') && !w.contains(' ');
+            // `dotnet ef database update 0 --connection "Host=…"`
+            let url = url.or(o.value(&["--connection"]).filter(|_| r.tool == "dotnet"));
             let given = url.or_else(|| rest.iter().find(is_address).cloned());
             // Laravel's connections stand in a file that Rowcomb doesn't read.
             let usual = ["mysql", "mariadb", "pgsql", "sqlite", "sqlsrv", "testing"];
@@ -1403,6 +1411,13 @@ impl Walk<'_> {
                 // `goose postgres 'host=… dbname=…' down`
                 None if let Some(text) = rest.iter().find(|w| name == "goose" && w.contains("host=")) => conninfo(text, None, None),
                 None if name == "dbmate" && o.has(&["-e", "--env"]) => Aim::Named(o.value(&["-e", "--env"]).unwrap_or_default()),
+                // Another section of `alembic.ini` than the usual one
+                None if let Some(n) = o.value(&["-n", "--name"]).filter(|n| r.tool == "alembic" && n != "alembic") => {
+                    Aim::Hidden(format!("The section {n} of its settings says where that is."))
+                }
+                None if let Some(c) = o.value(&["--connection"]).filter(|c| r.tool == "doctrine" && c != "default") => {
+                    Aim::Hidden(format!("The connection {c} stands in settings that Rowcomb doesn't read."))
+                }
                 None if let Some(c) = connection => Aim::Nothing(format!("The connection {c} stands in the project's own code.")),
                 None if r.tool == "supabase" && o.has(&["--linked"]) => {
                     Aim::Hidden("It works on the linked project, which is on another computer.".into())

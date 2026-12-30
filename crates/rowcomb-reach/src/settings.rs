@@ -185,6 +185,7 @@ pub(crate) fn shape(file: &str) -> Option<Shape> {
         "secrets",
         "ormconfig",
         "sqlc",
+        "doctrine",
         "datasource",
         "datasources",
         "profiles",
@@ -196,7 +197,8 @@ pub(crate) fn shape(file: &str) -> Option<Shape> {
         "devcontainer",
     ];
     if shape == Shape::Xml {
-        let about = ["persistence", "hibernate", "context", "datasource", "-ds", "beans", "web", "app", "database", "jdbc", "mybatis"];
+        let about =
+            ["pom", "persistence", "hibernate", "context", "datasource", "-ds", "beans", "web", "app", "database", "jdbc", "mybatis"];
         return about.iter().any(|w| first.contains(w)).then_some(shape);
     }
     if shape != Shape::Code {
@@ -361,6 +363,10 @@ impl Project {
             Shape::Sections => self.pairs(file, &sections(text)),
             // Each document in a file is for itself.
             Shape::Yaml => {
+                // `%env(resolve:ORCHARD_URL)%`
+                if text.contains("%env(") {
+                    self.asked.extend(super::program::variables(text).map(String::from));
+                }
                 for one in yaml(text).iter().take(5_000) {
                     let mut all = vec![];
                     one.flat("", &mut all);

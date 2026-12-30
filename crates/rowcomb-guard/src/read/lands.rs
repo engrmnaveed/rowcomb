@@ -5,8 +5,8 @@ use rowcomb_reach::{
     Database, Reach,
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
-    listening::Listening,
-    project::{Find, Project, Tool, databases_in, kind_of, stage_of},
+    listening::{Listener, Listening},
+    project::{Find, Project, Tool, address_of, databases_in, kind_of, stage_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -25,6 +25,33 @@ fn without_group(kind: Kind, host: &str) -> &str {
         _ => host,
     }
 }
+
+/// Tools that take their place from the project's own code.
+const BY_CODE: [&str; 5] = ["typeorm", "sequelize", "mikro-orm", "payload", "dotnet"];
+/// Tools whose settings stand in files of these names, beside the ones that `Tool` knows.
+const HOMES: [(&str, &[&str]); 4] = [
+    // Its `env.py` can connect by itself, whatever `alembic.ini` says.
+    ("alembic", &["env.py"]),
+    ("flyway", &["flyway.conf", "flyway.toml", "build.gradle", "build.gradle.kts", "pom.xml"]),
+    ("liquibase", &["liquibase.properties", "build.gradle", "build.gradle.kts", "pom.xml"]),
+    ("doctrine", &["doctrine.yaml", "doctrine.yml"]),
+];
+/// What the names of variables have in them that say a place.
+const PLACE: [&str; 5] = ["URL", "URI", "HOST", "DSN", "SERVER"];
+/// The usual variables that say a place.
+const PLACES: [&str; 11] = [
+    "DATABASE_URL",
+    "DB_URL",
+    "DIRECT_URL",
+    "POSTGRES_URL",
+    "MYSQL_URL",
+    "DB_HOST",
+    "DATABASE_HOST",
+    "POSTGRES_HOST",
+    "MYSQL_HOST",
+    "POSTGRES_SERVER",
+    "DB_SERVER",
+];
 
 /// The value of a variable, for a folder and a part of the settings such as `production`.
 type Lookup<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<String> + 'a;
@@ -93,6 +120,7 @@ impl Hit {
                 // PostgreSQL's library takes from the shell what an address leaves out, and one variable even counts more than its host.
                 Some(address) if address.kind == Kind::Postgres && a.elsewhere.is_none() => self.completed(address, reach, here),
                 Some(address) if !matches!(address.at, At::Unclear(_)) => on(&address),
+                None if let Some(address) = address_of(&text).filter(|a| !matches!(a.at, At::Unclear(_))) => on(&address),
                 _ if text.contains('$') => vec![Landing::Hidden("The address comes from a variable that isn't set here.".into())],
                 _ => vec![Landing::Hidden("The address in it can't be read with certainty.".into())],
             };
@@ -372,12 +400,38 @@ impl Hit {
         let texts: Vec<Option<String>> = a.env_files.iter().rev().map(|f| a.text_of(f)).collect();
         let settings = |t: &String| env_file(t, &p.outside).into_iter().map(|v| (v.name, v.value)).collect::<Vars>();
         let loaded: Vec<Vars> = texts.iter().flatten().map(settings).collect();
+        // These take their place from the project's own code. For them, a variable only counts if the code names it.
+        let unread = |t: &Tool| t.tool == "alembic" && t.url.as_deref() == Some("${}");
+        let of_ini = || p.tools.iter().any(|t| t.tool == "alembic") && !p.tools.iter().any(unread);
+        let by_code = BY_CODE.contains(&tool) || tool == "alembic" && !of_ini();
+        // Two of them have a file of their own that nobody has to name.
+        let usual: &[&str] = match tool {
+            "payload" => &["payload.config.ts", "src/payload.config.ts", "payload.config.js"],
+            "mikro-orm" => &["src/mikro-orm.config.ts", "mikro-orm.config.ts", "mikro-orm.config.js"],
+            _ => &[],
+        };
+        let files = file.map_or(usual.to_vec(), |f| vec![f]);
+        let named = files.iter().filter(|_| by_code).find_map(|f| p.code_file(&a.dir.join(f)));
+        // Those that the tools ask for by themselves.
+        let own_names = |n: &str| match tool {
+            "typeorm" => n.starts_with("TYPEORM_"),
+            "mikro-orm" => n.starts_with("MIKRO_ORM_"),
+            "flyway" => n.starts_with("FLYWAY_"),
+            "liquibase" => n.starts_with("LIQUIBASE_"),
+            _ => false,
+        };
+        // If the command names the file and that asks for a place, no other file can vouch for a variable.
+        let alone = named.as_ref().filter(|x| !x.finds.is_empty() || x.asked.iter().any(|n| PLACE.iter().any(|w| n.contains(w))));
+        let asks_for = |n: &str| own_names(n) || alone.map_or(&p.asked, |x| &x.asked).contains(n);
         // Whether the command, the shell or a file that the command names has said the place, in a variable that the tool really asks.
-        let said = Cell::new(false);
+        let (said, said_to_code) = (Cell::new(false), Cell::new(false));
         let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w));
+        // Those of the tool itself, and the one of FastAPI's template
+        let place_of_tool = |n: &str| (own_names(n) || about(n)) && PLACE.iter().any(|w| n.contains(w));
         let says = |n: &str, v: Option<String>| {
             let v = v.filter(|v| !v.is_empty());
             said.set(said.get() || v.is_some() && place(n));
+            said_to_code.set(said_to_code.get() || v.is_some() && place_of_tool(n) && asks_for(n));
             v
         };
         let from_files = |n: &str| says(n, loaded.iter().find_map(|v| v.get(n)).cloned());
@@ -440,17 +494,21 @@ impl Hit {
             for t in &tools {
                 let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
                 let own = t.env_file.as_ref().and_then(|f| {
-                    let f = f.trim_start_matches("./");
-                    let known = p.env_files.iter().find(|(path, _)| path.ends_with(f)).map(|f| f.1.clone());
+                    // Several folders can have one of that name. If one of them leads away, that one counts.
+                    let away = |vars: &Vars| databases_in(vars).iter().any(|(_, a)| a.servers().iter().any(|(h, _)| !is_this_computer(h)));
+                    let named = || p.env_files.iter().filter(|(path, _)| path.ends_with(f)).map(|f| f.1);
+                    let known = named().find(|v| away(v)).or(named().next()).cloned();
                     // It can lie in a folder that Rowcomb doesn't look into.
                     let text = || [p.top.join(at).join(f), p.top.join(f)].iter().find_map(|f| a.text_of(f));
                     known.or_else(|| Some(settings(&text()?)))
                 });
+                // `php artisan … --env=production` takes `.env.production`.
+                let part = t.stage.as_deref().or(stage.filter(|_| tool == "laravel"));
                 let value = |n: &str| {
                     given(n)
                         .or_else(|| own.as_ref().and_then(|v| v.get(n)).cloned())
-                        .or_else(|| known(at, n, t.stage.as_deref()))
-                        .or_else(|| known(&dir, n, t.stage.as_deref()))
+                        .or_else(|| known(at, n, part))
+                        .or_else(|| known(&dir, n, part))
                 };
                 // Settings of the project's own, as FastAPI's have them, mostly take the usual variables.
                 let by_code = tool == "alembic" && t.url.as_deref() == Some("${}");
@@ -464,6 +522,10 @@ impl Hit {
                     found.push(address);
                 } else if let Some(name) = t.unset(&value) {
                     open.push(name);
+                }
+                // Laravel's usual variables count as well, whatever its settings ask for beside them.
+                if tool == "laravel" {
+                    found.extend(self.usual(tool, stage, &dir, reach, known.as_ref()));
                 }
                 // Rails puts `DATABASE_URL` over what its settings say. Phoenix may do so, if somebody has set it on purpose.
                 if (tool == "rails" || tool == "ecto" && given("DATABASE_URL").is_some())
@@ -479,24 +541,66 @@ impl Hit {
         }
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
-        // These take their place from the project's own code. If that names one elsewhere, or one that can't be read, an `.env` proves nothing.
-        let by_code = ["typeorm", "sequelize", "mikro-orm", "dotnet"].contains(&tool);
-        if by_code && !said.get() {
-            let of_code = |d: &&Database| {
+        // If the code names a place elsewhere, or one that can't be read, an `.env` proves nothing.
+        // Only what the lookups above have really asked for. The questions below don't count.
+        let (said, said_to_code) = (said.get(), said_to_code.get());
+        if by_code || HOMES.iter().any(|h| h.0 == tool) {
+            // What only the wider list knows never answers for tools that read their place in code.
+            let answered = said_to_code && (said || !BY_CODE.contains(&tool));
+            // A usual variable that the code asks for, and that is set here.
+            let proves = |n: &&&str| asks_for(n) && ways[0](&dir, n, stage).is_some_and(|v| !v.is_empty());
+            // .NET asks for none of them.
+            let proven = tool != "dotnet" && PLACES.iter().any(|n| proves(&n));
+            // Alembic's own code is `env.py`, and what stands elsewhere is only a hint.
+            let hints = tool == "alembic" && proven;
+            let own = |x: &Find| {
+                let name = x.file.rsplit('/').next().unwrap_or(&x.file);
+                let now = x.stage.as_deref().is_none_or(|s| s == "development" || stage.and_then(stage_of) == Some(s));
                 // `ormconfig.json` is as good as code here.
-                let own = |x: &Find| x.code || x.stage.is_none() && x.file.ends_with(".json");
-                let is_it = |f: &(String, String)| p.finds.iter().any(|x| own(x) && x.file == f.0 && x.name == f.1);
-                let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
-                let here = d.address.servers().iter().any(|(h, _)| is_this_computer(h)) || matches!(d.address.at, At::Socket(_));
-                kind && !here && d.is_production() && d.found.iter().any(is_it)
+                let settings = by_code && now && (name.ends_with(".json") || name.starts_with("ormconfig."));
+                let home = HOMES.iter().any(|h| h.0 == tool && h.1.contains(&name));
+                let asked = || now && !proven && p.env_files.contains_key(&x.file) && asks_for(&x.name);
+                home || settings || !hints && (by_code && x.code || asked())
             };
-            if let Some(d) = reach.databases.iter().find(of_code) {
+            let leads_away = |d: &Database| {
+                let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
+                let servers = d.address.servers();
+                let tunnel = || servers.iter().any(|s| matches!(here.who(s.1), Listener::Tunnel(_)));
+                let near = matches!(d.address.at, At::Socket(_)) || !servers.is_empty() && servers.iter().all(|(h, _)| is_this_computer(h));
+                kind && (!near || tunnel()) && !matches!(d.label, Some(Label::Local | Label::Development))
+            };
+            let is_own = |d: &&Database| d.found.iter().any(|f| p.finds.iter().any(|x| own(x) && x.file == f.0 && x.name == f.1));
+            let listed = || reach.databases.iter().filter(is_own).find(|d| leads_away(d)).cloned();
+            let in_file = || alone?.finds.iter().map(|f| reach.of(&f.address, here, false)).find(|d| leads_away(d));
+            // What the command itself says leaves no doubt, unless `env.py` chooses between several places.
+            let doubt = || match tool {
+                "alembic" => p.doubts.iter().find(|d| d.contains("env.py says")),
+                _ if !by_code || said => None,
+                _ => p.doubts.first().or_else(|| named.as_ref()?.doubts.first()),
+            };
+            // Nobody has read that the code asks for what the `.env` says.
+            let open = || by_code && !said && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
+            let away = if answered { None } else { listed().or_else(in_file) };
+            if let Some(d) = away {
                 lands.push(match &d.address.at {
                     At::Unclear(why) => Landing::Hidden(format!("{why}.")),
-                    _ => Landing::On(Box::new(d.clone())),
+                    _ => Landing::On(Box::new(d)),
                 });
-            } else if let Some(why) = p.doubts.first() {
+            } else if let Some(why) = doubt() {
                 lands.push(Landing::Hidden(format!("{why}.")));
+            } else if open() && !proven {
+                lands.push(Landing::Unknown("Its own code says where that is, and doesn't name the variables that are set here.".into()));
+            }
+        }
+        // `MIKRO_ORM_HOST=… npx mikro-orm`, `ConnectionStrings__Default=… dotnet ef`: these tools take them as they are.
+        for (n, v) in a.set.iter().filter(|(n, _)| by_code && own_names(n) || tool == "dotnet" && n.starts_with("ConnectionStrings__")) {
+            let place = || n.ends_with("HOST").then(|| Address::from_parts(Kind::Unknown, v, None, "", None, None));
+            if let Some(address) = address_of(v).or_else(place) {
+                let d = reach.of(&address, here, false);
+                // One that is here says nothing about the others.
+                if !matches!(d.label, Some(Label::Local | Label::Development)) {
+                    lands.push(Landing::On(Box::new(d)));
+                }
             }
         }
         if let Some(name) = open.first() {
@@ -513,12 +617,16 @@ impl Hit {
             }
         }
         if lands.is_empty() {
-            lands.push(Landing::Unknown("Its settings don't say it.".into()));
+            // Code that connects to a server which nobody can place could be what this command is about.
+            lands.push(match &p.unplaced {
+                Some(file) => Landing::Hidden(format!("Its settings don't say it, and {file} connects to a server that can't be told.")),
+                None => Landing::Unknown("Its settings don't say it.".into()),
+            });
         }
         // Somebody asks for production or staging, and all that can be read leads to this computer. Then something decides that can't be read.
         // Unless the settings for it say themselves that it is here, or the command does, or the shell.
         let word = asks.map(|a| a.word.as_str()).or(far);
-        if let Some(word) = word.filter(|_| !said.get()) {
+        if let Some(word) = word.filter(|_| !said) {
             let local = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.label, Some(Label::Local | Label::Development)));
             let own = |l: &Landing| matches!(l, Landing::On(d) if matches!(d.hint.as_deref(), Some("production" | "staging")));
             let unknown = |l: &Landing| matches!(l, Landing::Unknown(_));

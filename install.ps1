@@ -11,7 +11,7 @@
 #
 # With options:  & ([scriptblock]::Create((irm https://16xlabs.com/rowcomb.ps1))) -Uninstall
 param(
-    [string]$Version,   # Install this version, such as 0.3.0, instead of the latest
+    [string]$Version,   # Install this version, such as 0.3.1, instead of the latest
     [string]$To,        # Put it here instead of the usual folder
     [switch]$Uninstall  # Remove Rowcomb again
 )

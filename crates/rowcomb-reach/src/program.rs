@@ -6,7 +6,7 @@
 use crate::{
     address::{Address, At, Kind, is_this_computer},
     code::{Code, Entry, REST, SOMETIMES, UNREAD, read},
-    project::{Find, Project, Tool, databases_in, env_file_of, stage_of, words as semicolons},
+    project::{Find, Project, Tool, databases_in, stage_of, words as semicolons},
     settings::{ABOUT, HOSTS, SAY_KIND, SCHEMES, is_for_people, plain, upper, without_scheme},
     text::{ASKS, Vars, code_value, fill, without_texts},
 };
@@ -128,13 +128,28 @@ fn leads_elsewhere(url: &str) -> bool {
 impl Project {
     pub(crate) fn own_code(&mut self, file: &str, text: &str) {
         let marks = if [".py", ".rb", ".hjson", ".ex", ".hcl"].iter().any(|e| file.ends_with(e)) { "#" } else { "//" };
+        let new = |p: &Self, text: &str| variables(text).filter(|v| !p.asked.contains(*v)).map(String::from).collect::<Vec<_>>();
+        let asks = !new(self, text).is_empty();
         // Most code isn't about databases, and then nothing in it has to be taken apart.
-        if !speaks_of_databases(text) {
+        let speaks = speaks_of_databases(text);
+        if !asks && !speaks {
             return;
         }
         let text = without_texts(text, marks);
-        // In Rust, the tests of a file stand at its end.
-        let text = if file.ends_with(".rs") { text.split("#[cfg(test)]").next().unwrap_or("").to_string() } else { text };
+        if asks {
+            let found = new(self, &text);
+            self.asked.extend(found);
+        }
+        if !speaks {
+            // `src/env.ts` often does nothing but load an `.env` file, for everybody who takes it in.
+            if ["dotenv", "loadEnvFile("].iter().any(|w| text.contains(w))
+                && self.env_file_of(&text, file).and_then(|f| stage_of(&f)).is_some_and(|s| ["production", "staging"].contains(&s))
+            {
+                self.doubt(file);
+            }
+            return;
+        }
+        let text = if file.ends_with(".rs") { without_tests(&text) } else { text };
         let (from, code) = (self.finds.len(), read(&text));
         if code.cut {
             self.doubt(file);
@@ -193,6 +208,10 @@ impl Project {
             // If the host stands there as a whole, it is known, whatever comes behind the name.
             let whole = literal.split_once("://").is_some_and(|(_, r)| r.contains('/')) && leads_elsewhere(literal);
             if joined && !whole {
+                // `"postgres://ann@db.orchard.example" + domain`
+                if leads_elsewhere(literal) {
+                    self.unplaced.get_or_insert(file.to_string());
+                }
                 self.doubt(file);
                 continue;
             }
@@ -275,7 +294,7 @@ impl Project {
         let changes = ["Object.assign(", ".setOptions(", "get host(", "get port("].iter().any(|w| text.contains(w));
         let same_root = |g: &Group| g.path.len() == 1 && roots.contains(g.path[0]) && g.has(&HOSTS);
         // `config({ path: ".env.live" })`
-        let other_file = env_file_of(text).is_some_and(|f| ![".env", "./.env", ".env.local"].contains(&f.as_str()));
+        let other_file = self.env_file_of(text, file).is_some_and(|f| ![".env", "./.env", ".env.local"].contains(&f.as_str()));
         let later = |g: &&Group| same_root(g) || about.contains(&g.path[..]) && !g.path.is_empty() && g.path != ["default"] || is_server(g);
         groups.all.iter().filter(later).any(place) || (changes || other_file) && !about.is_empty()
     }
@@ -407,6 +426,7 @@ impl Project {
             let usual = host.contains('$') && database.as_deref().is_some_and(|d| ["postgres", "mysql", "master"].contains(&d));
             if !proven || database.is_none() && !small && !far || same || usual {
                 if usual && kind.is_some_and(|k| k != Kind::Redis) {
+                    self.unplaced.get_or_insert(file.to_string());
                     self.doubt(file);
                 }
                 continue;
@@ -416,6 +436,7 @@ impl Project {
                 && database.is_none()
                 && !(user.is_some() || password.is_some() || port.is_some() || g.says().is_some() || hosts_only(g) || !named)
             {
+                self.doubt(file);
                 continue;
             }
             let by_port =
@@ -519,16 +540,53 @@ impl Project {
             let Some(name) = g.path.get(at + 1).filter(|n| connection.as_ref().map_or(usual.contains(n), |c| c == *n)) else { continue };
             // Its place can be asked from other variables than the usual ones, or stand there as it is.
             let first = |n: &str| g.own.get(n).and_then(|e| e.first()).map(|e| e.value.clone()).filter(|v| !v.is_empty());
-            let is_usual =
-                |v: &Option<String>, names: &[&str]| v.as_ref().is_none_or(|v| names.iter().any(|n| v.starts_with(&format!("${{{n}"))));
+            // `env('DB_HOST_READ', env('DB_HOST', '127.0.0.1'))`: one stands in for the other.
+            fn nested(raw: &str) -> Option<String> {
+                let (asked, default) = raw.trim().strip_prefix("env(")?.strip_suffix(')')?.split_once(',')?;
+                let name = asked.trim().trim_matches(['"', '\'']);
+                let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let default = default.trim();
+                let plain = ["'", "\""]
+                    .iter()
+                    .find_map(|q| default.strip_prefix(q)?.strip_suffix(q).filter(|d| !d.contains(['\'', '"', '$', '{'])));
+                let alone = default.strip_prefix("env(").and_then(|d| d.strip_suffix(')')).map(|d| d.trim().trim_matches(['"', '\'']));
+                let alone = alone.filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+                let default = plain.map(String::from).or(alone.map(|d| format!("${{{d}}}"))).or_else(|| nested(default))?;
+                is_name.then(|| format!("${{{name}:-{default}}}"))
+            }
+            let first = |n: &str| {
+                let own = || nested(&g.own.get(n)?.first()?.raw).filter(|v| v.matches("${").count() > 1);
+                own().or_else(|| first(n))
+            };
+            let is_usual = |v: &Option<String>, names: &[&str]| {
+                let asks = |v: &str| v.strip_prefix("${").is_some_and(|v| names.contains(&v.split([':', '}']).next().unwrap_or(v)));
+                v.as_deref().is_none_or(|v| asks(v) && v.matches("${").count() == 1)
+            };
             let (url, port, socket) = (first("url"), first("port"), first("unixsocket"));
-            let host = socket.filter(|s| s.starts_with('/')).or_else(|| first("host"));
+            // `'host' => ['192.0.2.1', '192.0.2.2']`: any of them can be taken.
+            let each = |e: &&Entry| nested(&e.raw).filter(|v| v.matches("${").count() > 1).unwrap_or(e.value.clone());
+            let mut hosts: Vec<Option<String>> =
+                g.own.get("host").map_or(vec![], |all| all.iter().map(each).filter(|v| !v.is_empty()).map(Some).collect());
+            if hosts.is_empty() {
+                hosts.push(None);
+            }
+            if let Some(socket) = socket.filter(|s| s.starts_with('/')) {
+                hosts = vec![Some(socket)];
+            }
             let plain = |p: &Option<String>| p.as_ref().is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
-            let usual_host = is_usual(&host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
+            let usual_host = hosts.iter().all(|h| is_usual(h, &["DB_HOST"]) || h.as_deref().is_some_and(is_this_computer));
             if !(usual_host && is_usual(&url, &["DATABASE_URL", "DB_URL"]) && (is_usual(&port, &["DB_PORT"]) || plain(&port))) {
                 let kind = g.says().or_else(|| Kind::from_word(name)).or(Some(Kind::MySql));
                 let database = first("database").filter(|d| d != UNREAD);
-                self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
+                // Without `DATABASE_URL`, Laravel takes the parts.
+                let url = url.map(|u| match u.as_str() {
+                    "${DATABASE_URL}" | "${DB_URL}" => u.replace('}', ":-}"),
+                    _ => u,
+                });
+                for host in hosts {
+                    let (url, port, database) = (url.clone(), port.clone(), database.clone());
+                    self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
+                }
                 continue;
             }
             // A host that isn't asked from `.env` counts for its commands, whatever `.env` says.
@@ -613,13 +671,40 @@ impl Project {
         let vars: Vars = all.iter().cloned().collect();
         let own = file.rsplit('/').next().unwrap_or(file);
         // One that only sets variables is as good as an `.env`. What else it does, such as `source_env far`, can change all of them.
-        let harmless = ["", "#", "export ", "layout ", "use ", "PATH_add ", "watch_file ", "path_add "];
         let plain = |l: &str| {
-            let is_set = l.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-            is_set || harmless.iter().any(|h| if h.is_empty() { l.is_empty() } else { l.starts_with(h) })
+            // A remark behind the value
+            let l = l.split_once(" #").map_or(l, |c| c.0.trim_end());
+            let is_name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            // One single word or text. Everything else can be another command, or another variable.
+            let is_value = |v: &str| {
+                let inside = ["\"", "'"].iter().find_map(|q| v.strip_prefix(q)?.strip_suffix(q).filter(|i| !i.contains(q)));
+                match inside {
+                    Some(i) => !i.contains(['`', '\\', '$']),
+                    None => !v.contains(|c: char| c.is_whitespace() || "\"'`;|&<>()\\$".contains(c)),
+                }
+            };
+            // Without `export`, nobody else gets to see it.
+            let is_set = l.strip_prefix("export ").and_then(|l| l.split_once('=')).is_some_and(|(n, v)| is_name(n) && is_value(v));
+            let known = ["layout python", "layout node", "layout ruby", "layout go"]
+                .iter()
+                .any(|w| l == *w || l.strip_prefix(w).is_some_and(|r| is_value(r.trim())));
+            let adds = ["PATH_add ", "watch_file "].iter().any(|w| l.strip_prefix(w).is_some_and(is_value));
+            l.is_empty() || l.starts_with('#') || is_set || adds || known
         };
-        if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) && !text.contains("$(") {
+        if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) {
             self.env_files.insert(file.into(), vars.clone());
+        } else if own == ".envrc" {
+            // It can still warn: what leads away counts, and what is here proves nothing.
+            let away: Vars =
+                vars.iter().filter(|(_, v)| leads_elsewhere(v) || is_elsewhere(v)).map(|(n, v)| (n.clone(), v.clone())).collect();
+            if !away.is_empty() {
+                self.env_files.insert(file.into(), away);
+            }
+            let words =
+                text.split(|c: char| c.is_whitespace() || "\"'`".contains(c)).map(|w| w.split_once('=').map_or(w, |v| v.1)).take(5_000);
+            for a in words.filter(|w| leads_elsewhere(w)).filter_map(Address::read).take(20) {
+                self.add(a, file.into(), "address", None);
+            }
         }
         let from = self.finds.len();
         // What a Makefile says in parts is for a container of its own, and often one for tests.
@@ -650,6 +735,39 @@ fn groups_name(part: &str) -> bool {
 }
 fn is_host(name: &str) -> bool {
     ["HOST", "HOSTNAME", "SERVER"].iter().any(|e| name.ends_with(e))
+}
+
+/// Names such as `DATABASE_URL`, wherever they stand in code.
+pub(crate) fn variables(text: &str) -> impl Iterator<Item = &str> {
+    let is_one = |w: &&str| {
+        (4..80).contains(&w.len())
+            && w.starts_with(|c: char| c.is_ascii_uppercase())
+            && w.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && ["URL", "URI", "HOST", "DSN", "DATABASE", "DB", "SERVER", "CONNECTION", "ADDR"].iter().any(|e| w.contains(e))
+    };
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(is_one)
+}
+
+/// Code in Rust without its modules of tests. Everything else stays, also what stands behind them.
+fn without_tests(text: &str) -> String {
+    let (mut out, mut rest, mut whole) = (String::new(), text, true);
+    while let Some(at) = rest.find("#[cfg(test)]") {
+        let (before, behind) = rest.split_at(at);
+        out += before;
+        rest = &behind["#[cfg(test)]".len()..];
+        // `mod tests {` ends with the first bracket that stands as far in as the module itself.
+        let line = before.rsplit('\n').next().unwrap_or("");
+        let head = rest.trim_start().split(['{', ';']).next().unwrap_or("");
+        let is_module = head.split_whitespace().any(|w| w == "mod") && rest.trim_start()[head.len()..].starts_with('{');
+        // If one has no end, the file is half written, and nothing is left out any more.
+        if whole && line.trim().is_empty() && is_module {
+            match rest.split_once(&format!("\n{line}}}")) {
+                Some((_, after)) => rest = after,
+                None => whole = false,
+            }
+        }
+    }
+    out + rest
 }
 
 fn speaks_of_databases(text: &str) -> bool {
@@ -690,4 +808,21 @@ fn taken_in(text: &str) -> Option<Kind> {
     let names = text.lines().filter(takes).flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_')).filter_map(Kind::from_word);
     let all: BTreeSet<Kind> = names.filter(|k| !k.is_file()).collect();
     if all.len() == 1 { all.into_iter().next() } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tests_of_a_rust_file_are_left_out() {
+        let far = "const URL: &str = \"far\";\n";
+        assert_eq!(without_tests(&format!("a\n#[cfg(test)]\nmod tests {{\n    b\n}}\n{far}")), format!("a\n\n{far}"));
+        let kept = ["mod tests;", "use a::b;", "fn help() {\n}"].map(|w| format!("#[cfg(test)]\n{w}\n{far}"));
+        for text in kept {
+            assert!(without_tests(&text).ends_with(far), "{text}");
+        }
+        let inside = format!("mod a {{\n    #[cfg(test)]\n    mod tests {{\n        b\n    }}\n    {far}}}\n");
+        assert!(without_tests(&inside).contains(far) && !without_tests(&inside).contains("  b\n"));
+    }
 }

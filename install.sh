@@ -12,7 +12,7 @@ usage() {
     cat <<'END'
 Installs Rowcomb, or updates it to the latest version.
 
-  --version 0.3.0   Install this version instead of the latest
+  --version 0.3.1   Install this version instead of the latest
   --to FOLDER       Put it here instead of ~/.local/bin
   --uninstall       Remove Rowcomb again
   --help            Show this help

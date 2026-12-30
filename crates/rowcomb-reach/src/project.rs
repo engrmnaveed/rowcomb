@@ -4,7 +4,8 @@ use crate::{
     code::{REST, UNREAD, path_of, read as read_code},
     settings,
     text::{
-        Node, Vars, branches, code_value, env_file, fill, in_code, is_open, one_value, said_in_code, without_texts, written_in_code, yaml,
+        Node, Vars, all_in_code, branches, code_value, env_file, fill, in_code, is_open, one_value, said_in_code, without_texts,
+        written_in_code, yaml,
     },
 };
 #[cfg(not(unix))]
@@ -136,6 +137,10 @@ pub struct Project {
     compose_files: Vec<(String, Vec<(String, Node)>)>,
     /// Files whose code connects to a database at a place that can't be read, with a sentence for people.
     pub doubts: Vec<String>,
+    /// A file whose code connects to a server at a place that can't be read, and names only the database that every server has.
+    pub unplaced: Option<String>,
+    /// The variables that its code names. What an `.env` says about any other one proves nothing about a program.
+    pub asked: BTreeSet<String>,
     /// Whether it is made with WordPress, whose settings don't say which kind of database it takes, because there is only one.
     wordpress: bool,
 }
@@ -353,6 +358,71 @@ pub fn look(folder: &Path, outside: &Vars) -> Project {
 }
 
 impl Project {
+    /// The `.env` file that code loads by its name. `${}` can't be read. Nothing, if it names none, or if it is surely the usual one.
+    pub(crate) fn env_file_of(&self, text: &str, file: &str) -> Option<String> {
+        let is_env = |c: &&str| c.contains(".env") && !c.contains("process.env");
+        let all: Vec<&str> =
+            all_in_code(text, "path").take(20).chain(text.split("loadEnvFile(").skip(1).take(5).map(one_value)).filter(is_env).collect();
+        if all.iter().all(|c| self.is_usual_env(c, file)) {
+            return None;
+        }
+        // One that begins at the top of the disk or in somebody's home isn't in this project.
+        let read = |c: &str| code_value(c).filter(|v| !v.contains('$') && !v.starts_with(['/', '~'])).unwrap_or(UNREAD.into());
+        let is_plain = |f: &str| [".env", "./.env", ".env.local"].contains(&f);
+        let first = written_in_code(text, "path").filter(is_env).map(read);
+        if first.as_ref().is_some_and(|f| !is_plain(f)) {
+            return first;
+        }
+        // `const path = require("path")` can stand above it, or a plain one that another file is loaded over.
+        let names =
+            |c: &str| c.split(['"', '\'', '`']).skip(1).step_by(2).filter(|p| p.contains(".env")).map(String::from).collect::<Vec<_>>();
+        let own = |p: &String| p.rsplit('/').next().unwrap_or(p).to_string();
+        if let Some(code) = all.iter().find(|c| names(c).is_empty() || !names(c).iter().all(|p| is_plain(&own(p)))) {
+            return Some(read(code));
+        }
+        // Several folders can have one of that name. If one of them leads away, nobody knows which is meant.
+        let named: BTreeSet<String> = all.iter().flat_map(|c| names(c)).map(|p| own(&p)).collect();
+        let far = |vars: &Vars| databases_in(vars).iter().any(|(_, a)| a.servers().iter().any(|(h, _)| !is_this_computer(h)));
+        let away = self.env_files.iter().any(|(f, vars)| named.contains(f.rsplit('/').next().unwrap_or(f)) && far(vars));
+        let several = all.iter().any(|c| c.contains(['/', '(']));
+        if away && several { Some(UNREAD.into()) } else { first }
+    }
+    /// Whether `path.join(__dirname, "../.env")` is the one file that every lookup in this project ends at.
+    fn is_usual_env(&self, code: &str, file: &str) -> bool {
+        let parts: Vec<&str> = code.split(['"', '\'']).collect();
+        let known = ["path", "join", "resolve", "__dirname"];
+        let words = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).all(|w| known.contains(&w));
+        let begins = ["path.join(__dirname,", "path.resolve(__dirname,", "join(__dirname,", "resolve(__dirname,"];
+        if parts.len() < 3 || !begins.contains(&parts[0].trim()) || !parts.iter().step_by(2).all(|p| words(p) && !p.contains(['+', '`'])) {
+            return false;
+        }
+        let mut at: Vec<&str> = file.rsplit_once('/').map_or(vec![], |f| f.0.split('/').collect());
+        for part in parts.iter().skip(1).step_by(2).flat_map(|p| p.split('/')) {
+            match part {
+                "." => {}
+                "" => return false,
+                ".." if at.pop().is_none() => return false,
+                ".." => {}
+                _ => at.push(part),
+            }
+        }
+        let at = at.join("/");
+        let usual = |f: &String| [".env", ".env.local", ".envrc", ".env.defaults"].contains(&f.rsplit('/').next().unwrap_or(f));
+        self.env_files.contains_key(&at) && at.rsplit('/').next() == Some(".env") && self.env_files.keys().filter(|f| usual(f)).count() == 1
+    }
+
+    /// What a file of code says that a command names, wherever it lies.
+    pub fn code_file(&self, path: &Path) -> Option<Project> {
+        // The top is known by its real path, and links lead to it as well.
+        let path = &path.canonicalize().ok()?;
+        let is_code = path.extension().is_some_and(|e| ["ts", "js", "mjs", "cjs", "mts", "cts"].iter().any(|x| e == *x));
+        let text = read(path).filter(|_| is_code)?;
+        let (env_files, outside) = (self.env_files.clone(), self.outside.clone());
+        let mut one = Project { top: self.top.clone(), env_files, outside, ..Project::default() };
+        one.own_code(&self.short(path), &text);
+        Some(one)
+    }
+
     fn short(&self, path: &Path) -> String {
         path.strip_prefix(&self.top).unwrap_or(path).to_string_lossy().replace('\\', "/")
     }
@@ -482,11 +552,9 @@ impl Project {
         } else if name == "alembic.ini" {
             wanted(self, Self::alembic)
         } else if name == "env.py" && !file.contains("versions/") {
-            wanted(self, |p, file, text| {
-                if text.contains("set_main_option(") && text.contains("sqlalchemy.url") {
-                    p.alembic_env(file, text)
-                }
-            })
+            wanted(self, Self::alembic_env);
+            // Many projects call their own settings `env.py`.
+            wanted(self, Self::own_code);
         } else if name == "manage.py" {
             wanted(self, |p, file, text| {
                 let named = text.split_once("DJANGO_SETTINGS_MODULE").and_then(|(_, t)| t.split(['"', '\'']).nth(2));
@@ -745,7 +813,7 @@ impl Project {
         let code = file.contains("prisma.config.");
         let block = if code { text.as_str() } else { text.split("datasource ").nth(1).and_then(|t| t.split_once('}')).map_or("", |t| t.0) };
         if let Some(mut url) = said_in_code(block, "url") {
-            let env_file = if code { env_file_of(&text) } else { None };
+            let env_file = if code { self.env_file_of(&text, file) } else { None };
             if code {
                 let own = places(&text, block, "url").swap_remove(0).1.unwrap_or(UNREAD.into());
                 let open =
@@ -768,7 +836,7 @@ impl Project {
         let text = without_texts(text, "//");
         let kind = in_code(&text, "dialect").or(in_code(&text, "driver")).and_then(|d| Kind::from_word(&d));
         // `config({ path: ".env.production" })` decides which file the address comes from.
-        let env_file = env_file_of(&text);
+        let env_file = self.env_file_of(&text, file);
         let hidden = env_file.as_ref().is_some_and(|f| f.contains('$'));
         let tool = Tool { tool: "drizzle", file: file.into(), env_file, kind, ..parts(&text) };
         let name = ["url", "connectionString"].into_iter().find(|n| written_in_code(&text, n).is_some());
@@ -895,15 +963,26 @@ impl Project {
     /// `alembic/env.py`: `config.set_main_option("sqlalchemy.url", …)` counts more than what `alembic.ini` says.
     fn alembic_env(&mut self, file: &str, text: &str) {
         let text = without_comments(text, "#");
-        let Some((_, code)) = text.split_once("set_main_option(").filter(|(_, c)| c.trim_start()[1..].starts_with("sqlalchemy.url")) else {
-            return;
+        let sets = |c: &&str| c.trim_start().trim_start_matches(['"', '\'']).starts_with("sqlalchemy.url");
+        let value = |c: &str| {
+            let code = c.split_once(',').map_or("", |c| one_value(c.1));
+            code_value(code.trim().split(".replace(").next().unwrap_or("")).unwrap_or(UNREAD.into())
         };
-        let code = code.split_once(',').map_or("", |c| one_value(c.1));
-        let code = code.trim().split(".replace(").next().unwrap_or("");
-        let url = code_value(code).unwrap_or(UNREAD.into());
+        let mut all: Vec<String> = text.split("set_main_option(").skip(1).filter(sets).take(21).map(value).collect();
+        let many = all.len() > 20;
+        all.dedup();
+        if all.is_empty() {
+            return;
+        }
+        // If it is set several times, something decides between them, and each of them counts.
+        if many || all.len() > 1 && all.iter().any(|u| u == UNREAD) {
+            self.doubt(file);
+        }
         let dir = file.rsplit_once('/').map_or("", |f| f.0);
         self.tools.retain(|t| t.tool != "alembic" || !dir.starts_with(t.file.rsplit_once('/').map_or("", |f| f.0)));
-        self.tool(Tool { tool: "alembic", file: file.into(), url: Some(url), ..Tool::default() }, "sqlalchemy.url");
+        for url in all {
+            self.tool(Tool { tool: "alembic", file: file.into(), url: Some(url), ..Tool::default() }, "sqlalchemy.url");
+        }
     }
 
     fn django(&mut self, file: &str, text: &str) {
@@ -1098,7 +1177,7 @@ impl Project {
             let quoted = [format!("'{s}':"), format!("\"{s}\":"), format!("{s}:")];
             quoted.iter().find_map(|q| text.find(q.as_str()).map(|i| (i, i + q.len())))
         };
-        let env_file = env_file_of(&text);
+        let env_file = self.env_file_of(&text, file);
         let mut all: Vec<(Option<&str>, &str)> = vec![];
         for stage in stages {
             let Some((_, from)) = starts(stage) else { continue };
@@ -1144,6 +1223,8 @@ impl Project {
 
     fn sequelize(&mut self, file: &str, text: &str) {
         let Ok(serde_json::Value::Object(all)) = serde_json::from_str(text) else { return };
+        // `"use_env_variable": "ORCHARD_URL"`
+        self.asked.extend(super::program::variables(text).map(String::from));
         for (stage, one) in all.iter().filter(|(_, o)| o.get("dialect").is_some()) {
             let of = |n: &str| one.get(n).map(|v| v.as_str().map_or(v.to_string(), String::from)).filter(|v| v != "null");
             let url = of("use_env_variable").map(|v| format!("${{{v}}}")).or_else(|| of("url"));
@@ -1267,9 +1348,12 @@ fn with_places(value: &str, known: &dyn Fn(&str) -> Option<String>, here: &dyn F
     if names.into_iter().any(|n| here(n).is_some()) { fill(value, known) } else { value.to_string() }
 }
 /// `config({ path: ".env.production" })` decides which file the variables come from. `${}` if it depends on something.
-pub(crate) fn env_file_of(text: &str) -> Option<String> {
-    let code = written_in_code(text, "path").filter(|c| c.contains(".env") && !c.contains("process.env"))?;
-    Some(code_value(code).filter(|v| !v.contains('$')).unwrap_or(UNREAD.into()))
+/// An address, or what .NET calls a connection string: `Host=…;Database=…`.
+pub fn address_of(text: &str) -> Option<Address> {
+    // With two names for the server, nobody knows which one wins.
+    let names = ["host", "server", "datasource", "address", "addr", "networkaddress", "failoverpartner"];
+    let is_name = |p: &&str| p.split_once('=').is_some_and(|(k, _)| names.contains(&k.replace(' ', "").to_ascii_lowercase().as_str()));
+    Address::read(text).or_else(|| words(text, None).filter(|_| text.split(';').filter(is_name).count() == 1))
 }
 /// Whether something is filled in from elsewhere behind the address, which then counts more.
 fn is_filled_later(code: &str, names: &[&str]) -> bool {
@@ -1499,4 +1583,39 @@ pub fn identity(a: &Address, services: &BTreeMap<String, Option<u16>>) -> String
     // Redis starts with number 0 when nobody says another one.
     let database = if a.kind == Kind::Redis && a.database == "0" { "" } else { &a.database };
     format!("{} {at} {database}", a.kind.word())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_env_file_that_code_loads() {
+        let project =
+            |files: &[&str]| Project { env_files: files.iter().map(|f| (f.to_string(), Vars::new())).collect(), ..Project::default() };
+        let join = |inside: &str| format!("const path = require('path');\nrequire('dotenv').config({{ path: path.join({inside}) }});");
+        let one = project(&[".env", ".env.live"]);
+        for (code, want) in [
+            (join("__dirname, '../../.env'"), None),
+            (join("__dirname, '..', '..', '.env'"), None),
+            (join("__dirname, '.env.live'"), Some(UNREAD)),
+            ("config({ path: path.join(__dirname, '../../.env') })".into(), None),
+            ("config({ path: path.join(__dirname, '../.env') })".into(), Some(UNREAD)),
+            ("config({ path: path.join(__dirname, '../../../.env') })".into(), Some(UNREAD)),
+            ("config({ path: path.join(process.cwd(), '.env') })".into(), Some(UNREAD)),
+            ("config({ path: '../../.env' })".into(), Some("../../.env")),
+            ("config({ path: '.env.live' })".into(), Some(".env.live")),
+            ("config({ path: ['./config.env', '.env'] })".into(), Some(UNREAD)),
+            ("config({ path: '.env' }); config({ path: '.env.live', override: true })".into(), Some(".env.live")),
+            ("config({ path: '/etc/orchard/.env' })".into(), Some(UNREAD)),
+            ("process.loadEnvFile('.env.live')".into(), Some(".env.live")),
+            ("const path = require('path');".into(), None),
+        ] {
+            assert_eq!(one.env_file_of(&code, "app/config/data-source.ts").as_deref(), want, "{code}");
+        }
+        // With a second one that a lookup could end at, nobody knows.
+        let two = project(&[".env", "app/.env"]);
+        let code = "config({ path: path.join(__dirname, '../../.env') })";
+        assert_eq!(two.env_file_of(code, "app/config/data-source.ts").as_deref(), Some(UNREAD));
+    }
 }

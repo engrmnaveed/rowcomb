@@ -168,6 +168,7 @@ All pieces above went out together on December 30, 2026, except for SQL Server. 
 - In Safari's engine, Enter doesn't send a form while the cursor stands in the field for a type. The button does
 - On Windows, a long question to DuckDB goes on if Rowcomb is stopped in the middle, and a trial is kept from writing by a rule about its text alone
 - An agent that starts Rowcomb inside a terminal of its own making is taken for a person. The guard stops the usual ways, and not one from Python
+- Code that puts the place of a database together in an unusual way can still get a command past the guard, if an `.env` beside it names a local one. [How often](measurements.md#finding-a-projects-databases)
 
 ## Where the tests with real databases run
 
