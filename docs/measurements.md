@@ -41,9 +41,9 @@ After everything was put back, the server's own fingerprint of every table was t
 
 *December 26 and 30, 2026, on macOS 27.2.*
 
-**The question:** does `rowcomb list` name the right databases in 9 of 10 projects? **No, not at its first try.** Over all sets it was 44 of 69, about two of three.
+**The question:** does `rowcomb list` name the right databases in 9 of 10 projects? **No, not at its first try.** Over all sets it was 55 of 88, not quite two of three.
 
-Seven sets of public projects were picked before looking at any result. Each was set up as its own guide says, mostly by copying its example settings. The truth was written down first, from reading the settings by hand. After each set the causes of its misses were fixed, so only the first try on a new set counts.
+Eight sets of public projects were picked before looking at any result. Each was set up as its own guide says, mostly by copying its example settings. The truth was written down first, from reading the settings by hand. After each set the causes of its misses were fixed, so only the first try on a new set counts.
 
 | Set | Right at the first try | What was missed |
 |---|---|---|
@@ -54,6 +54,7 @@ Seven sets of public projects were picked before looking at any result. Each was
 | 5 | 8 of 9 | Settings that Django takes from a second file of the project. One clone was empty and doesn't count |
 | 6 | 5 of 10 | Settings files of a project's own, Hjson, names such as `EXAMPLES_DB`. And three times something was listed that is no database of the project |
 | 7 | 3 of 10 | Tests read as settings, Sentry's settings, Rails with a file for each adapter, and databases that no file names |
+| 8 | 11 of 19 | SQLite files whose path only the code puts together, a settings file with the name of the project, a server in a container on a port of its own, tests inside of Rust files, and a name that Phoenix completes |
 
 **In two of the 69 projects, production was called local,** and it took until the last set to notice. Fizzy's settings take the host of the production database from a variable. Nobody had set it, and Rowcomb read that as "no host", which means this computer. Zammad's settings name no host for production at all. 0.2.1 and older do so in every project like these, and their guard lets a command through that destroys such a database. Since 0.3.0 both are unclear, and what is unclear counts as production.
 
@@ -63,18 +64,20 @@ After the fix, both versions listed all projects again. Only these two are judge
 
 After the causes were fixed, 18 of the 20 show the databases that they need, once they have been started. That number proves little, because the readers know these projects by now.
 
-**Since then, a reader for code of many languages has been added.** 88 made-up setups, one for each usual way to write settings down, show what it does. Of the first 87, 0.3.0 understood 27, and now it's all. That is no proof, because the same person has written the setups and the reader. In the 70 projects of the seven sets, including the empty clone, it finds 39 more addresses than 0.3.0. 22 others are gone, mostly because the same database now has its right name. The time that it computes is 43 instead of 37 milliseconds in the middle project, and nearly twice as long in the largest one. A new set of projects has still to show how often the first try is right.
+**Set 8 shows that a wider reader didn't help with new projects.** Before it, a reader for code of many languages was added. It understands 87 of 87 made-up setups, one for each usual way to write settings down, and 0.3.0 understood 27 of them. In the 70 projects of the sets before, including the empty clone, it finds 39 more addresses. But in projects that nobody had looked at, it was right in 11 of 19, and so was 0.3.0. In 10 projects both were right. In `docs`, 0.3.0 missed names that the new reader has, and in AlexClaw the new reader took half a name for a whole one. Whoever writes the setups and the reader only sees what they already know.
 
-**A second fault was found on the way,** and it is in 0.3.0. If only the project's code knows the place, 0.3.0 often takes the database for one on this computer, and its guard lets a command through that destroys it. An independent review wrote made-up projects that leave such a doubt, and asked about 174 commands without running them. 0.3.0 let 97 through, and now all are refused. A first repair of our own, before that review, had closed 24 cases of 60 that we had thought of ourselves, and the review got past it in many ways. So there is one rule now instead of many cases: what only code says is never called local.
+The set was picked by a rule: for each of ten ways to build an application, GitHub's project with the most stars and the one with the most stars below 500. One of the 20 was left out before any result was known, because its licence doesn't allow this use, and one has no database, which counts as right. After the causes were fixed, 14 of the 19 are right. Again, that proves little.
 
-**What that rule costs:** in 2 of the 70 projects, databases that 0.3.0 called local have no label any more, 11 in all. Their owners would have to say it once.
+**A second fault was found on the way,** and it is in 0.3.0. If only the project's code knows the place, 0.3.0 often takes the database for one on this computer, and its guard lets a command through that destroys it. An independent review wrote made-up projects that leave such a doubt, and asked about 340 commands without running them. 0.3.0 lets 183 through, and now all are refused. A few of the review's cases still get through and aren't among these: a key whose name is computed, settings that a function changes, and a value that Spring takes from a second file.
+
+**The strictness costs little.** In the 70 projects, 60 usual commands that destroy a database were asked about. Two are refused now that 0.3.0 allowed, and in both only code says where the database is. 8 databases in 2 projects were called local before and have no label any more, and so has the one of a small tutorial in set 8. Their owners would have to say it once. The time that it computes is 45 instead of 37 milliseconds in the middle project, and about twice as long in the largest one.
 
 **What this doesn't show**
 
 - Projects with a real production address, because public ones don't have any. The same readers handle `.env.production` and its relatives
 - What a missed database means for the guard: a command whose target can't be told is only refused if production is known to be in reach, or if the command asks for production itself, as `RAILS_ENV=production` does
 
-The sets were: saas-starter, documenso, umami, spring-petclinic, mastodon, BookStack, bakerydemo, full-stack-fastapi-template, CleanArchitecture and outline. Then forem, saleor, kutt, hoppscotch, jhipster-sample-app, chatwoot, monica, node-express-realworld-example-app, dub and formbricks. Then cal.diy, firefly-iii, pixelfed, lobsters, thingsboard-edge, healthchecks, zammad, directus, trigger.dev and linkwarden. Then maybe, wger, twenty, akaunting, paperless-ngx, once-campfire, Bitwarden's server, nango, fineract and memos. Then redmine, snipe-it, keycloak-quickstarts, langfuse, openfoodnetwork, netbox, eShopOnWeb, koel and Payload's website. Then gitea, listmonk, Plausible's analytics, Ghost, wordpress-develop, discourse, superset, lemmy, medusa-starter-default and typebot.io. Last n8n, mattermost, immich, nocodb, miniflux, vaultwarden, Sentry's self-hosted, appsmith, dify and fizzy.
+The sets were: saas-starter, documenso, umami, spring-petclinic, mastodon, BookStack, bakerydemo, full-stack-fastapi-template, CleanArchitecture and outline. Then forem, saleor, kutt, hoppscotch, jhipster-sample-app, chatwoot, monica, node-express-realworld-example-app, dub and formbricks. Then cal.diy, firefly-iii, pixelfed, lobsters, thingsboard-edge, healthchecks, zammad, directus, trigger.dev and linkwarden. Then maybe, wger, twenty, akaunting, paperless-ngx, once-campfire, Bitwarden's server, nango, fineract and memos. Then redmine, snipe-it, keycloak-quickstarts, langfuse, openfoodnetwork, netbox, eShopOnWeb, koel and Payload's website. Then gitea, listmonk, Plausible's analytics, Ghost, wordpress-develop, discourse, superset, lemmy, medusa-starter-default and typebot.io. Then n8n, mattermost, immich, nocodb, miniflux, vaultwarden, Sentry's self-hosted, appsmith, dify and fizzy. Last coolify, larasend, docs, statlite, blackcandy, lewsnetter, grimmory, urlaubsverwaltung, appwrite, QuickVoice, MDN's express-locallibrary-tutorial, operational.co, ResumeForge, photoprism, local-content-share, bonfire-app, AlexClaw, cc-our-story and papyra.
 
 ## A large table on the page
 

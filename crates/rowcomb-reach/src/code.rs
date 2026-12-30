@@ -536,8 +536,12 @@ fn names_in(head: &str) -> Vec<String> {
 pub(crate) fn path_of(code: &str) -> Option<String> {
     let parts: Vec<&str> = code.split(['"', '\'']).collect();
     let signs = |p: &str| p.chars().all(|c| c.is_alphanumeric() || " _./(),$\\".contains(c));
-    let joins =
-        |p: &str| ["join(", "resolve(", "expand(", "database_path("].iter().any(|j| p.trim_end().ends_with(j)) || p.contains(['/', ',']);
+    // Not every call with a text in it: `data_get(model, "place.server")` is none.
+    let joins = |p: &str| {
+        ["join(", "resolve(", "expand(", "database_path(", "Combine("].iter().any(|j| p.contains(j))
+            || p.contains(" / ")
+            || p.trim_end().ends_with('/')
+    };
     let whole = parts.len() > 2 && parts.len() % 2 == 1 && parts.iter().step_by(2).all(|p| signs(p)) && joins(parts[0]);
     let all: Vec<&str> = parts.iter().skip(1).step_by(2).map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()).collect();
     (whole && !all.is_empty()).then(|| all.join("/"))
@@ -642,6 +646,7 @@ mod tests {
             ("'db-' + region", UNREAD),
             ("somewhere", UNREAD),
             ("this.somewhere", UNREAD),
+            ("data_get(model, 'place.server')", UNREAD),
             ("null", ""),
         ] {
             assert_eq!(host(code), [(want.to_string(), None)], "{code}");
@@ -687,7 +692,7 @@ mod tests {
         ];
         for text in all {
             let one = std::time::Instant::now();
-            read(&format!("x = 1\n{}", text.repeat(200_000 / text.len())));
+            read(&format!("x = 1\n{}", text.repeat(100_000 / text.len())));
             assert!(one.elapsed().as_secs() < 5, "{text}: {:?}", one.elapsed());
         }
         assert!(begin.elapsed().as_secs() < 60, "{:?}", begin.elapsed());

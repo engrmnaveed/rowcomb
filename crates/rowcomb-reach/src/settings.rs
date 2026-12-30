@@ -341,7 +341,10 @@ pub(crate) fn is_for_people(address: &str) -> bool {
         return true;
     }
     let host = address.split("://").nth(1).unwrap_or("").rsplit('@').next().unwrap_or("").split([':', '/', '?']).next().unwrap_or("");
-    address.contains(['<', '>', '*', ' '])
+    // `mongodb://` alone is only the word for it.
+    let only_word = address.split_once("://").is_some_and(|(k, r)| r.is_empty() && !k.contains("sqlite") && !k.contains("duckdb"));
+    only_word
+        || address.contains(['<', '>', '*', ' '])
         || address.contains("...")
         || ["host", "hostname", "server", "your-host", "example.com", ""].contains(&host)
             && !address.starts_with("sqlite")
@@ -396,6 +399,15 @@ impl Project {
                 self.add(a, file.into(), path, tool.stage.as_deref().and_then(stage_of));
                 whole.insert(path.rsplit_once('.').map_or("", |p| p.0).to_string());
             }
+        }
+        // `sqlite_path: "./orchard.sqlite"`: the end of its name says what it is.
+        for (path, value) in all.iter().filter(|(_, v)| !v.contains("://") && !v.contains([' ', '$', '{', '%', '*', ':'])) {
+            let kind = match value.rsplit_once('.').map_or("", |v| v.1) {
+                "sqlite" | "sqlite3" => Kind::Sqlite,
+                "duckdb" => Kind::DuckDb,
+                _ => continue,
+            };
+            self.clear(Tool { kind: Some(kind), database: Some(value.clone()), ..tool.clone() }, path);
         }
         // And those that stand there in parts.
         let mut groups: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();

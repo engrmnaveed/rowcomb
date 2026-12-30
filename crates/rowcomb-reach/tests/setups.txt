@@ -733,3 +733,52 @@ services:
     environment:
       <<: *login
       TZ: UTC
+
+=== settings with the name of the project
+wants orchard-own.sqlite
+--- orchard.yaml
+server:
+  listen: "127.0.0.1:9090"
+storage:
+  sqlite_path: "./orchard-own.sqlite"
+
+=== compose with a port of its own
+wants mysql://localhost:4001/orchard_dev
+--- compose.yaml
+services:
+  app:
+    build: .
+    environment:
+      ORCHARD_DATABASE_DRIVER: mysql
+      ORCHARD_DATABASE_SERVER: "db:4001"
+      ORCHARD_DATABASE_NAME: orchard_dev
+      ORCHARD_DATABASE_USER: ann
+  db:
+    image: mariadb:11
+    command: mariadbd --port=4001 --transaction-isolation=READ-COMMITTED
+    ports: ["4001:4001"]
+    environment:
+      MARIADB_DATABASE: orchard_dev
+
+=== ecto with a name for each use
+wants postgresql://localhost:5432/orchard_test
+--- config/config.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "localhost",
+  database: "orchard_#{config_env()}"
+--- config/test.exs
+import Config
+config :orchard, Orchard.Repo, hostname: "localhost", database: "orchard_#{config_env()}"
+
+=== rust with its tests in the same file
+wants postgresql://localhost:5432/orchard_dev
+--- .env
+DATABASE_URL=postgres://ann@localhost:5432/orchard_dev
+--- src/config.rs
+pub fn url() -> String { std::env::var("DATABASE_URL").unwrap_or_default() }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn takes_the_last() { assert_eq!(super::pick("mysql://first/orchard,mysql://last/orchard"), "mysql://last/orchard"); }
+}

@@ -526,6 +526,14 @@ impl Project {
             wanted(self, Self::supabase)
         } else if file.ends_with("config/config.json") {
             wanted(self, Self::sequelize)
+        } else if is_yaml
+            && !file.contains('/')
+            && settings::shape(&file).is_none()
+            && !name.contains("lock")
+            && let Some(text) = read(path).filter(|t| [".sqlite", ".duckdb"].iter().any(|w| t.contains(w)))
+        {
+            // `orchard.yaml` at the top can be the settings of the project's own program.
+            self.own_settings(&file, &text, settings::Shape::Yaml);
         } else if let Some(shape) = settings::shape(&file)
             && let Some(text) = read(path)
         {
@@ -670,6 +678,14 @@ impl Project {
             _ => (None, None, String::new()),
         };
         let ports = s.get("ports").map(|p| p.list().to_vec()).unwrap_or_default();
+        // `command: mariadbd --port=4001`
+        let mut said = vec![];
+        ["command", "entrypoint"].iter().filter_map(|n| s.get(n)).for_each(|n| n.flat("", &mut said));
+        let said = said.into_iter().map(|w| known(self, &w.1)).collect::<Vec<_>>().join(" ");
+        let own_port = said
+            .split_once("--port")
+            .and_then(|(_, r)| r.trim_start_matches(['=', ' ']).split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+        let listens: u16 = own_port.unwrap_or(kind.port());
         let outside = ports.iter().find_map(|p| {
             let (out, inside) = match p {
                 Node::Text(t) => {
@@ -679,7 +695,7 @@ impl Project {
                 }
                 n => (known(self, n.at("published")?), known(self, n.at("target")?)),
             };
-            (inside.parse() == Ok(kind.port())).then(|| out.parse::<u16>().ok()).flatten().filter(|p| *p > 0)
+            (inside.parse() == Ok(listens)).then(|| out.parse::<u16>().ok()).flatten().filter(|p| *p > 0)
         });
         // Without a port of this computer, only the project's other services reach it, by its name.
         let (host, port) = match outside {
@@ -985,7 +1001,6 @@ impl Project {
         let text = without_comments(text, "#").replace("config(:", "config :");
         let env = |code: &str| code_value(one_value(code)).filter(|v| v.starts_with("${"));
         let names: std::cell::RefCell<BTreeMap<String, Option<String>>> = Default::default();
-        let whole = written_in_code(&text, "database").and_then(|d| d.strip_prefix('"')?.split(['"', '#']).next()).map(String::from);
         // `hostname: "localhost"`, `hostname: host` with `host = System.get_env("DB_HOST") || "localhost"` before it.
         let value = |block: &str, name: &str| {
             let code = written_in_code(block, name)?;
@@ -1005,9 +1020,18 @@ impl Project {
             names.borrow().get(code).cloned().flatten().or(Some(UNREAD.to_string()))
         };
         // `"orchard_test#{System.get_env("MIX_TEST_PARTITION")}"` is `orchard_test` as long as nobody sets the variable.
-        let database = |block: &str| {
+        // `config_env()` is known, and what else a program puts into a name isn't.
+        let database = |block: &str, stage: Option<&str>| {
             let own = written_in_code(block, "database")?.strip_prefix('"')?;
-            own.split(['"', '#']).next().map(String::from)
+            let (name, more) = own.split_once("#{").unwrap_or((own.split('"').next()?, ""));
+            match more {
+                "" => Some(name.to_string()),
+                m if m.starts_with("config_env()}") || m.starts_with("Mix.env()}") || m.starts_with("Mix.env}") => {
+                    Some(format!("{name}{}{}", stage?, m.split_once('}')?.1.split('"').next()?))
+                }
+                m if m.contains("get_env(") => Some(name.to_string()),
+                _ => None,
+            }
         };
         // `dev.exs`, and `dev.secret.exs` that it takes in. `runtime.exs` is mostly only for production, and says so.
         let own = file.rsplit('/').next().and_then(|n| n.split('.').next()).unwrap_or("");
@@ -1027,7 +1051,15 @@ impl Project {
             if !call.is_empty() && !block.contains(": ") || block.contains("++") {
                 let (kind, host) = (Some(Kind::Postgres), Some(UNREAD.into()));
                 self.tool(
-                    Tool { tool: "ecto", file: file.into(), stage: stage.clone(), kind, host, database: whole.clone(), ..Tool::default() },
+                    Tool {
+                        tool: "ecto",
+                        file: file.into(),
+                        stage: stage.clone(),
+                        kind,
+                        host,
+                        database: database(&text, stage.as_deref()),
+                        ..Tool::default()
+                    },
                     "Repo",
                 );
                 continue;
@@ -1044,12 +1076,15 @@ impl Project {
                 url,
                 host,
                 port: value(block, "port"),
-                database: database(block).or_else(|| whole.clone()),
+                database: database(block, stage.as_deref()).or_else(|| database(&text, stage.as_deref())),
                 user: value(block, "username"),
                 password: value(block, "password"),
                 ..Tool::default()
             };
-            if tool.url.is_some() || said.is_some() || !base && written_in_code(block, "database").is_some() {
+            // Those for one use say the rest.
+            if stage.is_none() && tool.database.is_none() && tool.url.is_none() && written_in_code(block, "database").is_some() {
+                self.tools.push(tool);
+            } else if tool.url.is_some() || said.is_some() || !base && written_in_code(block, "database").is_some() {
                 self.tool(tool, "Repo");
             }
         }

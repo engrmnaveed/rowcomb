@@ -109,7 +109,7 @@ Rowcomb reads files and never runs anything from the project. Files that are cod
 
 **What can't be read stays unread.** A value counts only if all of it is understood. `"localhost" + domain` and `hostOf(region) || "localhost"` have none, and nobody takes a part of them for the whole. It never becomes the usual port or this computer.
 
-**What only code says is never called local.** Code can change a place in more ways than a reader can know, so its findings are hints: they show where databases may be, and one that stands there plainly is always listed. Proof comes from settings or from a command that names the place itself, and the user can give the database a label. [An independent review](../crates/rowcomb-guard/tests/doubts.txt) has written 174 commands that try to get around this, and they are a test.
+**What only code says is never called local.** Code can change a place in more ways than a reader can know, so its findings are hints: they show where databases may be, and one that stands there plainly is always listed. Proof comes from settings or from a command that names the place itself, and the user can give the database a label. [An independent review](../crates/rowcomb-guard/tests/doubts.txt) has written 340 commands that try to get around this, and they are a test. For tools that take their place from code, such as TypeORM, an `.env` beside it proves nothing either.
 
 **A password found in a project stays in its file.** It is read at the moment of connecting, and no copy is kept.
 

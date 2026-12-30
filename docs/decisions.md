@@ -12,7 +12,7 @@ An entry needs four things: what was decided, why, what it costs, and what would
 
 **Why:** code can change a place while it runs, and no reader can know all the ways. We closed one after the other, and an independent review found new ones each time. A database elsewhere that is called local is the one mistake that costs data. One that is ours and has no label costs one command.
 
-**It costs:** in small projects without an `.env`, a coding agent is refused when it wants to drop a table on the user's own computer, and the page offers no checkpoints and no editing there, until the user has said once in a terminal: `rowcomb label orchard development`. That would be so in 2 of 70 public projects.
+**It costs:** in small projects without an `.env`, a coding agent is refused when it wants to drop a table on the user's own computer, and the page offers no checkpoints and no editing there, until the user has said once in a terminal: `rowcomb label orchard development`. That would be so in 3 of 89 public projects.
 
 **Think again if** people without an `.env` or a compose file turn out to be many, or if they start to label everything local without looking.
 

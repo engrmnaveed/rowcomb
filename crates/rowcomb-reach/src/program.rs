@@ -133,6 +133,8 @@ impl Project {
             return;
         }
         let text = without_texts(text, marks);
+        // In Rust, the tests of a file stand at its end.
+        let text = if file.ends_with(".rs") { text.split("#[cfg(test)]").next().unwrap_or("").to_string() } else { text };
         let (from, code) = (self.finds.len(), read(&text));
         if code.cut {
             self.doubt(file);
@@ -409,9 +411,21 @@ impl Project {
                 }
                 continue;
             }
+            // Many things have a `server`. One for a database has a name, a login or a port beside it, or says what it is.
+            if far
+                && database.is_none()
+                && !(user.is_some() || password.is_some() || port.is_some() || g.says().is_some() || hosts_only(g) || !named)
+            {
+                continue;
+            }
             let by_port =
                 || [Kind::Postgres, Kind::MySql, Kind::SqlServer].into_iter().find(|k| port.as_deref() == Some(&k.port().to_string()));
             let kind = kind.or_else(by_port).unwrap_or(Kind::Unknown);
+            // Neither the kind nor the place is known. That is a doubt, and nothing to show.
+            if kind == Kind::Unknown && host.contains('$') {
+                self.doubt(file);
+                continue;
+            }
             let host = Some(if hidden && !far { UNREAD.to_string() } else { host });
             let stage = tool.stage.clone().or(e.stage.map(String::from));
             let (user, password) = (user.clone(), password.clone());
@@ -457,7 +471,9 @@ impl Project {
             let mut vars = Vars::new();
             let mut others: Vec<(String, String)> = vec![];
             for (name, value) in own {
-                if FOR_PEOPLE.contains(&name.to_lowercase().as_str()) || value.starts_with("sqla+") || value.starts_with("db+") {
+                // `MONGO_SCHEME = "mongodb://"` is only the word for it.
+                let is_word = value.ends_with("://");
+                if is_word || FOR_PEOPLE.contains(&name.to_lowercase().as_str()) || value.starts_with("sqla+") || value.starts_with("db+") {
                     continue;
                 }
                 // A setting takes the variable of its own name, if there is one. But it can also have nothing to do with it.
@@ -625,6 +641,10 @@ impl Project {
     }
 }
 
+/// Whether it says only a place, as `db.host = …` does later.
+fn hosts_only(g: &Group) -> bool {
+    g.own.len() == 1 && !g.has(&["server"])
+}
 fn groups_name(part: &str) -> bool {
     part.to_lowercase().split('_').any(|w| ABOUT.contains(&w))
 }
