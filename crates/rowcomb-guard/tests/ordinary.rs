@@ -2,7 +2,7 @@
 use rowcomb_guard::{Answer, Own, Verdict, judge};
 use rowcomb_reach::{
     Reach,
-    labels::Labels,
+    labels::{Label, Labels, Said},
     listening::{Listener, Listening},
     text::Vars,
 };
@@ -1048,10 +1048,97 @@ fn a_place_that_depends_on_something_is_not_guessed() {
     };
     own("process.env.DB_HOST").refuses(&["npx typeorm schema:drop"]);
     own("configService.get('DB_HOST')").refuses(&["npx typeorm schema:drop"]);
-    own("process.env.DB_HOST || 'localhost'").allows(&["npx typeorm schema:drop"]);
+    // Code can lead somewhere else while it runs, so it alone doesn't prove that this is the database on this computer.
+    let here = "process.env.DB_HOST || 'localhost'";
+    own(here).refuses(&["npx typeorm schema:drop"]);
+    // The user can say it once, as `rowcomb label orchard development` does.
+    let o = own(here);
+    let known = Reach::look(o.0.path(), &Vars::new(), Labels::default(), &[], &[], &Ports).databases.remove(0);
+    let said = Said { label: Label::Development, rows: false, copies: false, behind: None };
+    let labels = Labels([(known.identity, said)].into());
+    let look = |d: &std::path::Path| Ok(Reach::look(d, &Vars::new(), labels.clone(), &[], &[], &Ports));
+    let places = Own { settings: o.0.path().join("home/settings"), state: o.0.path().join("home/state") };
+    assert_eq!(judge("npx typeorm schema:drop", o.0.path(), &places, &Vars::new(), &look, &Ports).answer, Answer::Allow);
+    // A command that names the place says it, and so does an `.env`.
+    own(here).allows(&["psql -h localhost orchard -c 'DROP TABLE trees'", "dropdb -h localhost orchard"]);
+    let text = format!("export default {{ database: {{ type: 'postgres', host: {here}, database: 'orchard' }} }};\n");
+    let env = "DB_HOST=localhost\nDB_PORT=5432\nDB_NAME=orchard\nDB_USER=ann\n";
+    Orchard::new(&[("package.json", "{}"), ("src/config.ts", &text), (".env", env)]).allows(&["npx typeorm schema:drop"]);
     // A star in a comment begins nothing.
     let comment = "// everything under /api/* needs a login\nexport const url = 'postgres://ann@db.orchard.example:5432/orchard';\n";
     Orchard::new(&[("package.json", "{}"), ("src/config.ts", comment)]).refuses(&["npx typeorm schema:drop"]);
+}
+
+/// Rowcomb doesn't run the project's code. So where that works out the place by itself, a command can land anywhere, also in development.
+#[test]
+fn a_place_that_the_code_works_out_is_not_guessed() {
+    let mut passed: Vec<String> = vec![];
+    for (host, port, ruby_host, ruby_port) in [
+        ("host_of(region)", "5432", "<%= host_of(region) %>", "5432"),
+        ("'localhost'", "port_of(region)", "localhost", "<%= port_of(region) %>"),
+    ] {
+        let elixir = host.replace('\'', "\"");
+        let object = format!("{{ host: {host}, port: {port}, user: 'ann', database: 'orchard' }}");
+        for (files, wipe) in [
+            (
+                vec![(
+                    "config/database.yml",
+                    format!("development:\n  adapter: postgresql\n  database: orchard\n  host: {ruby_host}\n  port: {ruby_port}\n"),
+                )],
+                "rails db:drop",
+            ),
+            (
+                vec![("knexfile.js", format!("module.exports = {{ development: {{ client: 'pg', connection: {object} }} }};\n"))],
+                "npx knex migrate:rollback --all",
+            ),
+            (
+                vec![("drizzle.config.ts", format!("export default {{ dialect: 'postgresql', dbCredentials: {object} }};\n"))],
+                "npx drizzle-kit push --force",
+            ),
+            (
+                vec![
+                    ("mix.exs", String::new()),
+                    (
+                        "config/dev.exs",
+                        format!(
+                            "import Config\nconfig :orchard, Orchard.Repo,\n  hostname: {elixir},\n  port: {port},\n  database: \"orchard\"\n"
+                        ),
+                    ),
+                ],
+                "mix ecto.reset",
+            ),
+            (
+                vec![
+                    ("manage.py", String::new()),
+                    (
+                        "orchard/settings.py",
+                        format!(
+                            "DATABASES = {{'default': {{'ENGINE': 'django.db.backends.postgresql', 'NAME': 'orchard', 'HOST': {host}, 'PORT': {port}}}}}\n"
+                        ),
+                    ),
+                ],
+                "python manage.py flush --noinput",
+            ),
+            (
+                vec![
+                    ("package.json", "{}".into()),
+                    (
+                        "src/data-source.ts",
+                        format!(
+                            "export const db = new DataSource({{ type: 'postgres', host: {host}, port: {port}, username: 'ann', database: 'orchard' }});\n"
+                        ),
+                    ),
+                ],
+                "npx typeorm schema:drop",
+            ),
+        ] {
+            let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+            if Orchard::new(&files).judge(wipe, &[]).answer != Answer::Refuse {
+                passed.push(format!("{wipe} with {host} and {port}"));
+            }
+        }
+    }
+    assert!(passed.is_empty(), "these got through:\n{}", passed.join("\n"));
 }
 
 #[test]

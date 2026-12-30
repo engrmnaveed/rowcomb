@@ -25,6 +25,9 @@ fn is_name(c: char) -> bool {
 pub fn env_file(text: &str, outside: &Vars) -> Vec<Var> {
     let mut found: Vec<Var> = vec![];
     let mut rest = text.trim_start_matches('\u{feff}');
+    // Where each kind of quote stands last. Behind that, one that begins has no end, and nobody has to look for it.
+    let last = |q: char| text.rfind(q).map_or(0, |i| text.as_ptr() as usize + i);
+    let lasts = [('"', last('"')), ('\'', last('\'')), ('`', last('`'))];
     while !rest.is_empty() {
         let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
         rest = after;
@@ -39,10 +42,11 @@ pub fn env_file(text: &str, outside: &Vars) -> Vec<Var> {
             Some(q) => {
                 // A value in quotes may go on over several lines.
                 let mut whole = value[1..].to_string();
-                while !whole.contains(q) && !rest.is_empty() {
-                    let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
-                    whole = format!("{whole}\n{line}");
-                    rest = after;
+                let has_end = lasts.iter().any(|(c, at)| *c == q && *at >= rest.as_ptr() as usize);
+                if !whole.contains(q) && has_end {
+                    let end = rest.find(q).unwrap_or(0);
+                    whole = format!("{whole}\n{}", &rest[..end]);
+                    rest = rest[end..].split_once('\n').map_or("", |r| r.1);
                 }
                 whole.split(q).next().unwrap_or("").to_string()
             }
@@ -130,6 +134,17 @@ impl Node {
             })
         })
     }
+    /// Every value of this name: its own, or else those that `<<` takes over.
+    pub fn all_of(&self, name: &str) -> Vec<&Node> {
+        let own: Vec<&Node> = self.map().iter().filter(|(k, _)| k == name).map(|(_, v)| v).collect();
+        if !own.is_empty() {
+            return own;
+        }
+        let taken = self.map().iter().filter(|(k, _)| k == "<<").map(|(_, v)| v);
+        taken
+            .flat_map(|v| if let Node::List(l) = v { l.iter().flat_map(|n| n.all_of(name)).take(1).collect() } else { v.all_of(name) })
+            .collect()
+    }
     pub fn text(&self) -> Option<&str> {
         if let Node::Text(t) = self { Some(t) } else { None }
     }
@@ -138,6 +153,14 @@ impl Node {
     }
     pub fn map(&self) -> &[(String, Node)] {
         if let Node::Map(m) = self { m } else { &[] }
+    }
+    /// Everything in it, with what `<<` takes over. Later ones count more.
+    pub fn merged(&self) -> Vec<(&str, &Node)> {
+        let taken = self.map().iter().filter(|(k, _)| k == "<<").flat_map(|(_, v)| match v {
+            Node::List(l) => l.iter().rev().flat_map(Node::merged).collect(),
+            n => n.merged(),
+        });
+        taken.chain(self.map().iter().filter(|(k, _)| k != "<<").map(|(k, v)| (k.as_str(), v))).collect()
     }
     pub fn list(&self) -> &[Node] {
         if let Node::List(l) = self { l } else { &[] }
@@ -220,16 +243,11 @@ pub fn yaml(text: &str) -> Vec<Node> {
     if fine && build.size <= MOST_NODES { build.done } else { vec![] }
 }
 
-/// The first text in quotes, and what follows it.
-fn quoted(code: &str) -> Option<(&str, &str)> {
-    let start = code.find(['"', '\'', '`'])?;
-    let quote = code[start..].chars().next()?;
-    let (inside, after) = code[start + 1..].split_once(quote)?;
-    Some((inside, after))
-}
-
 /// How programs ask for a variable. What follows is its name, in quotes or not.
-pub(crate) const ASKS: [&str; 15] = [
+pub(crate) const ASKS: [&str; 21] = [
+    "_ENV[",
+    "_SERVER[",
+    "Environment.get(",
     "process.env.",
     "process.env[",
     "import.meta.env.",
@@ -238,45 +256,195 @@ pub(crate) const ASKS: [&str; 15] = [
     "os.environ[",
     "os.getenv(",
     "getenv(",
+    "get_env(",
+    "fetch_env!(",
     "env.str(",
     "env.int(",
+    "env::var(",
     "environ.get(",
     "ENV.fetch(",
     "ENV[",
     "env(",
     "config(",
 ];
+/// What only makes a number or a text of a value.
+const TURNS: [&str; 11] = [
+    "Number",
+    "parseInt",
+    "Number.parseInt",
+    "Integer.parseInt",
+    "int",
+    "str",
+    "String",
+    "Integer",
+    "intval",
+    "strval",
+    "String.to_integer",
+];
 
 /// The value of an expression in code, without running it: `process.env.DB_HOST ?? "localhost"` becomes `${DB_HOST:-localhost}`.
+///
+/// It has one only if everything in the expression is understood. `"localhost" + domain` has none, and neither has `hostOf(region) || "localhost"`:
+/// nobody may take a part of it for the whole.
 pub fn code_value(code: &str) -> Option<String> {
-    let code = code.trim();
-    // A template: `postgres://${process.env.DB_HOST}/orchard`
-    if let Some(inside) = code.strip_prefix('`').and_then(|c| c.split_once('`')).map(|c| c.0) {
-        return Some(ASKS.iter().fold(inside.to_string(), |s, a| s.replace(&format!("${{{a}"), "${")));
+    let mut code = plain_end(code);
+    // Nobody writes longer ones, and each bracket around it makes us read it again.
+    if code.len() > 5_000 {
+        return None;
     }
-    let asked = ASKS.iter().filter_map(|a| code.find(a).map(|i| (i, a.len()))).min();
-    let Some((i, long)) = asked.filter(|(i, _)| quoted(code).is_none_or(|(q, _)| q.as_ptr() as usize - code.as_ptr() as usize > *i)) else {
-        return quoted(code).map(|(q, _)| q.to_string());
-    };
+    for _ in 0..5 {
+        match turned(code) {
+            Some(inside) => code = plain_end(inside),
+            None => break,
+        }
+    }
+    match code.chars().next()? {
+        '`' => {
+            let (inside, rest) = ended(code)?;
+            // `postgres://${process.env.DB_HOST}/orchard`. What it asks for otherwise stays as it is, and leads nowhere.
+            is_nothing(rest).then(|| filled_template(inside))
+        }
+        '"' | '\'' => {
+            let (inside, rest) = ended(code)?;
+            // Ruby and Elixir put values into a text with `#{…}`.
+            (is_nothing(rest) && !inside.contains("#{")).then(|| inside.to_string())
+        }
+        _ => asked(code),
+    }
+}
+
+/// Without what says nothing about the value: `!`, `;`, `as const`.
+fn plain_end(code: &str) -> &str {
+    let code = code.trim().trim_end_matches([';', ',']).trim_end();
+    let code =
+        code.split_once(" as ").filter(|(_, t)| t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ' ')).map_or(code, |c| c.0);
+    code.strip_suffix('!').unwrap_or(code).trim_end()
+}
+/// `Number(…)`, `(int) …`, `(…)`: what stands inside, if nothing follows.
+fn turned(code: &str) -> Option<&str> {
+    if let Some(rest) = ["(int)", "(string)"].iter().find_map(|c| code.strip_prefix(c)) {
+        return Some(rest);
+    }
+    let (name, inside) = code.split_once('(')?;
+    let inside = inside.strip_suffix(')').filter(|_| name.is_empty() || TURNS.contains(&name.trim()))?;
+    // The last bracket has to be the one that ends the first.
+    let (mut deep, mut quote) = (0i32, None);
+    for c in inside.chars() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(') => deep += 1,
+            (None, ')') => deep -= 1,
+            _ => {}
+        }
+        if deep < 0 {
+            return None;
+        }
+    }
+    let base = inside.trim_end().strip_suffix("10").map(str::trim_end).and_then(|i| i.strip_suffix(','));
+    Some(base.unwrap_or(inside))
+}
+/// A text in quotes, and what follows it.
+fn ended(code: &str) -> Option<(&str, &str)> {
+    let quote = code.chars().next().filter(|c| ['"', '\'', '`'].contains(c))?;
+    let mut escaped = false;
+    let (end, _) = code[1..].char_indices().find(|(_, c)| {
+        let is_end = !escaped && *c == quote;
+        escaped = !escaped && *c == '\\';
+        is_end
+    })?;
+    Some((&code[1..=end], &code[end + 2..]))
+}
+/// Whether what follows a value changes nothing about it.
+fn is_nothing(rest: &str) -> bool {
+    let rest = rest.trim();
+    rest.is_empty() || [".freeze", ".to_string()", ".into()", ".to_owned()", ".toString()", ".trim()", ".strip"].contains(&rest)
+}
+fn filled_template(inside: &str) -> String {
+    let (mut out, mut rest) = (String::new(), inside);
+    while let Some((before, after)) = rest.split_once("${") {
+        out += before;
+        let mut deep = 1;
+        let end = after.char_indices().find(|(_, c)| {
+            deep += i32::from(*c == '{') - i32::from(*c == '}');
+            deep == 0
+        });
+        let Some((end, _)) = end else {
+            rest = "";
+            out += "${}";
+            break;
+        };
+        let own = &after[..end];
+        out += &asked(own.trim()).unwrap_or_else(|| format!("${{{own}}}"));
+        rest = &after[end + 1..];
+    }
+    out + rest
+}
+
+/// `process.env.DB_HOST`, `os.environ.get("DB_HOST", "localhost")`, `ENV.fetch("DB_HOST") { "localhost" }`
+fn asked(code: &str) -> Option<String> {
+    let (i, long) = asks_at(code)?;
     let after = &code[i + long..];
-    let (name, rest) = if after.starts_with(['"', '\'']) {
-        quoted(after)?
+    let quoted = after.trim_start().starts_with(['"', '\'', '`']);
+    let (name, rest) = if quoted { ended(after.trim_start())? } else { after.split_at(after.find(|c| !is_name(c)).unwrap_or(after.len())) };
+    if name.is_empty() || !name.chars().all(|c| is_name(c) || c == '.' || c == '-') {
+        return None;
+    }
+    // What closes the question itself, and what the rest is made of.
+    let rest = rest.trim_start().trim_start_matches([']', ')', '!']).trim_start();
+    let or = ["||", "??", "?:", "or ", ",", "{", ".unwrap_or(", ".unwrap_or_else(|_|", ".unwrap_or_else(|_| "];
+    let Some(op) = or.iter().find(|o| rest.starts_with(**o)) else {
+        return is_nothing(rest.trim_end_matches([']', ')', ' '])).then(|| format!("${{{name}}}"));
+    };
+    let mut other = rest[op.len()..].trim_start();
+    // `config("DB_HOST", default="localhost", cast=str)`
+    if let Some(d) = other.strip_prefix("default") {
+        other = d.trim_start().trim_start_matches([':', '=']).trim_start();
+    } else if other.starts_with("cast") {
+        return Some(format!("${{{name}}}"));
+    }
+    other = other.strip_prefix("String::from(").unwrap_or(other);
+    // Something else can stand in for it, such as another variable. Then nobody knows what it is when the variable isn't set.
+    let open = Some(format!("${{{name}:-${{}}}}"));
+    let (otherwise, end) = if other.starts_with(['"', '\'', '`']) {
+        match ended(other) {
+            Some((d, end)) => (d, end),
+            None => return open,
+        }
     } else {
-        let end = after.find(|c| !is_name(c)).unwrap_or(after.len());
-        after.split_at(end)
+        other.split_at(other.find(|c: char| !c.is_ascii_digit()).unwrap_or(other.len()))
     };
-    // Something else than a plain value can stand in for it, such as another variable. Then only the first one counts.
-    let more = ASKS.iter().any(|a| rest.contains(a));
-    // `ENV["DB_PORT"] || 5432`, `ENV.fetch("DB_PORT", 5432)`, `ENV.fetch("DB_PORT") { 5432 }`
-    let number = || {
-        let start = ["||", "??", ",", "{"].iter().filter_map(|m| rest.find(m).map(|i| i + m.len())).min()?;
-        let digits = rest[start..].trim_start().split(|c: char| !c.is_ascii_digit()).next()?;
-        (!digits.is_empty()).then_some(digits)
-    };
-    Some(match quoted(rest).map(|q| q.0).or_else(number) {
-        Some(otherwise) if !name.is_empty() && !more => format!("${{{name}:-{otherwise}}}"),
-        _ => format!("${{{name}}}"),
-    })
+    // What comes behind it may only close what is open.
+    let end = end.trim();
+    let end = end.split_once("cast").filter(|(b, _)| b.trim() == ",").map_or(end, |_| "");
+    let closes = |e: &str| e.chars().all(|c| [')', ']', '}', ' ', ';', ','].contains(&c));
+    let plain = closes(end) || [".into()", ".to_string()", ".to_owned()"].iter().any(|m| end.strip_prefix(m).is_some_and(closes));
+    let said = !otherwise.is_empty() || other.starts_with(['"', '\'']);
+    let is_known = plain && said && !otherwise.contains(['$', '{', '#']);
+    if is_known { Some(format!("${{{name}:-{otherwise}}}")) } else { open }
+}
+/// Where the question begins that the whole expression is, and how long it is up to the name.
+fn asks_at(code: &str) -> Option<(usize, usize)> {
+    let is_path = |f: &str| f.chars().all(|c| c.is_alphanumeric() || "_.:$&".contains(c));
+    let found = ASKS.iter().filter_map(|a| code.find(a).map(|i| (i, a.len()))).min_by_key(|(i, long)| (*i, usize::MAX - long));
+    if let Some((i, long)) = found.filter(|(i, _)| {
+        let front = &code[..*i];
+        is_path(front) && (front.is_empty() || front.ends_with(['.', ':', '$']))
+    }) {
+        return Some((i, long));
+    }
+    // `configService.get<string>("DB_HOST", "localhost")`, `getEnvOr("DB_HOST", "localhost")`. `hosts.get("EAST")` asks a list of the program's own.
+    let open = code.find('(')?;
+    let front = code[..open].split('<').next().unwrap_or("");
+    let mut parts = front.rsplit(['.', ':']);
+    let (call, of) = (parts.next()?.to_lowercase(), parts.next().unwrap_or("").to_lowercase());
+    let own = ["config", "configservice", "conf", "cfg", "env", "environ", "environment", "settings", "secrets", "configuration"];
+    let is_ask = is_path(front) && (call.contains("env") || call.starts_with("get") && own.contains(&of.as_str()));
+    let name = code[open + 1..].trim_start();
+    let is_name =
+        ended(name).is_some_and(|(n, _)| n.len() > 2 && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'));
+    (is_ask && is_name).then_some((open, 1))
 }
 
 /// What stands behind each `name:` or `name =` in code, also over several lines, as it is written there.
@@ -295,7 +463,13 @@ pub fn written_in_code<'a>(code: &'a str, name: &'a str) -> Option<&'a str> {
 }
 /// The value of the first one that can be read.
 pub fn in_code(code: &str, name: &str) -> Option<String> {
-    behind(code, name).find_map(code_value)
+    behind(code, name).take(MOST_ASKED).find_map(code_value)
+}
+const MOST_ASKED: usize = 50;
+/// The value of the first one, and `${}` if it is there and can't be read.
+pub fn said_in_code(code: &str, name: &str) -> Option<String> {
+    let code = written_in_code(code, name)?;
+    Some(code_value(code).unwrap_or_else(|| if code.bytes().all(|b| b.is_ascii_digit()) { code.into() } else { "${}".into() }))
 }
 
 /// Up to the end of this value: a comma or a line's end that isn't inside of brackets or quotes.
@@ -332,8 +506,10 @@ pub fn branches(code: &str) -> Option<(Option<bool>, &str, &str)> {
         }
         let (before, rest) = code.split_at(i);
         match ask {
-            // Not `a ?? b`, and not `a?.b`.
-            None if c == '?' && !rest.starts_with("??") && !rest.starts_with("?.") && !before.ends_with('?') => ask = Some((i, false)),
+            // Not `a ?? b`, not `a?.b`, and not PHP's `a ?: b`.
+            None if c == '?' && !rest.starts_with("??") && !rest.starts_with("?.") && !rest.starts_with("?:") && !before.ends_with('?') => {
+                ask = Some((i, false))
+            }
             None if rest.starts_with(" if ") => ask = Some((i, true)),
             Some((at, false)) if c == ':' => return Some((is_for_production(&code[..at]), code[at + 1..i].trim(), rest[1..].trim())),
             Some((at, true)) if rest.starts_with(" else ") => {
@@ -390,6 +566,16 @@ pub fn without_texts(code: &str, mark: &str) -> String {
                 continue;
             }
             None if rest.starts_with(mark) && !code[..i].ends_with(':') => rest.find('\n').unwrap_or(rest.len()),
+            // `/'/g`: what a regular expression holds begins no text.
+            None if !python
+                && c == '/'
+                && let Some(end) = crate::code::pattern(&code[..i], rest) =>
+            {
+                while all.peek().is_some_and(|(j, _)| *j < i + end) {
+                    all.next();
+                }
+                continue;
+            }
             None if let Some(end) = block_end(rest, python).filter(|e| !endless.contains(e)) => {
                 let begin = if python { 3 } else { 2 };
                 match rest[begin..].find(end) {
@@ -479,12 +665,49 @@ mod tests {
             ("ENV.fetch(\"DB_HOST\") { \"localhost\" }", "${DB_HOST:-localhost}"),
             ("'localhost'", "localhost"),
             ("`postgres://${process.env.DB_HOST}/x`", "postgres://${DB_HOST}/x"),
-            ("process.env.A ?? process.env.B ?? 'x'", "${A}"),
+            ("process.env.A ?? process.env.B ?? 'x'", "${A:-${}}"),
             ("ENV['DB_PORT'] || 5432", "${DB_PORT:-5432}"),
             ("Number(process.env.DB_PORT ?? 5432)", "${DB_PORT:-5432}"),
             ("ENV.fetch(\"DB_PORT\") { 5432 }", "${DB_PORT:-5432}"),
+            ("parseInt(process.env.DB_PORT || '5432', 10)", "${DB_PORT:-5432}"),
+            ("(int) env('DB_PORT', 3306)", "${DB_PORT:-3306}"),
+            ("config('DB_HOST', default='localhost', cast=str)", "${DB_HOST:-localhost}"),
+            ("getenv('DB_HOST') ?: 'localhost'", "${DB_HOST:-localhost}"),
+            ("os.getenv('DB_HOST', '')", "${DB_HOST:-}"),
+            ("this.configService.get<string>('DB_HOST', 'localhost')", "${DB_HOST:-localhost}"),
+            ("getEnv(\"DB_HOST\", \"localhost\")", "${DB_HOST:-localhost}"),
+            ("std::env::var(\"DB_HOST\").unwrap_or(\"localhost\".into())", "${DB_HOST:-localhost}"),
+            ("String.to_integer(System.get_env(\"DB_PORT\") || \"5432\")", "${DB_PORT:-5432}"),
+            ("'localhost' as const", "localhost"),
+            ("`postgres://${process.env.DB_HOST || 'localhost'}/x`", "postgres://${DB_HOST:-localhost}/x"),
+            // The variable is known, and what stands in for it isn't.
+            ("process.env.DB_HOST || far.host || 'localhost'", "${DB_HOST:-${}}"),
+            ("process.env.DB_HOST || hostOf('localhost')", "${DB_HOST:-${}}"),
+            ("System.get_env(\"DB_HOST\") || host_of(region) || \"localhost\"", "${DB_HOST:-${}}"),
+            ("System.get_env(\"DB_HOST\") || raise \"localhost is missing\"", "${DB_HOST:-${}}"),
         ] {
             assert_eq!(code_value(code).as_deref(), Some(want), "{code}");
+        }
+        // A part of it is never taken for the whole.
+        for code in [
+            "'localhost' + domain",
+            "'localhost' . $domain",
+            "\"localhost\" <> domain",
+            "\"db-#{region}\"",
+            "f'{region}.localhost'",
+            "hostOf('localhost')",
+            "host_of(region) or 'localhost'",
+            "hostOf(region) || 'localhost'",
+            "hosts.get('ORCHARD', 'localhost')",
+            "serverConfigs.get('ORCHARD_EAST', 'localhost')",
+            "'x.localhost'.replace('x.', far)",
+            "ENV['LOCAL_DB'] ? 'localhost' : 'db.orchard.example'",
+            "process.env.NEAR ? near : far",
+            "process.env.A + 'localhost'",
+            "getenv('A') . 'localhost'",
+            "far",
+        ] {
+            assert_eq!(code_value(code), None, "{code}");
         }
         let code = "export default { dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL!, ssl: true } }";
         assert_eq!(in_code(code, "url").as_deref(), Some("${DATABASE_URL}"));

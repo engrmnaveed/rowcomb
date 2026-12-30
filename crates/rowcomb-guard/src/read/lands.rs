@@ -6,7 +6,7 @@ use rowcomb_reach::{
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
     listening::Listening,
-    project::{Project, Tool, databases_in, kind_of, stage_of},
+    project::{Find, Project, Tool, databases_in, kind_of, stage_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -452,7 +452,12 @@ impl Hit {
                         .or_else(|| known(at, n, t.stage.as_deref()))
                         .or_else(|| known(&dir, n, t.stage.as_deref()))
                 };
-                if let Some(mut address) = t.address(&value) {
+                // Settings of the project's own, as FastAPI's have them, mostly take the usual variables.
+                let by_code = tool == "alembic" && t.url.as_deref() == Some("${}");
+                let usual = if by_code { self.usual(tool, stage, &dir, reach, known.as_ref()) } else { vec![] };
+                if !usual.is_empty() {
+                    found.extend(usual);
+                } else if let Some(mut address) = t.address(&value) {
                     if let At::File(path) = &address.at {
                         address.at = At::File(p.settle(&t.file, path));
                     }
@@ -474,6 +479,26 @@ impl Hit {
         }
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
+        // These take their place from the project's own code. If that names one elsewhere, or one that can't be read, an `.env` proves nothing.
+        let by_code = ["typeorm", "sequelize", "mikro-orm", "dotnet"].contains(&tool);
+        if by_code && !said.get() {
+            let of_code = |d: &&Database| {
+                // `ormconfig.json` is as good as code here.
+                let own = |x: &Find| x.code || x.stage.is_none() && x.file.ends_with(".json");
+                let is_it = |f: &(String, String)| p.finds.iter().any(|x| own(x) && x.file == f.0 && x.name == f.1);
+                let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
+                let here = d.address.servers().iter().any(|(h, _)| is_this_computer(h)) || matches!(d.address.at, At::Socket(_));
+                kind && !here && d.is_production() && d.found.iter().any(is_it)
+            };
+            if let Some(d) = reach.databases.iter().find(of_code) {
+                lands.push(match &d.address.at {
+                    At::Unclear(why) => Landing::Hidden(format!("{why}.")),
+                    _ => Landing::On(Box::new(d.clone())),
+                });
+            } else if let Some(why) = p.doubts.first() {
+                lands.push(Landing::Hidden(format!("{why}.")));
+            }
+        }
         if let Some(name) = open.first() {
             lands.push(Landing::Hidden(format!("The variable {name} says where it is, and it isn't set here.")));
         }

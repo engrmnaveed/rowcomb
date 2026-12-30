@@ -2,6 +2,12 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **The guard let commands through where only your project's code knows the place.** It took a database for one on this computer if the code works out the host or the port, changes it later, or takes it from elsewhere: `host: hostOf(region)`, `if (isProd) db.host = …`, `{ ...rest, database: 'orchard' }`. That goes for code, and for the settings of Rails, Django, Knex, Drizzle, Prisma, Phoenix, WordPress, Laravel, Alembic and Sequelize. An `.env` that names a local database hid it from TypeORM and its like. Now the guard says that it doesn't know where this leads, and refuses
+- **A database that only your project's code names has no label at first,** and is treated like production, also if the code says `localhost`. Code can lead somewhere else while it runs. If it is yours alone, say so once in your own terminal: `rowcomb label orchard development`. Nothing changes for databases in an `.env`, a compose file or other settings, or if the command itself names the place
+- **More databases are found by themselves,** also where the code names them: connection pools in JavaScript, Python and PHP, Sequelize, TypeORM, MikroORM, LoopBack, Keystone, Peewee, Tortoise, CodeIgniter, CakePHP, Yii, Drupal, Joomla, Magento, Moodle and other PHP applications, Mongoid, JDBC and R2DBC, Hibernate, Flyway, Liquibase, `web.config`, dbt, Airflow, Odoo, Streamlit, Rocket, Vapor, `.envrc`, `mise.toml` and Makefiles. Also servers in containers that listen on a port of their own, and SQLite files that any settings name
+
 ## 0.3.0
 
 Rowcomb is a whole database application now: ask why a question is slow, change structure with forms, bring files in, and compare two databases. DuckDB and ClickHouse are new.

@@ -1,0 +1,784 @@
+How projects usually write down where their databases are, one of each kind, all made up. A setup begins with ===, then comes what has to be
+found, and each file begins with ---.
+
+=== nest, typeorm in app.module
+wants postgresql://localhost:5432/orchard_dev
+--- src/app.module.ts
+import { TypeOrmModule } from '@nestjs/typeorm';
+@Module({ imports: [TypeOrmModule.forRoot({
+  type: 'postgres',
+  host: 'localhost',
+  port: 5432,
+  username: 'ann',
+  password: 's3cret',
+  database: 'orchard_dev',
+  autoLoadEntities: true })] })
+export class AppModule {}
+
+=== nest, typeorm in database.module
+wants postgresql://localhost:5432/orchard_dev
+--- src/database/database.module.ts
+export const x = TypeOrmModule.forRootAsync({ useFactory: (c: ConfigService) => ({ type: 'postgres', host: c.get('DB_HOST'), port: c.get<number>('DB_PORT'), database: c.get('DB_NAME') }) });
+--- .env
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=ann
+DB_NAME=orchard_dev
+
+=== typeorm data-source
+wants mysql://localhost:3306/orchard_dev
+--- src/data-source.ts
+export const AppDataSource = new DataSource({ type: 'mysql', host: 'localhost', port: 3306, username: 'ann', password: 'x', database: 'orchard_dev' })
+
+=== mikro-orm
+wants postgresql://localhost:5432/orchard_dev
+--- src/mikro-orm.config.ts
+import { PostgreSqlDriver, defineConfig } from '@mikro-orm/postgresql';
+export default defineConfig({ driver: PostgreSqlDriver, host: 'localhost', port: 5432, user: 'ann', password: 'x', dbName: 'orchard_dev' });
+
+=== sequelize config/database.js
+wants mysql://127.0.0.1:3306/orchard_dev mysql://127.0.0.1:3306/orchard_test
+--- config/database.js
+module.exports = { development: { username: 'ann', password: 'x', database: 'orchard_dev', host: '127.0.0.1', dialect: 'mysql' }, test: { username: 'ann', password: 'x', database: 'orchard_test', host: '127.0.0.1', dialect: 'mysql' } };
+
+=== sequelize in models/index
+wants postgresql://localhost:5432/orchard_dev
+--- src/models/index.js
+const sequelize = new Sequelize('orchard_dev', 'ann', 'x', { host: 'localhost', dialect: 'postgres' });
+
+=== mysql2 pool
+wants mysql://localhost:3306/orchard_dev
+--- db.js
+const mysql = require('mysql2/promise');
+module.exports = mysql.createPool({ host: 'localhost', user: 'root', password: '', database: 'orchard_dev', waitForConnections: true });
+
+=== pg pool
+wants postgresql://localhost:5432/orchard_dev
+--- src/db/index.ts
+import { Pool } from 'pg';
+export const pool = new Pool({ host: 'localhost', port: 5432, user: 'ann', password: 'x', database: 'orchard_dev' });
+
+=== pg pool with variables
+wants postgresql://localhost:5432/orchard_dev
+--- server/db.js
+const { Pool } = require('pg');
+module.exports = new Pool({ host: process.env.PGHOST || 'localhost', database: process.env.PGDATABASE || 'orchard_dev', port: process.env.PGPORT || 5432 });
+
+=== mongoose in app.js
+wants mongodb://localhost:27017/orchard_dev
+--- app.js
+const mongoose = require('mongoose');
+mongoose.connect('mongodb://localhost:27017/orchard_dev').then(() => app.listen(3000));
+
+=== mongoose in src/config/db
+wants mongodb://127.0.0.1:27017/orchard_dev
+--- src/config/db.ts
+export const connect = () => mongoose.connect(process.env.MONGO_URI ?? 'mongodb://127.0.0.1:27017/orchard_dev');
+
+=== ioredis
+wants redis://localhost:6379/0
+--- src/lib/redis.ts
+import Redis from 'ioredis';
+export const redis = new Redis({ host: 'localhost', port: 6379 });
+
+=== strapi
+wants postgresql://localhost:5432/orchard_dev
+--- config/database.ts
+export default ({ env }) => ({ connection: { client: 'postgres', connection: { host: env('DATABASE_HOST', 'localhost'), port: env.int('DATABASE_PORT', 5432), database: env('DATABASE_NAME', 'orchard_dev'), user: env('DATABASE_USERNAME', 'ann') } } });
+
+=== adonis 5
+wants postgresql://localhost:5432/orchard_dev
+--- .env
+PORT=3333
+DB_CONNECTION=pg
+PG_HOST=localhost
+PG_PORT=5432
+PG_USER=ann
+PG_PASSWORD=
+PG_DB_NAME=orchard_dev
+
+=== feathers
+wants postgresql://localhost:5432/orchard_dev
+--- config/default.json
+{"host": "localhost", "port": 3030, "postgresql": {"client": "pg", "connection": "postgres://ann:x@localhost:5432/orchard_dev"}}
+
+=== loopback
+wants mysql://localhost:3306/orchard_dev
+--- server/datasources.json
+{"db": {"name": "db", "connector": "mysql", "host": "localhost", "port": 3306, "user": "ann", "password": "x", "database": "orchard_dev"}}
+
+=== loopback 4
+wants postgresql://localhost:5432/orchard_dev
+--- src/datasources/orchard.datasource.ts
+const config = { name: 'orchard', connector: 'postgresql', url: '', host: 'localhost', port: 5432, user: 'ann', password: 'x', database: 'orchard_dev' };
+
+=== sails
+wants postgresql://localhost:5432/orchard_dev
+--- config/datastores.js
+module.exports.datastores = { default: { adapter: 'sails-postgresql', url: 'postgresql://ann:x@localhost:5432/orchard_dev' } };
+
+=== keystone
+wants postgresql://localhost:5432/orchard_dev
+--- keystone.ts
+export default config({ db: { provider: 'postgresql', url: process.env.DATABASE_URL || 'postgres://ann:x@localhost:5432/orchard_dev' }, lists });
+
+=== knex in db.js
+wants postgresql://localhost:5432/orchard_dev
+--- src/db.js
+const knex = require('knex')({ client: 'pg', connection: { host: 'localhost', port: 5432, user: 'ann', database: 'orchard_dev' } });
+
+=== cube
+wants postgresql://localhost:5432/orchard_dev
+--- .env
+CUBEJS_DB_TYPE=postgres
+CUBEJS_DB_HOST=localhost
+CUBEJS_DB_PORT=5432
+CUBEJS_DB_NAME=orchard_dev
+CUBEJS_DB_USER=ann
+CUBEJS_API_SECRET=x
+
+=== redwood
+wants postgresql://localhost:5432/orchard_dev
+--- .env.defaults
+DATABASE_URL=postgres://ann:x@localhost:5432/orchard_dev
+--- redwood.toml
+[web]
+  port = 8910
+--- api/db/schema.prisma
+datasource db {
+ provider = "postgresql"
+ url = env("DATABASE_URL")
+}
+
+=== wrangler hyperdrive
+wants postgresql://localhost:5432/orchard_dev
+--- wrangler.toml
+name = "orchard"
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "abc"
+localConnectionString = "postgres://ann:x@localhost:5432/orchard_dev"
+
+=== flask config.py
+wants postgresql://localhost:5432/orchard_dev
+--- config.py
+import os
+basedir = os.path.abspath(os.path.dirname(__file__))
+class Config:
+    SQLALCHEMY_DATABASE_URI = os.environ.get('DATABASE_URL') or 'postgresql://ann:x@localhost:5432/orchard_dev'
+
+=== flask, one file
+wants mysql://localhost:3306/orchard_dev
+--- app.py
+app = Flask(__name__)
+app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://ann:x@localhost:3306/orchard_dev'
+db = SQLAlchemy(app)
+
+=== fastapi, pydantic
+wants postgresql://localhost:5432/orchard_dev
+--- app/core/config.py
+class Settings(BaseSettings):
+    POSTGRES_SERVER: str = 'localhost'
+    POSTGRES_PORT: int = 5432
+    POSTGRES_USER: str = 'ann'
+    POSTGRES_PASSWORD: str = 'x'
+    POSTGRES_DB: str = 'orchard_dev'
+
+    @property
+    def url(self):
+        return f'postgresql+psycopg://{self.POSTGRES_USER}@{self.POSTGRES_SERVER}/{self.POSTGRES_DB}'
+
+=== tortoise
+wants postgresql://localhost:5432/orchard_dev
+--- settings.py
+TORTOISE_ORM = {'connections': {'default': 'asyncpg://ann:x@localhost:5432/orchard_dev'}, 'apps': {}}
+
+=== peewee
+wants postgresql://localhost:5432/orchard_dev
+--- db.py
+from peewee import PostgresqlDatabase
+db = PostgresqlDatabase('orchard_dev', user='ann', password='x', host='localhost', port=5432)
+
+=== psycopg2
+wants postgresql://localhost:5432/orchard_dev
+--- database.py
+import psycopg2
+conn = psycopg2.connect(host='localhost', database='orchard_dev', user='ann', password='x')
+
+=== psycopg, one text
+wants postgresql://localhost:5432/orchard_dev
+--- db.py
+import psycopg
+conn = psycopg.connect('dbname=orchard_dev user=ann host=localhost')
+
+=== mysql connector
+wants mysql://localhost:3306/orchard_dev
+--- app/db.py
+import mysql.connector
+db = mysql.connector.connect(host='localhost', user='root', password='x', database='orchard_dev')
+
+=== pymongo
+wants mongodb://localhost:27017/
+--- app/database.py
+from pymongo import MongoClient
+client = MongoClient('mongodb://localhost:27017/')
+db = client['orchard_dev']
+
+=== django with decouple
+wants postgresql://localhost:5432/orchard_dev
+--- manage.py
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'orchard.settings')
+--- orchard/settings.py
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': config('DB_NAME', default='orchard_dev'), 'USER': config('DB_USER', default='ann'), 'HOST': config('DB_HOST', default='localhost'), 'PORT': config('DB_PORT', default='5432')}}
+
+=== cookiecutter django
+wants postgresql://localhost:5432/orchard_dev
+--- manage.py
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.local')
+--- config/settings/base.py
+DATABASES = {'default': env.db('DATABASE_URL')}
+--- config/settings/local.py
+from .base import *
+--- .envs/.local/.postgres
+POSTGRES_HOST=postgres
+POSTGRES_PORT=5432
+POSTGRES_DB=orchard_dev
+POSTGRES_USER=ann
+POSTGRES_PASSWORD=x
+--- docker-compose.local.yml
+services:
+  django:
+    build: .
+    env_file: [./.envs/.local/.postgres]
+    ports: ['8000:8000']
+  postgres:
+    image: orchard_postgres
+    build: {context: ., dockerfile: ./compose/production/postgres/Dockerfile}
+    ports: ['5432:5432']
+    env_file: [./.envs/.local/.postgres]
+
+=== odoo
+wants postgresql://localhost:5432/orchard_dev
+--- odoo.conf
+[options]
+db_host = localhost
+db_port = 5432
+db_user = ann
+db_password = x
+db_name = orchard_dev
+
+=== dbt
+wants postgresql://localhost:5432/orchard_dev
+--- dbt_project.yml
+name: orchard
+profile: orchard
+--- profiles.yml
+orchard:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: localhost
+      port: 5432
+      user: ann
+      password: x
+      dbname: orchard_dev
+      schema: public
+
+=== streamlit
+wants postgresql://localhost:5432/orchard_dev
+--- .streamlit/secrets.toml
+[connections.postgresql]
+dialect = "postgresql"
+host = "localhost"
+port = "5432"
+database = "orchard_dev"
+username = "ann"
+password = "x"
+
+=== pyramid
+wants postgresql://localhost:5432/orchard_dev
+--- development.ini
+[app:main]
+use = egg:orchard
+sqlalchemy.url = postgresql://ann:x@localhost:5432/orchard_dev
+
+=== airflow
+wants postgresql://localhost:5432/orchard_dev
+--- airflow.cfg
+[database]
+sql_alchemy_conn = postgresql+psycopg2://ann:x@localhost:5432/orchard_dev
+
+=== laravel
+wants mysql://127.0.0.1:3306/orchard_dev
+--- artisan
+
+--- .env
+APP_ENV=local
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=orchard_dev
+DB_USERNAME=ann
+DB_PASSWORD=
+
+=== codeigniter 4, code
+wants mysql://localhost:3306/orchard_dev
+--- app/Config/Database.php
+class Database extends Config {
+    public array $default = [
+        'DSN' => '',
+        'hostname' => 'localhost',
+        'username' => 'ann',
+        'password' => 'x',
+        'database' => 'orchard_dev',
+        'DBDriver' => 'MySQLi',
+        'port' => 3306,
+    ];
+}
+
+=== codeigniter 4, .env
+wants mysql://localhost:3306/orchard_dev
+--- .env
+CI_ENVIRONMENT = development
+database.default.hostname = localhost
+database.default.database = orchard_dev
+database.default.username = ann
+database.default.password = x
+database.default.DBDriver = MySQLi
+database.default.port = 3306
+
+=== codeigniter 3
+wants mysql://localhost:3306/orchard_dev
+--- application/config/database.php
+$active_group = 'default';
+$db['default'] = array(
+	'dsn' => '',
+	'hostname' => 'localhost',
+	'username' => 'ann',
+	'password' => 'x',
+	'database' => 'orchard_dev',
+	'dbdriver' => 'mysqli',
+);
+
+=== cakephp
+wants mysql://localhost:3306/orchard_dev
+--- config/app_local.php
+return ['Datasources' => ['default' => ['host' => 'localhost', 'username' => 'ann', 'password' => 'x', 'database' => 'orchard_dev', 'url' => env('DATABASE_URL', null)]]];
+
+=== yii
+wants mysql://localhost:3306/orchard_dev
+--- config/db.php
+return ['class' => 'yii\db\Connection', 'dsn' => 'mysql:host=localhost;dbname=orchard_dev', 'username' => 'ann', 'password' => 'x'];
+
+=== drupal
+wants mysql://localhost:3306/orchard_dev
+--- web/sites/default/settings.php
+$databases['default']['default'] = array (
+  'database' => 'orchard_dev',
+  'username' => 'ann',
+  'password' => 'x',
+  'host' => 'localhost',
+  'port' => '3306',
+  'driver' => 'mysql',
+);
+
+=== joomla
+wants mysql://localhost:3306/orchard_dev
+--- configuration.php
+<?php
+class JConfig {
+	public $dbtype = 'mysqli';
+	public $host = 'localhost';
+	public $user = 'ann';
+	public $password = 'x';
+	public $db = 'orchard_dev';
+	public $dbprefix = 'o_';
+}
+
+=== magento
+wants mysql://localhost:3306/orchard_dev
+--- app/etc/env.php
+return ['backend' => ['frontName' => 'admin'], 'db' => ['table_prefix' => '', 'connection' => ['default' => ['host' => 'localhost', 'dbname' => 'orchard_dev', 'username' => 'ann', 'password' => 'x', 'model' => 'mysql4', 'engine' => 'innodb']]]];
+
+=== nextcloud
+wants postgresql://localhost:5432/orchard_dev
+--- config/config.php
+$CONFIG = array (
+  'dbtype' => 'pgsql',
+  'dbname' => 'orchard_dev',
+  'dbhost' => 'localhost',
+  'dbport' => '',
+  'dbuser' => 'ann',
+);
+
+=== mediawiki
+wants mysql://localhost:3306/orchard_dev
+--- LocalSettings.php
+$wgSitename = 'Orchard';
+$wgDBtype = "mysql";
+$wgDBserver = "localhost";
+$wgDBname = "orchard_dev";
+$wgDBuser = "ann";
+
+=== moodle
+wants postgresql://localhost:5432/orchard_dev
+--- config.php
+unset($CFG);
+$CFG = new stdClass();
+$CFG->dbtype = 'pgsql';
+$CFG->dbhost = 'localhost';
+$CFG->dbname = 'orchard_dev';
+$CFG->dbuser = 'ann';
+
+=== pdo
+wants mysql://localhost:3306/orchard_dev
+--- includes/db.php
+$pdo = new PDO('mysql:host=localhost;dbname=orchard_dev;charset=utf8mb4', 'ann', 'x');
+
+=== mysqli
+wants mysql://localhost:3306/orchard_dev
+--- config.php
+$conn = mysqli_connect('localhost', 'root', '', 'orchard_dev');
+
+=== bedrock
+wants mysql://localhost:3306/orchard_dev
+--- composer.json
+{"name": "roots/bedrock"}
+--- web/wp-config.php
+require_once dirname(__DIR__) . '/config/application.php';
+--- .env
+DB_NAME='orchard_dev'
+DB_USER='ann'
+DB_PASSWORD='x'
+DB_HOST='localhost'
+WP_ENV='development'
+WP_HOME='http://orchard.test'
+
+=== craft
+wants mysql://localhost:3306/orchard_dev
+--- .env
+CRAFT_ENVIRONMENT=dev
+CRAFT_DB_DRIVER=mysql
+CRAFT_DB_SERVER=localhost
+CRAFT_DB_PORT=3306
+CRAFT_DB_DATABASE=orchard_dev
+CRAFT_DB_USER=ann
+
+=== symfony 3
+wants mysql://localhost:3306/orchard_dev
+--- app/config/parameters.yml
+parameters:
+    database_host: localhost
+    database_port: 3306
+    database_name: orchard_dev
+    database_user: ann
+    database_password: x
+
+=== mongoid
+wants mongodb://localhost:27017/orchard_dev
+--- config/mongoid.yml
+development:
+  clients:
+    default:
+      database: orchard_dev
+      hosts:
+        - localhost:27017
+      options:
+
+=== sequel
+wants postgresql://localhost:5432/orchard_dev
+--- config/db.rb
+DB = Sequel.connect(ENV.fetch('DATABASE_URL', 'postgres://ann:x@localhost:5432/orchard_dev'))
+
+=== spring
+wants mysql://localhost:3306/orchard_dev
+--- src/main/resources/application.properties
+spring.datasource.url=jdbc:mysql://localhost:3306/orchard_dev
+spring.datasource.username=ann
+
+=== spring r2dbc
+wants postgresql://localhost:5432/orchard_dev
+--- src/main/resources/application.yml
+spring:
+  r2dbc:
+    url: r2dbc:postgresql://localhost:5432/orchard_dev
+    username: ann
+
+=== spring mongo and redis in parts
+wants mongodb://localhost:27017/orchard_dev redis://localhost:6379/0
+--- src/main/resources/application.yml
+spring:
+  data:
+    mongodb:
+      host: localhost
+      port: 27017
+      database: orchard_dev
+    redis:
+      host: localhost
+      port: 6379
+
+=== quarkus
+wants postgresql://localhost:5432/orchard_dev
+--- src/main/resources/application.properties
+quarkus.datasource.db-kind=postgresql
+%dev.quarkus.datasource.jdbc.url=jdbc:postgresql://localhost:5432/orchard_dev
+
+=== play
+wants postgresql://localhost:5432/orchard_dev
+--- conf/application.conf
+db {
+  default {
+    driver = org.postgresql.Driver
+    url = "jdbc:postgresql://localhost:5432/orchard_dev"
+    username = "ann"
+  }
+}
+
+=== hibernate xml
+wants mysql://localhost:3306/orchard_dev
+--- src/main/resources/hibernate.cfg.xml
+<hibernate-configuration><session-factory>
+<property name="hibernate.connection.driver_class">com.mysql.cj.jdbc.Driver</property>
+<property name="hibernate.connection.url">jdbc:mysql://localhost:3306/orchard_dev?useSSL=false&amp;serverTimezone=UTC</property>
+<property name="hibernate.connection.username">ann</property>
+</session-factory></hibernate-configuration>
+
+=== persistence xml
+wants postgresql://localhost:5432/orchard_dev
+--- src/main/resources/META-INF/persistence.xml
+<persistence><persistence-unit name="o"><properties>
+<property name="jakarta.persistence.jdbc.url" value="jdbc:postgresql://localhost:5432/orchard_dev"/>
+<property name="jakarta.persistence.jdbc.user" value="ann"/></properties></persistence-unit></persistence>
+
+=== tomcat context
+wants mysql://localhost:3306/orchard_dev
+--- src/main/webapp/META-INF/context.xml
+<Context><Resource name="jdbc/orchard" type="javax.sql.DataSource" username="ann" password="x" url="jdbc:mysql://localhost:3306/orchard_dev"/></Context>
+
+=== flyway
+wants postgresql://localhost:5432/orchard_dev
+--- flyway.conf
+flyway.url=jdbc:postgresql://localhost:5432/orchard_dev
+flyway.user=ann
+
+=== liquibase
+wants postgresql://localhost:5432/orchard_dev
+--- liquibase.properties
+changeLogFile=changelog.xml
+url=jdbc:postgresql://localhost:5432/orchard_dev
+username=ann
+
+=== jdbc in java
+wants mysql://localhost:3306/orchard_dev
+--- src/main/java/org/orchard/util/DatabaseConnection.java
+public class DatabaseConnection {
+  private static final String URL = "jdbc:mysql://localhost:3306/orchard_dev";
+  static Connection open() throws SQLException { return DriverManager.getConnection(URL, "root", ""); }
+}
+
+=== gradle
+wants postgresql://localhost:5432/orchard_dev
+--- build.gradle
+jooq { configurations { main { generationTool { jdbc {
+  driver = 'org.postgresql.Driver'
+  url = 'jdbc:postgresql://localhost:5432/orchard_dev'
+  user = 'ann'
+} } } } }
+
+=== appsettings
+wants postgresql://localhost:5432/orchard_dev
+--- appsettings.json
+{"ConnectionStrings": {"Default": "Host=localhost;Port=5432;Database=orchard_dev;Username=ann;Password=x"}}
+
+=== web.config
+wants sqlserver://localhost:1433/orchard_dev
+--- Orchard/Web.config
+<configuration><connectionStrings>
+<add name="Default" connectionString="Server=localhost;Database=orchard_dev;User Id=sa;Password=x" providerName="System.Data.SqlClient" />
+</connectionStrings></configuration>
+
+=== app.env
+wants postgresql://localhost:5432/orchard_dev
+--- app.env
+DB_DRIVER=postgres
+DB_SOURCE=postgresql://ann:x@localhost:5432/orchard_dev?sslmode=disable
+SERVER_ADDRESS=0.0.0.0:8080
+
+=== go code
+wants postgresql://localhost:5432/orchard_dev
+--- internal/database/postgres.go
+func Open() (*sql.DB, error) {
+	dsn := "host=localhost port=5432 user=ann password=x dbname=orchard_dev sslmode=disable"
+	return sql.Open("postgres", dsn)
+}
+
+=== go viper
+wants postgresql://localhost:5432/orchard_dev
+--- configs/local.yaml
+http:
+  port: 8080
+postgres:
+  host: localhost
+  port: 5432
+  user: ann
+  dbname: orchard_dev
+
+=== makefile
+wants postgresql://localhost:5432/orchard_dev
+--- Makefile
+DB_URL=postgresql://ann:x@localhost:5432/orchard_dev?sslmode=disable
+migrateup:
+	migrate -path db/migration -database "$(DB_URL)" -verbose up
+
+=== sql-migrate
+wants postgresql://localhost:5432/orchard_dev
+--- dbconfig.yml
+development:
+  dialect: postgres
+  datasource: host=localhost dbname=orchard_dev user=ann sslmode=disable
+  dir: migrations
+
+=== atlas
+wants postgresql://localhost:5432/orchard_dev
+--- atlas.hcl
+env "local" {
+  src = "file://schema.hcl"
+  url = "postgres://ann:x@localhost:5432/orchard_dev?sslmode=disable"
+  dev = "docker://postgres/17/dev"
+}
+
+=== rocket
+wants postgresql://localhost:5432/orchard_dev
+--- Rocket.toml
+[default.databases.orchard]
+url = "postgres://ann:x@localhost:5432/orchard_dev"
+
+=== zero2prod
+wants postgresql://127.0.0.1:5432/orchard_dev
+--- configuration.yaml
+application_port: 8000
+database:
+  host: "127.0.0.1"
+  port: 5432
+  username: "ann"
+  password: "x"
+  database_name: "orchard_dev"
+
+=== ecto in config.exs
+wants postgresql://localhost:5432/orchard_dev
+--- config/config.exs
+import Config
+config :orchard, Orchard.Repo,
+  username: "ann",
+  password: "x",
+  hostname: "localhost",
+  database: "orchard_dev"
+
+=== vapor
+wants postgresql://localhost:5432/orchard_dev
+--- Sources/App/configure.swift
+app.databases.use(.postgres(configuration: .init(hostname: Environment.get("DATABASE_HOST") ?? "localhost", port: 5432, username: "ann", password: "x", database: Environment.get("DATABASE_NAME") ?? "orchard_dev")), as: .psql)
+
+=== serverpod
+wants postgresql://localhost:5432/orchard_dev redis://localhost:6379/0
+--- orchard_server/config/development.yaml
+apiServer:
+  port: 8080
+database:
+  host: localhost
+  port: 5432
+  name: orchard_dev
+  user: ann
+redis:
+  enabled: false
+  host: localhost
+  port: 6379
+
+=== direnv
+wants postgresql://localhost:5432/orchard_dev
+--- .envrc
+export DATABASE_URL=postgres://ann:x@localhost:5432/orchard_dev
+export PATH=$PWD/bin:$PATH
+
+=== mise
+wants postgresql://localhost:5432/orchard_dev
+--- mise.toml
+[tools]
+node = "24"
+[env]
+DATABASE_URL = "postgres://ann:x@localhost:5432/orchard_dev"
+
+=== vscode sqltools
+wants postgresql://localhost:5432/orchard_dev
+--- .vscode/settings.json
+{"editor.tabSize": 2, "sqltools.connections": [{"previewLimit": 50, "server": "localhost", "port": 5432, "driver": "PostgreSQL", "name": "dev", "database": "orchard_dev", "username": "ann"}]}
+
+=== jetbrains
+wants postgresql://localhost:5432/orchard_dev
+--- .idea/dataSources.xml
+<project version="4"><component name="DataSourceManagerImpl"><data-source source="LOCAL" name="orchard_dev@localhost"><driver-ref>postgresql</driver-ref><jdbc-driver>org.postgresql.Driver</jdbc-driver><jdbc-url>jdbc:postgresql://localhost:5432/orchard_dev</jdbc-url></data-source></component></project>
+
+=== compose with settings that several services share
+wants postgresql://localhost:5432/orchard_dev
+--- docker-compose.yml
+x-login: &login
+  POSTGRES_USER: ann
+  POSTGRES_PASSWORD: s3cret
+  POSTGRES_DB: orchard_dev
+services:
+  db:
+    image: postgres:17
+    ports: ["5432:5432"]
+    environment:
+      <<: *login
+      TZ: UTC
+
+=== settings with the name of the project
+wants orchard-own.sqlite
+--- orchard.yaml
+server:
+  listen: "127.0.0.1:9090"
+storage:
+  sqlite_path: "./orchard-own.sqlite"
+
+=== compose with a port of its own
+wants mysql://localhost:4001/orchard_dev
+--- compose.yaml
+services:
+  app:
+    build: .
+    environment:
+      ORCHARD_DATABASE_DRIVER: mysql
+      ORCHARD_DATABASE_SERVER: "db:4001"
+      ORCHARD_DATABASE_NAME: orchard_dev
+      ORCHARD_DATABASE_USER: ann
+  db:
+    image: mariadb:11
+    command: mariadbd --port=4001 --transaction-isolation=READ-COMMITTED
+    ports: ["4001:4001"]
+    environment:
+      MARIADB_DATABASE: orchard_dev
+
+=== ecto with a name for each use
+wants postgresql://localhost:5432/orchard_test
+--- config/config.exs
+import Config
+config :orchard, Orchard.Repo,
+  hostname: "localhost",
+  database: "orchard_#{config_env()}"
+--- config/test.exs
+import Config
+config :orchard, Orchard.Repo, hostname: "localhost", database: "orchard_#{config_env()}"
+
+=== rust with its tests in the same file
+wants postgresql://localhost:5432/orchard_dev
+--- .env
+DATABASE_URL=postgres://ann@localhost:5432/orchard_dev
+--- src/config.rs
+pub fn url() -> String { std::env::var("DATABASE_URL").unwrap_or_default() }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn takes_the_last() { assert_eq!(super::pick("mysql://first/orchard,mysql://last/orchard"), "mysql://last/orchard"); }
+}

@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 19. What only a program's code says is never called local
+
+*December 30, 2026*
+
+**Decided:** a database that is named only in the project's own code is listed without a label, also if the code says `localhost`. It counts as local as soon as settings, a command or the user say so.
+
+**Why:** code can change a place while it runs, and no reader can know all the ways. We closed one after the other, and an independent review found new ones each time. A database elsewhere that is called local is the one mistake that costs data. One that is ours and has no label costs one command.
+
+**It costs:** in small projects without an `.env`, a coding agent is refused when it wants to drop a table on the user's own computer, and the page offers no checkpoints and no editing there, until the user has said once in a terminal: `rowcomb label orchard development`. That would be so in 3 of 89 public projects.
+
+**Think again if** people without an `.env` or a compose file turn out to be many, or if they start to label everything local without looking.
+
 ## 18. DuckDB is an add-on, and its own program does the work
 
 *December 30, 2026*

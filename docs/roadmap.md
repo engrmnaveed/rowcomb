@@ -156,7 +156,7 @@ All pieces above went out together on December 30, 2026, except for SQL Server. 
 | Piece | Where it stands | Proof |
 |---|---|---|
 | **Ten people outside the project** | Nobody has used it for a week yet. This was the proof of step 3, and nothing we build can stand in for it | Ten developers open it on most working days, and say what they miss |
-| **Finding databases at the first try** | 44 of 69 projects, where the plan wanted 9 of 10. What is missing can be added on the page | [The same measurement](measurements.md#finding-a-projects-databases), with projects that nobody has looked at before |
+| **Finding databases at the first try** | 55 of 88 projects, where the plan wanted 9 of 10. Widening the readers didn't raise it for new projects. What is missing can be added on the page | [The same measurement](measurements.md#finding-a-projects-databases), with projects that nobody has looked at before |
 | **8.5** SQL Server | Not begun. Its test server comes with licence terms of its own, and whether to accept them isn't decided | As above |
 | **Tables above 1 GB** | Not copied unless somebody asks. The plan wanted to say at least which rows of them changed, and Rowcomb only says that it doesn't know | A large table is changed, and the rows are named without a copy |
 | **Signed packages** for macOS and Windows | Not begun. The install command works without | Saved passwords open without a question after an update |
