@@ -139,6 +139,8 @@ pub struct Project {
     pub doubts: Vec<String>,
     /// The variables that its code names. What an `.env` says about any other one proves nothing about a program.
     pub asked: BTreeSet<String>,
+    /// The `.env` files that its code loads by their names.
+    pub loads: BTreeSet<String>,
     /// Whether it is made with WordPress, whose settings don't say which kind of database it takes, because there is only one.
     wordpress: bool,
 }
@@ -756,7 +758,7 @@ impl Project {
         let code = file.contains("prisma.config.");
         let block = if code { text.as_str() } else { text.split("datasource ").nth(1).and_then(|t| t.split_once('}')).map_or("", |t| t.0) };
         if let Some(mut url) = said_in_code(block, "url") {
-            let env_file = if code { env_file_of(&text) } else { None };
+            let env_file = if code { env_file_of(&text, file) } else { None };
             if code {
                 let own = places(&text, block, "url").swap_remove(0).1.unwrap_or(UNREAD.into());
                 let open =
@@ -779,7 +781,7 @@ impl Project {
         let text = without_texts(text, "//");
         let kind = in_code(&text, "dialect").or(in_code(&text, "driver")).and_then(|d| Kind::from_word(&d));
         // `config({ path: ".env.production" })` decides which file the address comes from.
-        let env_file = env_file_of(&text);
+        let env_file = env_file_of(&text, file);
         let hidden = env_file.as_ref().is_some_and(|f| f.contains('$'));
         let tool = Tool { tool: "drizzle", file: file.into(), env_file, kind, ..parts(&text) };
         let name = ["url", "connectionString"].into_iter().find(|n| written_in_code(&text, n).is_some());
@@ -1119,7 +1121,7 @@ impl Project {
             let quoted = [format!("'{s}':"), format!("\"{s}\":"), format!("{s}:")];
             quoted.iter().find_map(|q| text.find(q.as_str()).map(|i| (i, i + q.len())))
         };
-        let env_file = env_file_of(&text);
+        let env_file = env_file_of(&text, file);
         let mut all: Vec<(Option<&str>, &str)> = vec![];
         for stage in stages {
             let Some((_, from)) = starts(stage) else { continue };
@@ -1165,6 +1167,8 @@ impl Project {
 
     fn sequelize(&mut self, file: &str, text: &str) {
         let Ok(serde_json::Value::Object(all)) = serde_json::from_str(text) else { return };
+        // `"use_env_variable": "ORCHARD_URL"`
+        self.asked.extend(super::program::variables(text).map(String::from));
         for (stage, one) in all.iter().filter(|(_, o)| o.get("dialect").is_some()) {
             let of = |n: &str| one.get(n).map(|v| v.as_str().map_or(v.to_string(), String::from)).filter(|v| v != "null");
             let url = of("use_env_variable").map(|v| format!("${{{v}}}")).or_else(|| of("url"));
@@ -1288,23 +1292,78 @@ fn with_places(value: &str, known: &dyn Fn(&str) -> Option<String>, here: &dyn F
     if names.into_iter().any(|n| here(n).is_some()) { fill(value, known) } else { value.to_string() }
 }
 /// `config({ path: ".env.production" })` decides which file the variables come from. `${}` if it depends on something.
-pub(crate) fn env_file_of(text: &str) -> Option<String> {
+pub(crate) fn env_file_of(text: &str, file: &str) -> Option<String> {
+    env_files_of(text, file).into_iter().next()
+}
+/// Every `.env` file that code in `file` loads by its name, besides the usual one. Where it lies is said from the top of the project, with a `/`
+/// in front, or as it stands there if it begins in the folder that the program is started in. `${}` can't be read.
+pub(crate) fn env_files_of(text: &str, file: &str) -> Vec<String> {
     // `const path = require("path")` often stands above it.
-    let code = all_in_code(text, "path").take(20).find(|c| c.contains(".env") && !c.contains("process.env"));
-    let code = code.or_else(|| Some(one_value(text.split_once("loadEnvFile(")?.1)).filter(|c| c.contains(".env")))?;
-    // `path.join(__dirname, "../.env.live")`: only texts and the folder that the code lies in.
-    let mut parts: Vec<&str> = code.split(['"', '\'', '`']).collect();
-    let last = if parts.len() % 2 == 1 && parts.len() > 1 { parts.swap_remove(parts.len() - 2) } else { "" };
-    let rest = code.replace(last, "");
-    let known = ["path", "join", "resolve", "__dirname", "process", "cwd", "import", "meta", "dirname", "url"];
-    let own = |w: &str| w.is_empty() || w.bytes().all(|b| b == b'.') || known.contains(&w);
-    if code.contains('(')
-        && !last.is_empty()
-        && rest.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').flat_map(|w| w.split('.')).all(own)
-    {
-        return Some(last.trim_start_matches("./").to_string()).filter(|n| n != ".env");
+    let named = all_in_code(text, "path").take(20).filter(|c| c.contains(".env") && !c.contains("process.env"));
+    let loaded = text.split("loadEnvFile(").skip(1).take(5).map(one_value).filter(|c| c.contains(".env"));
+    let mut all: Vec<String> = vec![];
+    for code in named.chain(loaded) {
+        // `path: [".env.local", ".env"]`
+        let list = code.trim().strip_prefix('[').and_then(|c| c.trim_end().strip_suffix(']'));
+        let each: Vec<&str> = list.map_or(vec![code], |c| c.split(',').filter(|c| !c.trim().is_empty()).collect());
+        for one in each {
+            let path = env_file_at(one, file).unwrap_or(UNREAD.into());
+            if ![".env", "./.env"].contains(&path.as_str()) && !all.contains(&path) {
+                all.push(path);
+            }
+        }
     }
-    Some(code_value(code).filter(|v| !v.contains('$')).unwrap_or(UNREAD.into()))
+    all
+}
+fn env_file_at(code: &str, file: &str) -> Option<String> {
+    if !code.contains('(') {
+        return code_value(code).filter(|v| !v.contains('$'));
+    }
+    // `path.resolve(__dirname, "..", ".env.live")`, `new URL("../.env", import.meta.url)`
+    let parts: Vec<&str> = code.split(['"', '\'']).collect();
+    let known = [
+        "path",
+        "join",
+        "resolve",
+        "__dirname",
+        "process",
+        "cwd",
+        "import",
+        "meta",
+        "dirname",
+        "url",
+        "new",
+        "URL",
+        "fileURLToPath",
+        "href",
+        "pathname",
+    ];
+    let words = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).all(|w| known.contains(&w));
+    if parts.len() < 3 || parts.len().is_multiple_of(2) || code.contains(['`', '+']) || !parts.iter().step_by(2).all(|p| words(p)) {
+        return None;
+    }
+    let path = parts.iter().skip(1).step_by(2).copied().collect::<Vec<_>>().join("/");
+    let beside = ["__dirname", "import"].iter().any(|w| code.contains(w));
+    if !beside {
+        return Some(path).filter(|p| !p.starts_with('/'));
+    }
+    Some(format!("/{}", from_top(file.rsplit_once('/').map_or("", |f| f.0), &path)?))
+}
+/// `config` and `../.env` are `.env`. Nothing, if it leads out of the project.
+pub fn from_top(dir: &str, path: &str) -> Option<String> {
+    let mut all: Vec<&str> = vec![];
+    for part in dir.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => drop(all.pop()?),
+            _ => all.push(part),
+        }
+    }
+    Some(all.join("/"))
+}
+/// An address, or what .NET calls a connection string: `Host=…;Database=…`.
+pub fn address_of(text: &str) -> Option<Address> {
+    Address::read(text).or_else(|| words(text, None))
 }
 /// Whether something is filled in from elsewhere behind the address, which then counts more.
 fn is_filled_later(code: &str, names: &[&str]) -> bool {

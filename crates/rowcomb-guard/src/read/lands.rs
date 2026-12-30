@@ -6,7 +6,7 @@ use rowcomb_reach::{
     address::{Address, At, Kind, bare, is_this_computer},
     labels::Label,
     listening::{Listener, Listening},
-    project::{Find, Project, Tool, databases_in, kind_of, stage_of},
+    project::{Find, Project, Tool, address_of, databases_in, from_top, kind_of, stage_of},
     text::{Vars, env_file, fill},
 };
 use std::{
@@ -118,6 +118,7 @@ impl Hit {
                 // PostgreSQL's library takes from the shell what an address leaves out, and one variable even counts more than its host.
                 Some(address) if address.kind == Kind::Postgres && a.elsewhere.is_none() => self.completed(address, reach, here),
                 Some(address) if !matches!(address.at, At::Unclear(_)) => on(&address),
+                None if let Some(address) = address_of(&text).filter(|a| !matches!(a.at, At::Unclear(_))) => on(&address),
                 _ if text.contains('$') => vec![Landing::Hidden("The address comes from a variable that isn't set here.".into())],
                 _ => vec![Landing::Hidden("The address in it can't be read with certainty.".into())],
             };
@@ -388,7 +389,8 @@ impl Hit {
         // The command sets the address itself, and to something that can't be seen here. Then no other address counts.
         let about = |n: &str| {
             let any = |all: &[&str]| all.iter().any(|w| n.contains(w));
-            any(&["DATABASE", "DB_", "POSTGRES", "PG", "MYSQL", "MONGO", "REDIS", "DSN"]) && !any(&["PASS", "PWD", "USER", "SECRET", "KEY"])
+            any(&["DATABASE", "DB_", "POSTGRES", "PG", "MYSQL", "MONGO", "REDIS", "DSN", "FLYWAY", "LIQUIBASE", "ORM_"])
+                && !any(&["PASS", "PWD", "USER", "SECRET", "KEY"])
         };
         if let Some((n, _)) = a.set.iter().find(|(n, v)| v.starts_with('$') && about(n)) {
             return vec![Landing::Hidden(format!("{n} is set to something that can't be seen here."))];
@@ -401,12 +403,22 @@ impl Hit {
         let unread = |t: &Tool| t.tool == "alembic" && t.url.as_deref() == Some("${}");
         let of_ini = || p.tools.iter().any(|t| t.tool == "alembic") && !p.tools.iter().any(unread);
         let by_code = BY_CODE.contains(&tool) || tool == "alembic" && !of_ini();
-        let named = file.filter(|_| by_code).and_then(|f| p.code_file(&a.dir.join(f)));
-        let own_names = |n: &str| n.starts_with("TYPEORM_") || n.starts_with("MIKRO_ORM_");
-        let asks_for = |n: &str| own_names(n) || p.asked.contains(n) || named.as_ref().is_some_and(|x| x.asked.contains(n));
+        // Two of them have a file of their own that nobody has to name.
+        let usual: &[&str] = match tool {
+            "payload" => &["payload.config.ts", "src/payload.config.ts", "payload.config.js"],
+            "mikro-orm" => &["src/mikro-orm.config.ts", "mikro-orm.config.ts", "mikro-orm.config.js"],
+            _ => &[],
+        };
+        let files = file.map_or(usual.to_vec(), |f| vec![f]);
+        let named = files.iter().filter(|_| by_code).find_map(|f| p.code_file(&a.dir.join(f)));
+        // If the command names the file and that speaks of a database, no other file can vouch for a variable.
+        let alone = named.as_ref().filter(|x| !x.asked.is_empty() || !x.finds.is_empty() || !x.doubts.is_empty());
+        // Those that the tools ask for by themselves.
+        let own_names = |n: &str| ["TYPEORM_", "MIKRO_ORM_", "FLYWAY_", "LIQUIBASE_"].iter().any(|w| n.starts_with(w));
+        let asks_for = |n: &str| own_names(n) || alone.map_or(&p.asked, |x| &x.asked).contains(n);
         // Whether the command, the shell or a file that the command names has said the place, in a variable that the tool really asks.
         let (said, said_to_code) = (Cell::new(false), Cell::new(false));
-        let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN"].iter().any(|w| n.contains(w));
+        let place = |n: &str| about(n) && ["URL", "URI", "HOST", "DSN", "SERVER"].iter().any(|w| n.contains(w));
         let says = |n: &str, v: Option<String>| {
             let v = v.filter(|v| !v.is_empty());
             said.set(said.get() || v.is_some() && place(n));
@@ -473,10 +485,14 @@ impl Hit {
             for t in &tools {
                 let at = t.file.rsplit_once('/').map_or("", |(d, _)| d);
                 let own = t.env_file.as_ref().and_then(|f| {
-                    let f = f.trim_start_matches("./");
-                    let known = p.env_files.iter().find(|(path, _)| path.ends_with(f)).map(|f| f.1.clone());
+                    // With a `/` in front, it is known where it lies. Otherwise it is looked for where the program is most likely started.
+                    let places = match f.strip_prefix('/') {
+                        Some(f) => vec![f.to_string()],
+                        None => [dir.as_str(), at, ""].iter().filter_map(|d| from_top(d, f)).collect(),
+                    };
+                    let known = places.iter().find_map(|f| p.env_files.get(f)).cloned();
                     // It can lie in a folder that Rowcomb doesn't look into.
-                    let text = || [p.top.join(at).join(f), p.top.join(f)].iter().find_map(|f| a.text_of(f));
+                    let text = || places.iter().find_map(|f| a.text_of(&p.top.join(f)));
                     known.or_else(|| Some(settings(&text()?)))
                 });
                 let value = |n: &str| {
@@ -513,20 +529,23 @@ impl Hit {
         let mut seen: Vec<String> = vec![];
         let mut lands: Vec<Landing> = vec![];
         // If the code names a place elsewhere, or one that can't be read, an `.env` proves nothing.
-        if (by_code || HOMES.iter().any(|h| h.0 == tool)) && !said_to_code.get() && (tool != "alembic" || !said.get()) {
+        if by_code || HOMES.iter().any(|h| h.0 == tool) {
+            let answered = said_to_code.get();
             // A usual variable that the code asks for, and that is set here.
             let proves = |n: &&&str| asks_for(n) && ways[0](&dir, n, stage).is_some_and(|v| !v.is_empty());
             let proven = PLACES.iter().any(|n| proves(&n));
+            // Alembic's own code is `env.py`, and what stands elsewhere is only a hint.
+            let hints = tool == "alembic" && (proven || said.get());
             let own = |x: &Find| {
                 let name = x.file.rsplit('/').next().unwrap_or(&x.file);
                 let now = x.stage.as_deref().is_none_or(|s| s == "development" || stage.and_then(stage_of) == Some(s));
                 // `ormconfig.json` is as good as code here.
                 let settings = by_code && now && (name.ends_with(".json") || name.starts_with("ormconfig."));
                 let home = HOMES.iter().any(|h| h.0 == tool && h.1.contains(&name));
-                by_code && x.code && (tool != "alembic" || !proven)
-                    || settings
-                    || home
-                    || now && !proven && p.env_files.contains_key(&x.file) && asks_for(&x.name)
+                // An `.env` that the code loads by its name is a part of it.
+                let loaded = by_code && (p.loads.contains(&x.file) || alone.is_some_and(|n| n.loads.contains(&x.file)));
+                let asked = || now && !proven && p.env_files.contains_key(&x.file) && asks_for(&x.name);
+                home || settings || !hints && (by_code && x.code || loaded || asked())
             };
             let leads_away = |d: &Database| {
                 let kind = !matches!(d.address.kind, Kind::Redis) && !d.address.kind.is_file();
@@ -536,11 +555,17 @@ impl Hit {
                 kind && (!near || tunnel()) && !matches!(d.label, Some(Label::Local | Label::Development))
             };
             let is_own = |d: &&Database| d.found.iter().any(|f| p.finds.iter().any(|x| own(x) && x.file == f.0 && x.name == f.1));
-            let listed = reach.databases.iter().filter(is_own).find(|d| leads_away(d)).cloned();
-            let in_file = || named.as_ref()?.finds.iter().map(|f| reach.of(&f.address, here, false)).find(|d| leads_away(d));
-            let doubt = || p.doubts.first().filter(|_| by_code).or_else(|| named.as_ref()?.doubts.first());
+            let listed = || reach.databases.iter().filter(is_own).find(|d| leads_away(d)).cloned();
+            let in_file = || alone?.finds.iter().map(|f| reach.of(&f.address, here, false)).find(|d| leads_away(d));
+            // What the command itself says leaves no doubt, unless `env.py` chooses between several places.
+            let doubt = || match tool {
+                "alembic" => p.doubts.iter().find(|d| d.contains("env.py says")),
+                _ if !by_code || said.get() => None,
+                _ => alone.map_or(&p.doubts, |x| &x.doubts).first(),
+            };
+            // Nobody has read that the code asks for what the `.env` says.
             let open = || by_code && !said.get() && !found.is_empty() && !p.tools.iter().any(|t| t.tool == tool && !unread(t));
-            if let Some(d) = listed.or_else(in_file) {
+            if let Some(d) = Some(()).filter(|_| !answered).and_then(|_| listed().or_else(in_file)) {
                 lands.push(match &d.address.at {
                     At::Unclear(why) => Landing::Hidden(format!("{why}.")),
                     _ => Landing::On(Box::new(d)),
@@ -549,6 +574,13 @@ impl Hit {
                 lands.push(Landing::Hidden(format!("{why}.")));
             } else if open() && !proven {
                 lands.push(Landing::Unknown("Its own code says where that is, and doesn't name the variables that are set here.".into()));
+            }
+        }
+        // `MIKRO_ORM_HOST=… npx mikro-orm`, `ConnectionStrings__Default=… dotnet ef`: these tools take them as they are.
+        for (n, v) in a.set.iter().filter(|(n, _)| by_code && own_names(n) || tool == "dotnet" && n.starts_with("ConnectionStrings__")) {
+            let place = || n.ends_with("HOST").then(|| Address::from_parts(Kind::Unknown, v, None, "", None, None));
+            if let Some(address) = address_of(v).or_else(place) {
+                lands.push(Landing::On(Box::new(reach.of(&address, here, false))));
             }
         }
         if let Some(name) = open.first() {

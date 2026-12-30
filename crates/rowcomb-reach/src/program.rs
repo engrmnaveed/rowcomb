@@ -6,7 +6,7 @@
 use crate::{
     address::{Address, At, Kind, is_this_computer},
     code::{Code, Entry, REST, SOMETIMES, UNREAD, read},
-    project::{Find, Project, Tool, databases_in, env_file_of, stage_of, words as semicolons},
+    project::{Find, Project, Tool, databases_in, env_files_of, stage_of, words as semicolons},
     settings::{ABOUT, HOSTS, SAY_KIND, SCHEMES, is_for_people, plain, upper, without_scheme},
     text::{ASKS, Vars, code_value, fill, without_texts},
 };
@@ -131,7 +131,8 @@ impl Project {
         let new = |p: &Self, text: &str| variables(text).filter(|v| !p.asked.contains(*v)).map(String::from).collect::<Vec<_>>();
         let asks = !new(self, text).is_empty();
         // Most code isn't about databases, and then nothing in it has to be taken apart.
-        if !asks && !speaks_of_databases(text) {
+        let speaks = speaks_of_databases(text);
+        if !asks && !speaks {
             return;
         }
         let text = without_texts(text, marks);
@@ -139,8 +140,16 @@ impl Project {
             let found = new(self, &text);
             self.asked.extend(found);
         }
-        if !speaks_of_databases(&text) {
+        if !speaks {
             return;
+        }
+        for path in env_files_of(&text, file) {
+            // Nobody knows where the program is started, or whether it runs from a folder such as `dist`. Then it can be any file of that name.
+            let same_name = |f: &&String| f.rsplit('/').next() == path.rsplit('/').next();
+            let exact = path.strip_prefix('/').filter(|p| self.env_files.contains_key(*p));
+            let found: Vec<String> =
+                exact.map_or_else(|| self.env_files.keys().filter(same_name).cloned().collect(), |p| vec![p.to_string()]);
+            self.loads.extend(found);
         }
         let text = if file.ends_with(".rs") { without_tests(&text) } else { text };
         let (from, code) = (self.finds.len(), read(&text));
@@ -282,8 +291,7 @@ impl Project {
         // What takes an object and changes it, or decides a value only when somebody asks for it.
         let changes = ["Object.assign(", ".setOptions(", "get host(", "get port("].iter().any(|w| text.contains(w));
         let same_root = |g: &Group| g.path.len() == 1 && roots.contains(g.path[0]) && g.has(&HOSTS);
-        // `config({ path: ".env.live" })`
-        let other_file = env_file_of(text).is_some_and(|f| ![".env", "./.env", ".env.local"].contains(&f.as_str()));
+        let other_file = env_files_of(text, file).iter().any(|f| f == UNREAD);
         let later = |g: &&Group| same_root(g) || about.contains(&g.path[..]) && !g.path.is_empty() && g.path != ["default"] || is_server(g);
         groups.all.iter().filter(later).any(place) || (changes || other_file) && !about.is_empty()
     }
@@ -528,27 +536,31 @@ impl Project {
             let Some(name) = g.path.get(at + 1).filter(|n| connection.as_ref().map_or(usual.contains(n), |c| c == *n)) else { continue };
             // Its place can be asked from other variables than the usual ones, or stand there as it is.
             let first = |n: &str| g.own.get(n).and_then(|e| e.first()).map(|e| e.value.clone()).filter(|v| !v.is_empty());
-            // `env('DB_HOST_READ', env('DB_HOST'))` is as good as `DB_HOST`, while nobody has set the first one.
-            let behind = |n: &str| {
-                let (asked, default) = g.own.get(n)?.first()?.raw.split_once(',')?;
-                let name = asked.trim().strip_prefix("env(")?.trim_matches(['"', '\'', ' ']);
-                let unset = !self.outside.contains_key(name) && !self.env_files.values().any(|v| v.contains_key(name));
-                code_value(default.trim().strip_suffix(')')?).filter(|_| unset)
+            // `env('DB_HOST_READ', env('DB_HOST', '127.0.0.1'))`: one stands in for the other.
+            fn nested(raw: &str) -> Option<String> {
+                let (asked, default) = raw.trim().strip_prefix("env(")?.strip_suffix(')')?.split_once(',')?;
+                let name = asked.trim().trim_matches(['"', '\'']);
+                let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let default = nested(default).or_else(|| code_value(default.trim()))?;
+                is_name.then(|| format!("${{{name}:-{default}}}"))
+            }
+            let first = |n: &str| {
+                let own = || nested(&g.own.get(n)?.first()?.raw).filter(|v| v.matches("${").count() > 1);
+                own().or_else(|| first(n))
             };
-            let is_usual = |n: &str, v: &Option<String>, names: &[&str]| {
+            let is_usual = |v: &Option<String>, names: &[&str]| {
                 let asks = |v: &str| v.strip_prefix("${").is_some_and(|v| names.contains(&v.split([':', '}']).next().unwrap_or(v)));
-                v.as_deref().is_none_or(|v| asks(v) || behind(n).is_some_and(|d| asks(&d)))
+                v.as_deref().is_none_or(|v| asks(v) && v.matches("${").count() == 1)
             };
             let (url, port, socket) = (first("url"), first("port"), first("unixsocket"));
             let host = socket.filter(|s| s.starts_with('/')).or_else(|| first("host"));
             let plain = |p: &Option<String>| p.as_ref().is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
-            let usual_host = is_usual("host", &host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
-            if !(usual_host
-                && is_usual("url", &url, &["DATABASE_URL", "DB_URL"])
-                && (is_usual("port", &port, &["DB_PORT"]) || plain(&port)))
-            {
+            let usual_host = is_usual(&host, &["DB_HOST"]) || host.as_deref().is_some_and(is_this_computer);
+            if !(usual_host && is_usual(&url, &["DATABASE_URL", "DB_URL"]) && (is_usual(&port, &["DB_PORT"]) || plain(&port))) {
                 let kind = g.says().or_else(|| Kind::from_word(name)).or(Some(Kind::MySql));
                 let database = first("database").filter(|d| d != UNREAD);
+                // Without `DATABASE_URL`, Laravel takes the parts.
+                let url = url.map(|u| if u.contains(":-") || u == UNREAD { u } else { u.replace('}', ":-}") });
                 self.tools.push(Tool { tool: "laravel", file: file.into(), kind, url, host, port, database, ..Tool::default() });
                 continue;
             }
@@ -636,12 +648,18 @@ impl Project {
         // One that only sets variables is as good as an `.env`. What else it does, such as `source_env far`, can change all of them.
         let plain = |l: &str| {
             let is_name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            let is_set = l.trim_start_matches("export ").split_once('=').is_some_and(|(n, _)| is_name(n));
-            let known = ["PATH_add ", "watch_file ", "layout python", "layout node", "layout ruby", "layout go"];
-            // Another command can stand behind it, or inside of the value.
-            let alone =
-                !l.contains([';', '|', '`']) && !l.contains("$(") && !l.contains("&&") && !l.ends_with(['\\', '&']) && !l.contains("& ");
-            l.is_empty() || l.starts_with('#') || alone && (is_set || known.iter().any(|h| l.starts_with(h)))
+            // One single word or text. Everything else can be another command, or another variable.
+            let is_value = |v: &str| {
+                let inside = ["\"", "'"].iter().find_map(|q| v.strip_prefix(q)?.strip_suffix(q).filter(|i| !i.contains(q)));
+                match inside {
+                    Some(i) => !i.contains(['`', '\\']) && !i.contains("$("),
+                    None => !v.contains(|c: char| c.is_whitespace() || "\"'`;|&<>()\\".contains(c)),
+                }
+            };
+            let is_set = l.strip_prefix("export ").unwrap_or(l).split_once('=').is_some_and(|(n, v)| is_name(n) && is_value(v));
+            let known = ["layout python", "layout node", "layout ruby", "layout go"];
+            let adds = ["PATH_add ", "watch_file "].iter().any(|w| l.strip_prefix(w).is_some_and(is_value));
+            l.is_empty() || l.starts_with('#') || is_set || adds || known.contains(&l)
         };
         if own == ".envrc" && all.len() == vars.len() && text.lines().all(|l| plain(l.trim())) {
             self.env_files.insert(file.into(), vars.clone());
@@ -690,7 +708,7 @@ pub(crate) fn variables(text: &str) -> impl Iterator<Item = &str> {
 
 /// Code in Rust without its modules of tests. Everything else stays, also what stands behind them.
 fn without_tests(text: &str) -> String {
-    let (mut out, mut rest) = (String::new(), text);
+    let (mut out, mut rest, mut whole) = (String::new(), text, true);
     while let Some(at) = rest.find("#[cfg(test)]") {
         let (before, behind) = rest.split_at(at);
         out += before;
@@ -699,11 +717,12 @@ fn without_tests(text: &str) -> String {
         let line = before.rsplit('\n').next().unwrap_or("");
         let head = rest.trim_start().split(['{', ';']).next().unwrap_or("");
         let is_module = head.split_whitespace().any(|w| w == "mod") && rest.trim_start()[head.len()..].starts_with('{');
-        if line.trim().is_empty()
-            && is_module
-            && let Some((_, after)) = rest.split_once(&format!("\n{line}}}"))
-        {
-            rest = after;
+        // If one has no end, the file is half written, and nothing is left out any more.
+        if whole && line.trim().is_empty() && is_module {
+            match rest.split_once(&format!("\n{line}}}")) {
+                Some((_, after)) => rest = after,
+                None => whole = false,
+            }
         }
     }
     out + rest
@@ -766,21 +785,26 @@ mod tests {
     }
 
     #[test]
-    fn the_file_that_dotenv_loads() {
+    fn the_files_that_dotenv_loads() {
         let join = |inside: &str| format!("const path = require('path');\nrequire('dotenv').config({{ path: path.join({inside}) }});");
-        let cases = [
-            (join("__dirname, '.env.live'"), Some(".env.live")),
-            (join("__dirname, '../.env'"), Some("../.env")),
-            (join("__dirname, './.env'"), None),
-            (join("__dirname, 'far', '.env'"), Some(UNREAD)),
-            (join("folder, '.env.live'"), Some(UNREAD)),
-            ("config({ path: '.env.local' })".into(), Some(".env.local")),
-            ("config({ path: placeOf('.env') })".into(), Some(UNREAD)),
-            ("process.loadEnvFile('.env.live')".into(), Some(".env.live")),
-            ("const path = require('path');".into(), None),
+        let cases: Vec<(String, &[&str])> = vec![
+            (join("__dirname, '.env.live'"), &["/app/config/.env.live"]),
+            (join("__dirname, '.env'"), &["/app/config/.env"]),
+            (join("__dirname, '../.env'"), &["/app/.env"]),
+            (join("__dirname, '..', '..', '.env'"), &["/.env"]),
+            (join("__dirname, '../../../.env'"), &[UNREAD]),
+            (join("import.meta.dirname, '.env'"), &["/app/config/.env"]),
+            (join("process.cwd(), '.env.local'"), &[".env.local"]),
+            (join("process.cwd(), '.env'"), &[]),
+            (join("folder, '.env'"), &[UNREAD]),
+            ("config({ path: '.env.local' }); config({ path: '.env.live', override: true })".into(), &[".env.local", ".env.live"]),
+            ("config({ path: ['.env.local', '.env'] })".into(), &[".env.local"]),
+            ("config({ path: placeOf('.env') })".into(), &[UNREAD]),
+            ("process.loadEnvFile('.env.live')".into(), &[".env.live"]),
+            ("const path = require('path');".into(), &[]),
         ];
         for (code, want) in cases {
-            assert_eq!(env_file_of(&code).as_deref(), want, "{code}");
+            assert_eq!(env_files_of(&code, "app/config/data-source.ts"), want, "{code}");
         }
     }
 }

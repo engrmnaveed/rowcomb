@@ -197,7 +197,8 @@ pub(crate) fn shape(file: &str) -> Option<Shape> {
         "devcontainer",
     ];
     if shape == Shape::Xml {
-        let about = ["persistence", "hibernate", "context", "datasource", "-ds", "beans", "web", "app", "database", "jdbc", "mybatis"];
+        let about =
+            ["pom", "persistence", "hibernate", "context", "datasource", "-ds", "beans", "web", "app", "database", "jdbc", "mybatis"];
         return about.iter().any(|w| first.contains(w)).then_some(shape);
     }
     if shape != Shape::Code {
