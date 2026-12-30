@@ -89,3 +89,42 @@ fn ask_all(more: &dyn Fn(&str) -> Option<&'static str>) {
     assert!(asked > 80, "{asked}");
     assert!(wrong.is_empty(), "{} of {asked}:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Somebody writes a file while an agent works. Wherever it ends at that moment, there is an answer.
+#[test]
+fn a_file_that_ends_anywhere_gets_an_answer() {
+    let all = include_str!("doubts.txt").replace("\r\n", "\n");
+    let step: usize = std::env::var("ROWCOMB_CUT").ok().and_then(|s| s.parse().ok()).unwrap_or(97);
+    let cases: Vec<&str> = all.split("\n=== ").skip(1).collect();
+    std::thread::scope(|s| {
+        for part in cases.chunks(cases.len().div_ceil(4)) {
+            s.spawn(move || part.iter().for_each(|case| cut_off(case, step)));
+        }
+    });
+}
+
+fn cut_off(case: &str, step: usize) {
+    let (dir, shell) = (tempfile::tempdir().unwrap(), Vars::default());
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let files: Vec<(&str, &str)> = case.split("\n--- ").skip(1).map(|p| p.split_once('\n').unwrap_or((p, ""))).collect();
+    let write = |file: &str, text: &str| {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    files.iter().for_each(|(file, text)| write(file, text));
+    let command = case.lines().find_map(|l| l.strip_prefix("refuses ").or(l.strip_prefix("allows "))).unwrap_or("dropdb orchard");
+    let own = Own { settings: dir.path().join("home/.config/rowcomb"), state: dir.path().join("home/.local/state/rowcomb") };
+    let ports = Ports(vec![]);
+    let look = |d: &std::path::Path| Ok(Reach::look(d, &shell, Labels::default(), &[], &[], &ports));
+    for (file, text) in &files {
+        // Each place where a word or a bracket begins is a different end, and the letter behind it takes two bytes.
+        for (i, _) in text.char_indices().skip(1).step_by(step) {
+            for end in ["", "\u{f6}"] {
+                write(file, &format!("{}{end}", &text[..i]));
+                judge(command, dir.path(), &own, &shell, &look, &ports);
+            }
+        }
+        write(file, text);
+    }
+}
