@@ -48,24 +48,10 @@ if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" = linux ]; then
     (cd page && npx playwright-core install chromium-headless-shell >/dev/null && node test/whole.mjs)
     (cd page && node test/languages.mjs)
     (cd page && node test/shapes.mjs)
-    # These have no limits of time to keep, so they can run beside each other.
-    (cd page && {
-      node test/mouse.mjs & mouse=$!
-      node test/hands.mjs & hands=$!
-      node test/asking.mjs & asking=$!
-      node test/changing.mjs & changing=$!
-      node test/several.mjs & several=$!
-      node test/documents.mjs & documents=$!
-      node test/menus.mjs & menus=$!
-      node test/adding.mjs & adding=$!
-      node test/bring.mjs & bring=$!
-      node test/forms.mjs & forms=$!
-      node test/compare.mjs & compare=$!
-      node test/addon.mjs & addon=$!
-      failed=0
-      for test in $mouse $hands $asking $changing $several $documents $menus $adding $bring $forms $compare $addon; do wait "$test" || failed=1; done
-      exit $failed
-    })
+    # These have no limits of time to keep, so they can run beside each other. Each starts a browser, and more of them than processors only wait
+    # for each other. `xargs` runs all of them, and fails if one does.
+    (cd page && printf '%s\n' mouse hands asking changing several documents menus adding bring forms compare addon |
+      xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} node test/{}.mjs)
   fi
 elif [ -n "${NEEDS_DOCKER:-}" ]; then
   echo "Docker isn't running, and here it has to" >&2

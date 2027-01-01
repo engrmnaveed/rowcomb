@@ -124,6 +124,7 @@ Agents write while you look. So these hold, and [a test](../page/test/hands.mjs)
 - In the comparison, a menu is about the row as it was when you opened it. If somebody changes that row meanwhile, it isn't rolled back, and the page says why
 - While the page is still comparing, it says so, and never that nothing has changed
 - When a server was stopped and comes back, the page notices both by itself. One on another computer is only asked again if it has answered before
+- If a single question fails, the rows are marked as old, and the page asks again by itself: after a second, then less and less often. Production is never asked without the user
 - A selection keeps exactly its rows, or it is dropped. A row that came in between is never chosen
 - A saved file is one view of the table, even if you sort or filter meanwhile
 

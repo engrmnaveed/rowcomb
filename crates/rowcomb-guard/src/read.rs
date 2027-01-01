@@ -20,7 +20,7 @@ use rowcomb_reach::{
     text::{Vars, env_file, fill},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -1606,6 +1606,8 @@ impl Walk<'_> {
         // Copying out of them only reads.
         let words = &c.words[1.min(c.words.len())..];
         let words = if program == "cp" { &words[words.len().saturating_sub(1)..] } else { words };
+        // The same word leads to the same place, and a disk can be slow.
+        let words: BTreeSet<&String> = words.iter().collect();
         if written || !looks && words.iter().any(|w| near(w) || names(w)) {
             self.found.own =
                 Some("this command works on a folder where Rowcomb keeps what the user has said, its checkpoints or its add-ons.".into());
