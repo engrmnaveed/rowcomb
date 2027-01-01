@@ -2,6 +2,10 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
+## Next
+
+- **Rows no longer stay marked as old for no reason.** If the page's own question failed once, for example while the database was busy, it said "These rows are from before" until the next change, although all was well again. Now it asks again by itself, and never on production
+
 ## 0.3.1
 
 **Please update if you rely on the guard.** 0.3.0 can let a command through that destroys a database on another computer.

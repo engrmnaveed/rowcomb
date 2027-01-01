@@ -246,7 +246,15 @@ fn tail(text: &str, long: usize) -> &str {
 }
 /// The last line of what stands in front of something. What came before it was something else.
 fn last_line(head: &str) -> &str {
-    head.rsplit(['\n', ';']).find(|l| !l.trim().is_empty()).unwrap_or("").trim()
+    let mut rest = head;
+    loop {
+        let from = rest.rfind('\n').max(rest.rfind(';')).map_or(0, |i| i + 1);
+        let line = rest[from..].trim();
+        if !line.is_empty() || from == 0 {
+            return line;
+        }
+        rest = &rest[..from - 1];
+    }
 }
 /// Whether a bracket belongs to the name in front of it.
 fn goes_on(head: &str) -> bool {
@@ -502,6 +510,10 @@ const OF_THE_LANGUAGE: [&str; 41] = [
 /// itself, such as `export const`, aren't among them, and a call is one as well, because it often says what it is about.
 fn names_in(head: &str) -> Vec<String> {
     let head = last_line(head);
+    // Most brackets have only signs in front of them.
+    if !head.contains(|c: char| c.is_alphanumeric() || ['_', '"', '\'', '`'].contains(&c)) {
+        return vec![];
+    }
     let mut all: Vec<String> = vec![];
     let (mut word, mut quote) = (String::new(), None);
     // In quotes, every word is a name.
