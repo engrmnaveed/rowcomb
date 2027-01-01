@@ -552,6 +552,22 @@ export function catchUp() {
   const t = tab();
   if (t.kind === "table" && t.grid.stale && !t.grid.busy && !inHand(t)) void reload(t);
 }
+/** One question can fail although the database has never been away. The server only tells of changes, so nobody would say that it works again, and
+ *  the rows would count as old for ever. So the page looks again by itself, less and less often. */
+const failed = new Map<TableTab, { times: number; timer: number }>();
+function askAgain(t: TableTab) {
+  const had = failed.get(t), times = (had?.times ?? 0) + 1;
+  clearTimeout(had?.timer);
+  failed.delete(t);
+  // Nobody asks production without the user. And if a newer question is on its way, that one has the answer.
+  if (!t.grid.why || !t.grid.rows.length || !state.tabs.includes(t) || db(t.db)?.treated_as_production) return;
+  const timer = window.setTimeout(() => {
+    if (!state.tabs.includes(t) || !t.grid.why) failed.delete(t);
+    else if (tab() === t) void reload(t);
+    else { failed.delete(t); t.grid.stale = true; }
+  }, Math.min(60_000, 500 * 2 ** times));
+  failed.set(t, { times, timer });
+}
 export async function reload(t: TableTab) {
   const g = t.grid;
   if (g.busy || inHand(t)) { g.stale = true; return; }
@@ -563,7 +579,8 @@ export async function reload(t: TableTab) {
   if (g.sort && g.skipped + from === 0) after.length = 0;
   const had = g.rows.length;
   const r = await get(t, { after, limit: Math.min(1000, Math.max(PAGE, had - from)) });
-  if (!r) return;
+  if (!r) return askAgain(t);
+  failed.delete(t);
   // Somebody began to type while the rows were on their way.
   if (inHand(t)) { g.stale = true; return; }
   // The user may have moved the cursor meanwhile, so only now it is time to look where it is.

@@ -82,8 +82,19 @@ try {
   await until("the rows are fresh again", async () => { const [faded, why, rows] = await old(); return !faded && !why && rows; });
   console.log("  rows of a database that is gone are marked");
 
+  // One question of the page fails, and the database itself has never been away. Nobody tells the page that it is back, so it has to look.
+  let failed = 0;
+  await page.route("**/api/rows", (r) => (failed++ ? r.continue() : r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ why: "It was busy for a moment" }) })));
+  sql("insert into trees (id, kind) values (3, 'Third')");
+  await until("the page says that this failed", async () => (await old())[1].includes("busy for a moment"));
+  await until("it has looked again by itself", async () => { const [faded, why, rows] = await old(); return !faded && !why && rows && (await text()).includes("Third"); });
+  await page.unroute("**/api/rows");
+  sql("delete from trees where id = 3");
+  await until("as before", async () => !(await text()).includes("Third"));
+  console.log("  a question that failed once is asked again");
+
   // The browser says late that it won't let the page copy. The page has another way, but by then the user types somewhere else.
-  await page.evaluate(() => { window.asked = 0; navigator.clipboard.writeText = () => { window.asked++; return new Promise((_, no) => setTimeout(() => no(new Error("Not allowed")), 500)); }; });
+  await page.evaluate(() => { window.asked = 0; navigator.clipboard.writeText = () => { window.asked++; return new Promise((_, no) => { window.refuse = () => no(new Error("Not allowed")); }); }; });
   await cell(2, 1).click({ button: "right" });
   await page.locator(".menu .what", { hasText: /^Copy/ }).first().click();
   await until("the page to ask for the clipboard", () => page.evaluate(() => window.asked === 1));
@@ -91,7 +102,8 @@ try {
   await where.click();
   await page.keyboard.type("id 20");
   await press("ArrowLeft", "ArrowLeft");
-  assert.ok(!(await text()).includes("copied"), "the browser's answer came too early for this test");
+  assert.ok(!(await text()).includes("copied"), "nothing is said before the browser has answered");
+  await page.evaluate(() => window.refuse());
   await until("the other way", async () => /copied|doesn't let the page copy/.test(await text()));
   await page.keyboard.type("> ");
   assert.equal(await where.inputValue(), "id > 20", "the letters went somewhere else");
