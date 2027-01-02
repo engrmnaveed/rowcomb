@@ -144,6 +144,26 @@ fn nothing_in_the_core_knows_an_agent() {
     }
 }
 
+/// A package on crates.io has only its own folder. So the core carries a copy of what the plugins know, and nobody may change only one.
+#[test]
+fn what_is_known_about_agents_comes_from_the_plugins() {
+    let read = |p: &str| fs::read_to_string(top().join(p)).unwrap().replace("\r\n", "\n");
+    let same = read("plugins/agents.json") == read("crates/rowcomb-app/agents.json");
+    assert!(same, "change plugins/agents.json, then: cp plugins/agents.json crates/rowcomb-app/agents.json");
+}
+
+/// Otherwise it builds here, and for nobody who gets it from crates.io. A version there can never be replaced.
+#[test]
+fn no_part_reads_a_file_outside_of_its_own_folder() {
+    let reads = |line: &str| line.contains("include") && line.contains("!(") && line.contains("../../");
+    assert!(reads(r#"include_str!("../../../plugins/agents.json")"#), "this check must recognise such a line");
+    for (file, text) in sources() {
+        // One step leads out of `src`, and a second one out of the crate. What is for tests only isn't in any package.
+        let bad = text.lines().find(|l| reads(l));
+        assert!(bad.is_none(), "{file} can't be packaged: {}", bad.unwrap_or_default().trim());
+    }
+}
+
 #[test]
 fn no_part_starts_another_program_unless_it_is_listed() {
     let starts = |text: &str| text.contains("process::Command") || text.contains("Command::new") || text.contains("CommandExt");

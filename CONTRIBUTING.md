@@ -51,6 +51,16 @@ They run in Docker containers and nowhere else. Each is named `rowcomb-test-…`
 
 Short, plain English, with British spelling: licence, colour, labelled. Say what something does, not how good it is. Commit messages say what changes for the person using Rowcomb: "Show which file a database was found in", not "Refactor reach module".
 
+## A release
+
+After the owner's yes:
+
+1. **Set the version** in `Cargo.toml`, in every `rowcomb-…` dependency and in both plugins, and give the part "Next" of `CHANGELOG.md` its number. That is a pull request like any other
+2. **Push a tag** such as `v0.3.2`. GitHub builds the packages, installs them on fresh machines and makes a draft
+3. **Try the draft, then publish it.** That also starts [Crates](.github/workflows/crates.yml), which puts the seven crates on crates.io. If it stops halfway, run it again for the same tag
+
+Crates needs a token from crates.io that may publish new crates and new versions of `rowcomb*`. It is the secret `CARGO_REGISTRY_TOKEN` in the environment `release` of the repository, which only tags like `v*` may use. Nobody puts it into a file, a chat or a pull request.
+
 ## What needs the owner's yes
 
 Everything else is the maintainer's to decide. These are not:

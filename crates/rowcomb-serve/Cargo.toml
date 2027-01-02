@@ -1,12 +1,13 @@
 [package]
 name = "rowcomb-serve"
 description = "Serves Rowcomb's page to this computer, and to nobody else"
+# They need the whole repository, which a package on its own doesn't have.
+exclude = ["tests"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish.workspace = true
 
 [lints]
 workspace = true
@@ -15,8 +16,8 @@ workspace = true
 base64 = "0.23.1"
 getrandom = "0.4.4"
 httparse = "1.10.1"
-rowcomb-memory = { version = "0.3.1", path = "../rowcomb-memory" }
-rowcomb-app = { version = "0.3.1", path = "../rowcomb-app" }
+rowcomb-memory = { version = "=0.3.1", path = "../rowcomb-memory" }
+rowcomb-app = { version = "=0.3.1", path = "../rowcomb-app" }
 serde_json = "1.0.157"
 
 [dev-dependencies]

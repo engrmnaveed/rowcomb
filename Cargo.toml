@@ -8,8 +8,6 @@ edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/engrmnaveed/rowcomb"
 rust-version = "1.100"
-# Nothing goes to crates.io before the first release, and that needs the owner's yes.
-publish = false
 
 [workspace.lints.rust]
 unsafe_code = "deny"

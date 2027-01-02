@@ -2,6 +2,7 @@
 //!
 //! Rowcomb never writes into their settings. It runs their own command for plugins, only after a yes, and never inside a project, because
 //! a project can have settings for them too. What there is to know about each agent stands in `plugins/agents.json`, and not here.
+//! `agents.json` in this crate is a copy of it, because a package can't reach outside of its own folder.
 use crate::{App, Places, Result};
 use rowcomb_reach::text::Vars;
 use serde::Deserialize;
@@ -230,7 +231,7 @@ impl Computer {
 }
 
 fn known() -> Vec<Agent> {
-    serde_json::from_str(include_str!("../../../plugins/agents.json")).expect("a test reads this file")
+    serde_json::from_str(include_str!("../agents.json")).expect("a test reads this file")
 }
 /// The agent that somebody means, or why there is none.
 pub fn named(name: &str) -> Result<String> {
