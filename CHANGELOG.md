@@ -2,9 +2,11 @@
 
 What people notice, version by version. Everything else is in the pull requests.
 
-## Next
+## 0.3.2
 
 - **Rows no longer stay marked as old for no reason.** If the page's own question failed once, for example while the database was busy, it said "These rows are from before" until the next change, although all was well again. Now it asks again by itself, and never on production
+- **For people with Rust:** from this version on, Rowcomb also goes to crates.io, as `rowcomb`
+- **The licence names its owner.** It is still Apache-2.0, and nothing else in it has changed
 
 ## 0.3.1
 
