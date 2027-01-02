@@ -91,6 +91,17 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: release, path: packages/*, retention-days: 7 }
 
+  # What goes to crates.io after the release. Each part is built from its own package, with nothing else of the repository.
+  crates:
+    name: Build the crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo package --workspace --exclude rowcomb-testing --locked
+
   # The packages are served as GitHub does it. So this is what people do, from the first install to the removal.
   linux:
     name: Install on ${{ matrix.system }}${{ matrix.on && ' for ARM' }}
@@ -197,7 +208,7 @@ jobs:
   draft:
     name: Draft of the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [collect, linux, mac, windows]
+    needs: [collect, crates, linux, mac, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

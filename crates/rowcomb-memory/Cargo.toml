@@ -1,19 +1,20 @@
 [package]
 name = "rowcomb-memory"
 description = "Remembers what a database held, shows what changed since, and rolls it back"
+# They need the whole repository, which a package on its own doesn't have.
+exclude = ["tests"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
 blake3 = "1.8.9"
-rowcomb-drivers = { version = "0.3.1", path = "../rowcomb-drivers" }
+rowcomb-drivers = { version = "=0.3.1", path = "../rowcomb-drivers" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 zstd = "0.14.6"

@@ -1,12 +1,13 @@
 [package]
 name = "rowcomb-reach"
 description = "Finds the databases that a project can reach, and says how careful to be with each"
+# They need the whole repository, which a package on its own doesn't have.
+exclude = ["tests"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish.workspace = true
 
 [lints]
 workspace = true

@@ -4,6 +4,18 @@ Decisions that would be expensive to take back, or that someone will ask about l
 
 An entry needs four things: what was decided, why, what it costs, and what would make us think again.
 
+## 20. Releases also go to crates.io, in seven parts
+
+*January 2, 2027*
+
+**Decided:** from the release after 0.3.1 on, every version also goes to crates.io, as `rowcomb` and the six crates it is made of. GitHub publishes them after the release itself is out, with a token that only tags of a version can use.
+
+**Why:** the owner wants it, and Hexcomb is there too. People with Rust look there first, and processors without a ready-made version get a shorter command. crates.io takes no crate whose parts aren't there as well, so all seven have to go.
+
+**It costs:** a version there can never be replaced or deleted, only marked as not to be used. The six parts are visible to everybody, but they are made for Rowcomb and promise nothing to others: each version only fits the others of the same number. And the list of agents exists twice, because a package has only its own folder. A test compares the two.
+
+**Think again if** somebody builds on one of the parts and is hurt by our changes.
+
 ## 19. What only a program's code says is never called local
 
 *December 30, 2026*
